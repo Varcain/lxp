@@ -194,6 +194,7 @@ long lxp_console_read(lxp_proc_t *proc, int fd, void *buf, size_t len)
 #include "lxp/lxp_display_ops.h"
 
 static uint8_t g_mock_fb[64 * 64 * 2];
+void *g_mock_fb_buffer = g_mock_fb;
 static int mock_fb_init(void)
 {
 	return 0;
@@ -209,7 +210,7 @@ static int mock_fb_get_info(lxp_fb_info_t *i)
 }
 static void *mock_fb_get_buffer(void)
 {
-	return g_mock_fb;
+	return g_mock_fb_buffer;
 }
 /* Recorded args of the last coalesced present, so a suite can assert the
  * driver's dirty-rectangle math. */
@@ -227,6 +228,7 @@ static void mock_fb_present(int x, int y, int w, int h)
  * descriptor (bad descriptors are rejected by the device before reaching here). */
 lxp_dma2d_op_t g_mock_dma2d_op;
 int g_mock_dma2d_calls;
+int g_mock_dma2d_result;
 static int mock_dma2d_init(void)
 {
 	return 0;
@@ -235,7 +237,7 @@ static int mock_dma2d_submit(const lxp_dma2d_op_t *op)
 {
 	g_mock_dma2d_op = *op;
 	g_mock_dma2d_calls++;
-	return 0;
+	return g_mock_dma2d_result;
 }
 static const lxp_fb_ops_t g_mock_fb_ops = {
 	.init = mock_fb_init,

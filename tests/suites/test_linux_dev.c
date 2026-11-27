@@ -12,6 +12,7 @@
  */
 
 #include "../framework/lxp_test.h"
+#include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_stat_view.h"
 #include "lxp_arena.h"
 #include "lxp/lxp_block_ops.h"
@@ -38,13 +39,14 @@ void lxp_dev_autoreg_input(void);
 void lxp_dev_autoreg_fb(void);
 extern int g_mock_fb_present_x, g_mock_fb_present_y, g_mock_fb_present_w, g_mock_fb_present_h;
 extern int g_mock_fb_present_calls;
+extern void *g_mock_fb_buffer;
 
 /* The DMA2D accelerator class registers /dev/dma2d over the stub's mock dma2d_submit,
  * which records the last (already-validated) op so a suite can assert forwarding. */
 void lxp_dev_autoreg_dma2d(void);
 void lxp_dev_autoreg_block(void);
 extern lxp_dma2d_op_t g_mock_dma2d_op;
-extern int g_mock_dma2d_calls;
+extern int g_mock_dma2d_calls, g_mock_dma2d_result;
 /* Matched by type 'D' + nr 1/2; the handler ignores _IOC_SIZE/dir. */
 #define TEST_DMA2D_SUBMIT ((0x44ul << 8) | 1ul)
 #define TEST_FBIO_DMA2D_BLIT 0x46f0ul
@@ -582,9 +584,104 @@ static void test_dev_fb_dma2d_blit(void **state)
 	b.src = 0; /* NULL source → EFAULT (region_lo rejects addr 0) */
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, fd, TEST_FBIO_DMA2D_BLIT, a, 0, 0, 0),
 			 -LXP_EFAULT);
+	/* Include address zero so only the span length disqualifies this 4 GiB source. */
+	p.mm->region_lo = 0;
+	b.h = 2;
+	b.src_stride = UINT32_MAX - 31; /* one stride plus 32 pixel bytes equals 2^32 */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, fd, TEST_FBIO_DMA2D_BLIT, a, 0, 0, 0),
+			 -LXP_EFAULT);
+	p.mm->region_lo = 1;
 	assert_int_equal(g_mock_dma2d_calls, 0);
 
 	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+static void test_dev_fb_blit_fallback(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	uint8_t expected[64 * 128];
+	lxp_lowbuf_t low = lxp_lowbuf_map(sizeof(expected) + 16);
+	if (!low.base)
+		skip();
+	if ((uint64_t)(uintptr_t)low.base + low.cap - 1 > UINT32_MAX) {
+		munmap(low.base, low.cap + sysconf(_SC_PAGESIZE));
+		skip();
+	}
+	uint8_t *fb = low.base;
+	uint8_t *src = fb + sizeof(expected) + 1;
+	for (int i = 0; i < 10; i++)
+		src[i] = (uint8_t)(i + 1);
+
+	lxp_dev_autoreg_fb();
+	long rw = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)"/dev/fb0", LXP_O_RDWR,
+			      0, 0, 0);
+	long ro = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)"/dev/fb0", LXP_O_RDONLY,
+			      0, 0, 0);
+	long mode3 = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)"/dev/fb0", 3, 0, 0, 0);
+	assert_true(rw >= 3 && ro >= 3 && mode3 >= 3);
+	const lxp_display_ops_t *display = g_lxp_display_ops;
+	const lxp_display_ops_t no_dma = {.fb = display->fb};
+	void *saved_fb = g_mock_fb_buffer;
+	const uint32_t addr = (uint32_t)(uintptr_t)src;
+	const uint32_t dst = (uint32_t)(uintptr_t)fb + 2 * 128 + 4;
+	const struct {
+		const lxp_display_ops_t *display;
+		int submit_result, calls;
+		long fd;
+		uint32_t src, x, w;
+		long result;
+	} cases[] = {
+		{display, LXP_ERR_NOT_SUPPORTED, 1, rw, addr, 2, 2, 0},
+		{&no_dma, 0, 0, rw, addr, 2, 2, 0},
+		{display, LXP_ERR_TIMEOUT, 1, rw, addr, 2, 2, -LXP_EIO},
+		{display, 0, 0, rw, addr, 0xfffffff0, 32, -LXP_EINVAL},
+		{display, 0, 0, rw, UINT32_MAX - 5, 2, 2, -LXP_EFAULT},
+		{display, 0, 0, rw, dst - 2, 2, 2, -LXP_EINVAL},
+		{display, 0, 0, ro, addr, 2, 2, -LXP_EBADF},
+		{display, 0, 0, mode3, addr, 2, 2, -LXP_EBADF},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		struct lxp_fb_blit b = {.src = cases[i].src, .src_stride = cases[i].w * 2 + 2,
+					.x = cases[i].x, .y = 2, .w = cases[i].w, .h = 2};
+		memset(fb, 0xa5, sizeof(expected));
+		memset(expected, 0xa5, sizeof(expected));
+		if (cases[i].result == 0) {
+			memcpy(expected + 2 * 128 + 4, src, 4);
+			memcpy(expected + 3 * 128 + 4, src + 6, 4);
+		}
+		g_mock_dma2d_calls = g_mock_fb_present_calls = 0;
+		g_mock_dma2d_result = cases[i].submit_result;
+		g_mock_fb_buffer = fb;
+		lxp_providers_publish(g_lxp_net_ops, cases[i].display, g_lxp_fs_ops,
+				      g_lxp_block_ops);
+		lxp_dev_autoreg_fb();
+		long rc = lxp_syscall(&p, LXP_NR_ioctl, cases[i].fd, TEST_FBIO_DMA2D_BLIT,
+				      (long)&b, 0, 0, 0);
+		int before_tick = g_mock_fb_present_calls;
+		lxp_dev_tick(33000);
+		lxp_providers_publish(g_lxp_net_ops, display, g_lxp_fs_ops, g_lxp_block_ops);
+		g_mock_fb_buffer = saved_fb;
+		g_mock_dma2d_result = 0;
+
+		assert_int_equal(rc, cases[i].result);
+		assert_int_equal(g_mock_dma2d_calls, cases[i].calls);
+		assert_memory_equal(fb, expected, sizeof(expected));
+		assert_int_equal(before_tick, 0);
+		assert_int_equal(g_mock_fb_present_calls, rc == 0);
+		if (rc == 0) {
+			assert_int_equal(g_mock_fb_present_x, b.x);
+			assert_int_equal(g_mock_fb_present_y, b.y);
+			assert_int_equal(g_mock_fb_present_w, b.w);
+			assert_int_equal(g_mock_fb_present_h, b.h);
+		}
+	}
+	lxp_syscall(&p, LXP_NR_close, rw, 0, 0, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, ro, 0, 0, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, mode3, 0, 0, 0, 0, 0);
+	munmap(low.base, low.cap + sysconf(_SC_PAGESIZE));
 }
 
 /* mmap(2) of a device buffer: sys_mmap2 routes a /dev fd with an .mmap op to it, which
@@ -1114,6 +1211,7 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_accmode_enforced),
 		cmocka_unit_test(test_dev_fb_present_spans_crossed_rows),
 		cmocka_unit_test(test_dev_fb_dma2d_blit),
+		cmocka_unit_test(test_dev_fb_blit_fallback),
 		cmocka_unit_test(test_dev_mmap),
 		cmocka_unit_test(test_dev_stat_lseek_poll),
 		cmocka_unit_test(test_dev_deferred_block),

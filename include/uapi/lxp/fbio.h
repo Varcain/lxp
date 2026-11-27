@@ -13,10 +13,10 @@
 
 #include <stdint.h>
 
-/* Offload a rectangular framebuffer update to the 2D accelerator: one ioctl instead of a
- * pwrite per scanline. The coordinator validates the guest source rectangle, then copies
- * it into the framebuffer it owns. It fails with ENOSYS on a board without an
- * accelerator, and the guest keeps its pwrite path. */
+/* Copy a framebuffer rectangle in one ioctl, using the CPU if acceleration is unavailable.
+ * Source and destination spans must not overlap (EINVAL). EIO means the blit failed.
+ * If the accelerator reported the failure, its transfer may still be active. The guest
+ * must wait for that transfer to complete before reusing either span. */
 #define LXP_FBIO_DMA2D_BLIT 0x46f0ul
 
 struct lxp_fb_blit {

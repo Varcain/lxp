@@ -141,7 +141,6 @@ static long fb_ioctl(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p,
 		     unsigned long cmd, unsigned long arg)
 {
 	(void)d;
-	(void)o;
 	switch (cmd) {
 	case LXP_FBIOGET_VSCREENINFO: {
 		struct lxp_fb_var_screeninfo v;
@@ -169,40 +168,55 @@ static long fb_ioctl(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p,
 	case LXP_FBIOPAN_DISPLAY:
 		return -LXP_EINVAL; /* no hardware panning */
 	case LXP_FBIO_DMA2D_BLIT: {
-		/* Offload a rectangular fb update to DMA2D: one ioctl instead of h pwrites.
-		 * The coordinator validates the guest SOURCE rect (a DMA engine with a
-		 * guest-supplied address is a confused-deputy risk); the destination is the
-		 * framebuffer it owns, so it is trusted but still bounds-checked. */
-		if (!g_lxp_display_ops->dma2d)
-			return -LXP_ENOSYS; /* no accelerator → guest keeps its pwrite/memcpy path */
+		/* Validate both spans before submitting the copy. Use the CPU if DMA2D is
+		 * absent or unsupported. Other submit failures may leave DMA running. */
+		int mode = o->oflags & LXP_O_ACCMODE;
+		if (mode != LXP_O_WRONLY && mode != LXP_O_RDWR)
+			return -LXP_EBADF;
 		struct lxp_fb_blit b;
 		if (lxp_copy_from_guest(p, &b, (uintptr_t)arg, sizeof(b)) != 0)
 			return -LXP_EFAULT;
 		const uint32_t bpp = 2; /* RGB565 framebuffer (see fill_vinfo) */
-		if (b.w == 0 || b.h == 0 || b.x + b.w > g_fbinfo.width ||
-		    b.y + b.h > g_fbinfo.height || (b.src_stride & 1u) || b.src_stride < b.w * bpp)
+		if (!b.w || b.w > g_fbinfo.width || b.x > g_fbinfo.width - b.w ||
+		    !b.h || b.h > g_fbinfo.height || b.y > g_fbinfo.height - b.h ||
+		    (b.src_stride & 1u) || b.src_stride < b.w * bpp)
 			return -LXP_EINVAL;
-		uint64_t src_span = (uint64_t)(b.h - 1) * b.src_stride + (uint64_t)b.w * bpp;
-		if (!lxp_guest_access_ok(p, (const void *)(uintptr_t)b.src, (size_t)src_span, 0))
+		uint32_t row_bytes = b.w * bpp;
+		uint64_t src_span = (uint64_t)(b.h - 1) * b.src_stride + row_bytes;
+		const uint8_t *src = (const uint8_t *)(uintptr_t)b.src;
+		if (src_span > UINT32_MAX || b.src + src_span - 1 > UINT32_MAX ||
+		    !lxp_guest_access_ok(p, src, (size_t)src_span, 0))
 			return -LXP_EFAULT;
 		uint8_t *fb = g_lxp_display_ops->fb->get_buffer();
 		if (!fb)
 			return -LXP_EIO;
 		uint32_t fb_stride = g_fbinfo.stride_bytes;
+		uint8_t *dst = fb + (b.y * fb_stride + b.x * bpp);
+		uint64_t dst_end = (uint64_t)(uintptr_t)dst + (b.h - 1) * fb_stride + row_bytes;
+		if (b.src < dst_end && (uintptr_t)dst < b.src + src_span)
+			return -LXP_EINVAL;
 
-		lxp_dma2d_op_t op;
-		memset(&op, 0, sizeof(op));
-		op.mode = LXP_DMA2D_M2M; /* straight copy, no format convert or blend */
-		op.w = b.w;
-		op.h = b.h;
-		op.out_addr = (uintptr_t)fb + (uintptr_t)b.y * fb_stride + (uintptr_t)b.x * bpp;
-		op.out_offset = fb_stride / bpp - b.w; /* inter-line gap in pixels */
-		op.out_cf = LXP_DMA2D_CF_RGB565;
-		op.fg_addr = (uintptr_t)b.src;
-		op.fg_offset = b.src_stride / bpp - b.w;
-		op.fg_cf = LXP_DMA2D_CF_RGB565;
-		if (g_lxp_display_ops->dma2d->submit(&op) != 0)
-			return -LXP_EIO; /* guest falls back to the pwrite path */
+		int result = LXP_ERR_NOT_SUPPORTED;
+		if (g_lxp_display_ops->dma2d) {
+			lxp_dma2d_op_t op = {
+				.mode = LXP_DMA2D_M2M,
+				.w = b.w,
+				.h = b.h,
+				.out_addr = (uintptr_t)dst,
+				.out_offset = fb_stride / bpp - b.w,
+				.out_cf = LXP_DMA2D_CF_RGB565,
+				.fg_addr = b.src,
+				.fg_offset = b.src_stride / bpp - b.w,
+				.fg_cf = LXP_DMA2D_CF_RGB565,
+			};
+			result = g_lxp_display_ops->dma2d->submit(&op);
+		}
+		if (result == LXP_ERR_NOT_SUPPORTED) {
+			for (uint32_t r = 0; r < b.h; r++)
+				fb_copy16(dst + r * fb_stride, src + r * b.src_stride, row_bytes);
+		} else if (result != LXP_OK) {
+			return -LXP_EIO;
+		}
 		fb_mark_dirty((int)b.x, (int)b.y, (int)b.w, (int)b.h);
 		return 0;
 	}
