@@ -242,7 +242,10 @@ typedef struct lxp_os_memory_ops {
 
 /** Host services the guest-visible system reports. */
 typedef struct lxp_os_services {
-	/* Monotonic clock (required). *out = microseconds / nanoseconds since boot. */
+	/* Monotonic clock (required). *out = microseconds / nanoseconds since boot.
+	 * Called from the coordinator task and from the trap top half (the SVC
+	 * exception: fast clock syscalls, futex timeouts, latency stamps), so both
+	 * must be bounded, non-blocking, ISR-safe and monotonic in either context. */
 	int (*time_us)(uint64_t *out);
 	int (*time_ns)(uint64_t *out);
 	/* Host kernel-thread snapshot for the ps/top /proc view. NULL => omitted. */

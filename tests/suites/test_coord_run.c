@@ -18,6 +18,7 @@
 #include "run/lxp_validate.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
+#include "../framework/lxp_lowbuf.h"
 
 static void test_memory_policy_snapshot_and_key_track_every_generation(void **state)
 {
@@ -426,6 +427,49 @@ static void test_storage_sync_is_deferred(void **state)
 	assert_int_equal(g_mock.resume_r0, 0);
 }
 
+/* A clock read is answered in the SVC top half: no deferral or coordinator
+ * wake-up, the result lands in guest memory, and a pointer outside the guest
+ * view fails with -EFAULT without touching memory. */
+static void test_clock_read_is_fast(void **state)
+{
+	(void)state;
+	/* The trap passes registers as int32_t, so the guest buffer must sit in the
+	 * low 2 GiB; it ends at a guard page, so any write past the view faults. */
+	lxp_lowbuf_t low = lxp_lowbuf_map(2 * sizeof(int64_t));
+	if (!low.base)
+		skip();
+	if ((uintptr_t)low.base + low.cap > INT32_MAX) {
+		munmap(low.base, low.cap + (size_t)sysconf(_SC_PAGESIZE));
+		skip();
+	}
+	int64_t *guest_ts = (int64_t *)(void *)(low.base + low.cap) - 2;
+	make_valid_running_slot(0, 0);
+	lxp_mm_t *mm = g_lxp_rt.slots[0].proc.mm;
+	mm->region_lo = (uintptr_t)low.base;
+	mm->region_hi = (uintptr_t)(low.base + low.cap);
+	struct lxp_frame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.r[0] = 1; /* CLOCK_MONOTONIC */
+	frame.r[1] = (uint32_t)(uintptr_t)guest_ts;
+	frame.r[7] = LXP_NR_clock_gettime64;
+	guest_ts[0] = guest_ts[1] = -1;
+
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	assert_int_equal(lxp_deferred_state_load(0), DEFER_IDLE);
+	assert_int_equal(g_mock.event_posts, 0);
+	assert_int_equal(frame.r[0], 0);
+	assert_int_equal(guest_ts[0], 0); /* the mock clock reads 1 ns */
+	assert_int_equal(guest_ts[1], 1);
+
+	frame.r[0] = 1;
+	frame.r[1] = (uint32_t)(uintptr_t)(guest_ts + 1); /* runs past region_hi */
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	assert_int_equal(lxp_deferred_state_load(0), DEFER_IDLE);
+	assert_int_equal((int32_t)frame.r[0], -LXP_EFAULT);
+	assert_int_equal(guest_ts[1], 1);
+	munmap(low.base, low.cap + (size_t)sysconf(_SC_PAGESIZE));
+}
+
 int test_coord_run_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -444,6 +488,7 @@ int test_coord_run_run(void)
 		cmocka_unit_test_setup(test_rootfs_requires_one_explicit_trusted_window,
 				       reset_state),
 		cmocka_unit_test_setup(test_storage_sync_is_deferred, reset_state),
+		cmocka_unit_test_setup(test_clock_read_is_fast, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: run entry", tests, NULL, NULL);
 }

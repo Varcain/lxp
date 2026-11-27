@@ -117,7 +117,8 @@ static void test_lnx_fast_syscalls(void **state)
 		LXP_NR_fchmod,	    LXP_NR_fchown32,	    LXP_NR_setgroups32,	 LXP_NR_setuid32,
 		LXP_NR_setgid32,    LXP_NR_setreuid32,	    LXP_NR_setregid32,	 LXP_NR_setresuid32,
 		LXP_NR_setresgid32, LXP_NR_set_tid_address, LXP_NR_set_robust_list, LXP_NR_mprotect,
-		LXP_NR_reboot,
+		LXP_NR_reboot,	    LXP_NR_clock_gettime,   LXP_NR_clock_gettime64,
+		LXP_NR_gettimeofday,
 	};
 	for (long nr = -1; nr < 512; nr++) {
 		int expected = 0;

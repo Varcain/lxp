@@ -135,9 +135,9 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_setsid] = {lxp_sys_setsid, LXP_SYS_FAST},
 	[LXP_NR_reboot] = {lxp_sys_reboot, LXP_SYS_FAST},
 	[LXP_NR_gettid] = {lxp_sys_gettid, LXP_SYS_FAST},
-	[LXP_NR_clock_gettime] = {lxp_sys_clock_gettime, 0},
-	[LXP_NR_clock_gettime64] = {lxp_sys_clock_gettime64, 0},
-	[LXP_NR_gettimeofday] = {lxp_sys_gettimeofday, 0},
+	[LXP_NR_clock_gettime] = {lxp_sys_clock_gettime, LXP_SYS_FAST},
+	[LXP_NR_clock_gettime64] = {lxp_sys_clock_gettime64, LXP_SYS_FAST},
+	[LXP_NR_gettimeofday] = {lxp_sys_gettimeofday, LXP_SYS_FAST},
 	[LXP_NR_settimeofday] = {lxp_sys_settimeofday, 0},
 	[LXP_NR_clock_settime] = {lxp_sys_clock_settime, 0},
 	[LXP_NR_clock_settime64] = {lxp_sys_clock_settime64, 0},
@@ -192,7 +192,11 @@ unsigned lxp_syscall_flags(long nr)
 long lxp_syscall(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3, long a4, long a5)
 {
 #if LXP_ENABLE_FS
-	lxp_hostfs_syscall_enter(proc, nr, a0, a1, a2, a3, a4, a5);
+	/* Only a deferred call can reach hostfs. A fast call from a guest that runs
+	 * while the coordinator blocks inside a hostfs handler must not replace that
+	 * handler's snapshot. */
+	if (!(lxp_syscall_flags(nr) & LXP_SYS_FAST))
+		lxp_hostfs_syscall_enter(proc, nr, a0, a1, a2, a3, a4, a5);
 #endif
 	if (!proc)
 		return -LXP_EINVAL;

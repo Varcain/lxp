@@ -45,6 +45,7 @@ static uint64_t g_cancelled_owner;
 static int g_async_once;
 static int g_async_pending;
 static int g_async_ready;
+static lxp_proc_t *g_fast_call_proc;
 static const lxp_net_ops_t *g_saved_net;
 static const lxp_display_ops_t *g_saved_display;
 static const lxp_block_ops_t *g_saved_block;
@@ -189,6 +190,11 @@ static int fake_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *b
 	if (g_async_once) {
 		g_async_once = 0;
 		g_async_pending = 1;
+		/* Another guest's fast syscall while this provider call is in flight. */
+		if (g_fast_call_proc) {
+			long pid = lxp_syscall(g_fast_call_proc, LXP_NR_getpid, 0, 0, 0, 0, 0, 0);
+			assert_int_equal(pid, g_fast_call_proc->pid);
+		}
 		return LXP_ERR_WOULD_BLOCK;
 	}
 	g_async_pending = 0;
@@ -441,6 +447,7 @@ static void setup(lxp_proc_t *proc, lxp_arena_t *arena)
 	g_async_once = 0;
 	g_async_pending = 0;
 	g_async_ready = 0;
+	g_fast_call_proc = NULL;
 }
 
 static long call(lxp_proc_t *proc, long nr, long a0, long a1, long a2)
@@ -868,6 +875,33 @@ static void test_hostfs_async_wait_is_generation_owned(void **state)
 	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
 }
 
+/* A fast syscall that runs while the coordinator is inside the provider must not
+ * replace the blocked call's snapshot, or the read would get no wait to resume. */
+static void test_hostfs_fast_call_keeps_blocked_snapshot(void **state)
+{
+	(void)state;
+	lxp_proc_t proc;
+	lxp_proc_t other = {.pid = 43};
+	lxp_arena_t arena;
+	setup(&proc, &arena);
+	proc.pid = 42;
+	long fd = call(&proc, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)"/data/hello.txt",
+		       LXP_O_RDONLY);
+	assert_true(fd >= 0);
+
+	g_async_once = 1;
+	g_fast_call_proc = &other;
+	char out[6] = {0};
+	long rc = call(&proc, LXP_NR_read, fd, (long)(uintptr_t)out, 5);
+	lxp_wait_t wait = proc.wait;
+	lxp_hostfs_cancel(&proc);
+	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
+	assert_int_equal(rc, -LXP_EAGAIN);
+	assert_int_equal(wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(wait.data.hostfs.nr, LXP_NR_read);
+	assert_int_equal(wait.data.hostfs.args[0], fd);
+}
+
 static void test_mount_semantics_read_only_and_proc_reporting(void **state)
 {
 	(void)state;
@@ -946,6 +980,7 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_access_modes),
 		cmocka_unit_test(test_hostfs_metrics_proc),
 		cmocka_unit_test(test_hostfs_async_wait_is_generation_owned),
+		cmocka_unit_test(test_hostfs_fast_call_keeps_blocked_snapshot),
 		cmocka_unit_test(test_mount_semantics_read_only_and_proc_reporting),
 	};
 	return cmocka_run_group_tests(tests, group_setup, group_teardown);

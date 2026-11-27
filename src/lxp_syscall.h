@@ -39,9 +39,12 @@ long lxp_syscall(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3,
 #define LXP_SYS_CLAMP_A1 0x01u	    /**< a[1] to LXP_SYSCALL_QUANTUM_BYTES */
 #define LXP_SYS_CLAMP_A2 0x02u	    /**< a[2] to LXP_SYSCALL_QUANTUM_BYTES */
 #define LXP_SYS_CLAMP_A2_FILE 0x04u /**< a[2] to LXP_SYSCALL_FILE_QUANTUM_BYTES */
-/** Constant-time and pointer-free: may run in the trap's top half. Every other
- *  syscall is deferred to the coordinator, so a new one never inherits handler-mode
- *  execution by accident. */
+/** Constant-time and non-blocking: may run in the trap's top half. Guest memory
+ *  is reached only through the lxp_copy_*_guest helpers, which validate the range
+ *  against the dispatch's guest view (the clock reads write one fixed-size
+ *  result). A fast call never reaches a provider; lxp_syscall() relies on that to
+ *  keep the hostfs snapshot of a deferred call. Every other syscall is deferred to
+ *  the coordinator, so a new one never inherits handler-mode execution by accident. */
 #define LXP_SYS_FAST 0x08u
 /** An ENOSYS the guest probes for and falls back from (socket() without
  *  networking): not reported through the host's on_enosys hook. */

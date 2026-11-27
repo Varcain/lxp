@@ -15,7 +15,8 @@ into. To support another RTOS, see [porting.md](porting.md).
 3. **Table row.** Add `[LXP_NR_<name>] = {lxp_sys_<name>, flags}` to `g_lxp_sys_table` in
    `src/lxp_syscall.c`. Flags:
    - `LXP_SYS_FAST`: the trap may answer it inline. Only for calls that never block, never
-     touch a provider and finish in bounded time.
+     touch a provider and finish in bounded time (e.g. `getpid`, `clock_gettime`). Guest
+     memory is still reached only through the copy helpers.
    - `LXP_SYS_QUIET_ENOSYS`: an `-ENOSYS` result is expected (a program probing for a feature)
      and is not reported to the host's `on_enosys` hook.
    - `0` for everything else.

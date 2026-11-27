@@ -70,7 +70,7 @@ static void defer_syscall(struct lxp_frame *f, lxp_proc_t *proc)
 		.generation = lxp_slot_generation(slot),
 	};
 #if LXP_ENABLE_LATENCY
-	{ /* the only timer call on the svc top half, and only when instrumented */
+	{ /* latency stamp; fast clock reads and futex timeouts also use the timer here */
 		uint64_t t = 0;
 		lxp_time_ns(&t);
 		g_lxp_rt.slots[slot].deferred.pub_ns = t;

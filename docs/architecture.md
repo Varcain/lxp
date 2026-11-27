@@ -37,8 +37,9 @@ is not classified.
 
 1. A guest executes `svc #0`. The port's SVC handler captures the frame and calls the trap top
    half (`src/run/lxp_trap.c`).
-2. The trap answers **fast** syscalls inline (table flag `LXP_SYS_FAST`, e.g. `getpid`) and
-   handles the calls that act across slots (`kill`, `fork`, `futex`, `sigreturn`).
+2. The trap answers **fast** syscalls inline (table flag `LXP_SYS_FAST`, e.g. `getpid`,
+   `clock_gettime`) and handles the calls that act across slots (`kill`, `fork`, `futex`,
+   `sigreturn`).
 3. Every other syscall parks the guest with its resume context captured and posts an event to
    the **coordinator**, which runs on its own privileged host task.
 4. The coordinator dispatches through the dense table in `src/lxp_syscall.c`

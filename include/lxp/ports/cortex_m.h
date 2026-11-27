@@ -48,6 +48,7 @@ typedef struct lxp_cortex_m_port_common {
 	 * validate_memory_contract it also requires. */
 	/* Returns LXP_OK, or an lxp_err_t that the port's prepare() reports. */
 	int (*host_prepare)(void);
+	/* Also called from the SVC exception: see lxp_os_services in lxp_port.h. */
 	int (*time_us)(uint64_t *out);
 	int (*time_ns)(uint64_t *out);
 	int (*thread_list)(struct lxp_thread_info *out, size_t max_count, size_t *actual_count,
