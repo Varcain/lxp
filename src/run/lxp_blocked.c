@@ -87,7 +87,8 @@ int lxp_blocked_service_select(const uint8_t pending[LXP_SERVICE_CLASSES],
 	/* A filesystem kick means the serialized native request has completed,
 	 * unlike the generic presence of a parked request. Consume that one-shot
 	 * readiness before weighted pending-class arbitration so the wake cannot
-	 * be spent probing an unrelated, still-blocked socket or console. */
+	 * be spent probing an unrelated, still-blocked socket or console. A scan
+	 * whose turn an expired sleep or futex wait took re-arms the hint. */
 	if (pending[LXP_SERVICE_FS] && lxp_fs_completion_hint_take())
 		return LXP_SERVICE_FS;
 #endif
@@ -539,6 +540,9 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 	int selected = lxp_blocked_service_select(pending, oldest, now);
 	uint8_t *slot_cursor = g_lxp_rt.service.slot_cursor;
 	int start_slot = selected >= 0 ? slot_cursor[selected] : 0;
+#if LXP_ENABLE_FS
+	int took_turn = 0;
+#endif
 
 	for (int pass = 0; pass < LXP_NSLOT; pass++) {
 		int slot = (start_slot + pass) % LXP_NSLOT;
@@ -579,15 +583,18 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 				lxp_guest_view_end(&view);
 			continue;
 		}
-		if (proc->wait.kind == LXP_WAIT_TIMER && proc->wait.data.timer.deadline_us > now)
-			lxp_blocked_note_deadline(&scan, proc->wait.data.timer.deadline_us);
-		else if (proc->wait.kind == LXP_WAIT_FUTEX && !proc->wait.data.futex.woken &&
-			 proc->wait.data.futex.deadline_us > now)
-			lxp_blocked_note_deadline(&scan, proc->wait.data.futex.deadline_us);
-
-		if (!scan.progress && lxp_wait_service_class(proc->wait.kind) == selected) {
+		/* An expired sleep or a woken/timed-out futex wait is a cheap resume, so it is
+		 * not subject to the fairness schedule. This also notes pending deadlines,
+		 * which are complete only for a scan without progress (the only case the
+		 * coordinator reads them). */
+		if (!scan.progress) {
 			lxp_blocked_retry_timer(slot, proc, now, &scan);
 			lxp_blocked_retry_futex(slot, proc, now, &scan);
+#if LXP_ENABLE_FS
+			took_turn = scan.progress;
+#endif
+		}
+		if (!scan.progress && lxp_wait_service_class(proc->wait.kind) == selected) {
 			lxp_blocked_retry_pipe(slot, proc, &scan);
 #if LXP_ENABLE_DEV
 			lxp_blocked_retry_device(slot, proc, &scan);
@@ -614,6 +621,10 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 	}
 	if (selected >= 0 && !scan.progress)
 		slot_cursor[selected] = (uint8_t)((start_slot + 1) % LXP_NSLOT);
+#if LXP_ENABLE_FS
+	if (took_turn && selected == LXP_SERVICE_FS)
+		lxp_fs_completion_ready(NULL); /* give the filesystem back its turn */
+#endif
 
 	/* Async ^C/^Z for a foreground program that is not reading stdin; other
 	 * input read by the check is kept as typeahead for the next console read. */

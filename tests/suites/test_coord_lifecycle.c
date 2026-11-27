@@ -418,6 +418,93 @@ static void test_blocked_timer_handler_resumes_expired_wait(void **state)
 	assert_true(g_lxp_rt.slots[slot].runnable);
 }
 
+/* Park @p slot in @p wait, aged as if it had waited since @p enqueued_us. */
+static void park_slot_in_wait(int slot, lxp_wait_t wait, uint64_t enqueued_us)
+{
+	make_valid_running_slot(slot, slot);
+	assert_int_equal(lxp_coordinator_park_slot(slot), LXP_OK);
+	assert_int_equal(lxp_wait_begin(&g_lxp_rt.slots[slot].proc, &wait), LXP_OK);
+	g_lxp_rt.slots[slot].proc.wait.enqueued_us = enqueued_us;
+}
+
+/* A poll waiter that never becomes ready (inetd parked in select()) keeps the socket
+ * class pending and aged. */
+static const lxp_wait_t idle_poll = {
+	.kind = LXP_WAIT_POLL,
+	.data.poll.deadline_us = UINT64_MAX,
+};
+
+/* An expired sleep or futex wait must resume on time despite an aged socket class. */
+static void test_blocked_scan_resumes_expired_waits_outside_fairness(void **state)
+{
+	(void)state;
+	static const struct {
+		lxp_wait_t wait;
+		uint64_t enqueued_us;
+		int ready_early; /* completes before the 30000 us deadline */
+		long r0;
+	} cases[] = {
+		{{.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 30000}, 25000, 0, 0},
+		{{.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 30000}, 1, 0, 0},
+		{{.kind = LXP_WAIT_FUTEX, .data.futex.deadline_us = 30000}, 1, 0, -LXP_ETIMEDOUT},
+		{{.kind = LXP_WAIT_FUTEX, .data.futex.woken = 1}, 1, 1, 0},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		assert_int_equal(reset_state(NULL), 0);
+		g_lxp_rt.cfg = &g_mock_cfg;
+		park_slot_in_wait(0, idle_poll, 1);
+		park_slot_in_wait(1, cases[i].wait, cases[i].enqueued_us);
+
+		struct lxp_blocked_scan scan = lxp_scan_blocked(29999);
+		if (!cases[i].ready_early) {
+			assert_false(scan.progress);
+			assert_int_equal(g_mock.resume_calls, 0);
+			assert_int_equal(scan.next_deadline_us, 30000);
+			scan = lxp_scan_blocked(30000);
+		}
+		assert_true(scan.progress);
+		assert_int_equal(g_mock.resume_calls, 1);
+		assert_int_equal(g_mock.resume_sidx, 1);
+		assert_int_equal(g_mock.resume_r0, cases[i].r0);
+		assert_int_equal(g_lxp_rt.slots[1].proc.wait.kind, LXP_WAIT_NONE);
+		assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_POLL);
+	}
+
+	/* Still one completion per scan. */
+	assert_int_equal(reset_state(NULL), 0);
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(0, idle_poll, 1);
+	for (int slot = 1; slot <= 2; slot++)
+		park_slot_in_wait(slot, cases[1].wait, 1);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_lxp_rt.slots[2].proc.wait.kind, LXP_WAIT_NONE);
+}
+
+#if LXP_ENABLE_FS
+/* An expired sleep that takes a filesystem-completion turn must not lose it. */
+static void test_expired_sleep_keeps_fs_completion_turn(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(0, idle_poll, 1);
+	park_slot_in_wait(1, (lxp_wait_t){.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 30000},
+			  1);
+	park_slot_in_wait(2, (lxp_wait_t){.kind = LXP_WAIT_HOSTFS, .data.hostfs.nr = 999}, 30000);
+	lxp_fs_completion_ready(&g_mock_eng);
+
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 1);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_mock.resume_sidx, 2);
+	assert_int_equal(g_mock.resume_r0, -LXP_ENOSYS);
+}
+#endif
+
 static void test_teardown_releases_every_slot_resource(void **state)
 {
 	(void)state;
@@ -1080,6 +1167,11 @@ int test_coord_lifecycle_run(void)
 		cmocka_unit_test_setup(test_primary_handler_rejects_out_of_range_slot, reset_state),
 		cmocka_unit_test_setup(test_blocked_timer_handler_resumes_expired_wait,
 				       reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_resumes_expired_waits_outside_fairness,
+				       reset_state),
+#if LXP_ENABLE_FS
+		cmocka_unit_test_setup(test_expired_sleep_keeps_fs_completion_turn, reset_state),
+#endif
 		cmocka_unit_test_setup(test_dispatch_rejects_bad_tcsets_pointer, reset_state),
 		cmocka_unit_test_setup(test_teardown_resets_descriptor_pools, reset_state),
 		cmocka_unit_test_setup(test_dispatch_class_defaults_deferred, reset_state),
