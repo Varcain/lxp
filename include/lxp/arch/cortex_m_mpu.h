@@ -98,6 +98,14 @@ static inline uint32_t lxp_cortex_m_mpu_rasr(uint64_t size, uint8_t access, uint
 	       ((uint32_t)(access & 7u) << 24) | ((execute_never ? 1u : 0u) << 28);
 }
 
+/** 1 when one region without disabled subregions covers exactly [@p base, @p base + @p size):
+ *  @p size is a power of two from 32 bytes to 4 GiB and @p base is aligned to it. */
+static inline int lxp_cortex_m_mpu_region_exact(uintptr_t base, uint64_t size)
+{
+	return lxp_cortex_m_mpu_rasr_size(size) != 0u && ((uint64_t)base & (size - 1u)) == 0u &&
+	       (uint64_t)base + size <= UINT64_C(1) << 32;
+}
+
 static inline int lxp_cortex_m_mpu_region_contains(const struct lxp_cortex_m_mpu_region *region,
 						   uintptr_t base, size_t len)
 {

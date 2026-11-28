@@ -321,9 +321,9 @@ static int lxp_svc_handler(int irq, void *context, void *arg)
  * incoming slot's descriptors in regions 5 and 6. size 0 clears every mapping
  * owned by the slot (fresh exec, abort, and run teardown).
  *
- * ARMv7-M MPU regions are power-of-two sized and naturally aligned. Expand the
- * encoded region until the rounded-down base covers the complete requested
- * interval; never silently map a truncated tail. */
+ * ARMv7-M MPU regions are power-of-two sized and naturally aligned. Refuse a
+ * range one region cannot cover exactly: rounding it out would grant the guest
+ * the neighbouring memory. */
 static int nuttx_map_device(int sidx, uintptr_t addr, size_t size, unsigned attrs)
 {
 	if (sidx < 0 || sidx >= LXP_NSLOT || attrs > LXP_MAP_DEV)
@@ -337,19 +337,9 @@ static int nuttx_map_device(int sidx, uintptr_t addr, size_t size, unsigned attr
 		return 0;
 	}
 
-	if (addr > UINTPTR_MAX - size) {
+	if (!lxp_cortex_m_mpu_region_exact(addr, size)) {
 		leave_critical_section(flags);
 		return -1;
-	}
-	uintptr_t end = addr + size;
-	size_t rsz = 32u;
-	while (rsz < size || (addr & ~(uintptr_t)(rsz - 1u)) > UINTPTR_MAX - rsz ||
-	       (addr & ~(uintptr_t)(rsz - 1u)) + rsz < end) {
-		if (rsz > SIZE_MAX / 2u) {
-			leave_critical_section(flags);
-			return -1;
-		}
-		rsz <<= 1;
 	}
 
 	int free_map = -1;
@@ -375,8 +365,8 @@ static int nuttx_map_device(int sidx, uintptr_t addr, size_t size, unsigned attr
 	device_maps[map] = (struct nuttx_device_map){
 		.addr = addr,
 		.size = size,
-		.rbar = (uint32_t)(addr & ~(uintptr_t)(rsz - 1u)),
-		.rasr = lxp_cortex_m_mpu_rasr(rsz, 3u, (uint8_t)texscb, 1, 0u),
+		.rbar = (uint32_t)addr,
+		.rasr = lxp_cortex_m_mpu_rasr(size, 3u, (uint8_t)texscb, 1, 0u),
 		.attrs = (uint8_t)attrs,
 		.used = 1,
 	};
@@ -1030,14 +1020,17 @@ static int nuttx_prepare_profile(int sidx, const lxp_memory_policy_t *policy)
 				return -1;
 			continue;
 		}
-		struct lxp_cortex_m_mpu_region native;
-		uint8_t texscb = map->attrs == LXP_MAP_WT    ? 0x02u
-				 : map->attrs == LXP_MAP_DEV ? 0x01u
-							     : 0x08u;
-		if (lxp_cortex_m_mpu_region_decode(prepared->rbar[2u + i], prepared->rasr[2u + i],
-						   &native) != 0 ||
-		    native.texscb != texscb || native.access != 3u || native.execute_never != 1u ||
-		    !lxp_cortex_m_mpu_region_contains(&native, map->addr, map->size))
+		const struct lxp_cortex_m_mpu_expectation device = {
+			.base = map->addr,
+			.size = map->size,
+			.texscb = map->attrs == LXP_MAP_WT    ? 0x02u
+				  : map->attrs == LXP_MAP_DEV ? 0x01u
+							      : 0x08u,
+			.access = 3u,
+			.execute_never = 1u,
+		};
+		if (!lxp_cortex_m_mpu_descriptor_matches(prepared->rbar[2u + i],
+							 prepared->rasr[2u + i], &device))
 			return -1;
 	}
 	if (policy->copied_text_executable) {

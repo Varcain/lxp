@@ -204,7 +204,8 @@ typedef struct lxp_os_memory_ops {
 	/* Staging buffer for fetching a remote exec image. NULL => no remote exec. */
 	uint8_t *(*exec_stage)(size_t *cap);
 	/* Map [addr,addr+size) RW into slot sidx's view with attrs (LXP_MAP_*).
-	 * NULL => a device mmap returns -ENODEV. */
+	 * Grant no byte outside that range; fail if the MPU cannot express it
+	 * exactly. NULL => a device mmap returns -ENODEV. */
 	int (*map_device)(int sidx, uintptr_t addr, size_t size, unsigned attrs);
 	/* Publish loader-written RAM text to instruction fetch while the
 	 * generation-qualified address-space lease is still exclusively owned by

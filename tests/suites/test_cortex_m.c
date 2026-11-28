@@ -230,6 +230,19 @@ static void test_mpu_rasr_encodes_what_decode_reads(void **state)
 			 1u | (17u << 1) | (0x06u << 16) | (3u << 24));
 }
 
+/* A device mapping is one region over exactly the requested range, or refused. */
+static void test_mpu_region_exact_refuses_rounding(void **state)
+{
+	(void)state;
+	assert_true(lxp_cortex_m_mpu_region_exact(0x20000000u, 32u));
+	assert_true(lxp_cortex_m_mpu_region_exact(0xc0000000u, 0x40000u));
+	/* Not a power of two, an unaligned base, and below the 32-byte minimum. */
+	assert_false(lxp_cortex_m_mpu_region_exact(0xc0000000u, 261120u));
+	assert_false(lxp_cortex_m_mpu_region_exact(0x20000020u, 64u));
+	assert_false(lxp_cortex_m_mpu_region_exact(0x20000000u, 16u));
+	assert_false(lxp_cortex_m_mpu_region_exact(0x20000000u, 0u));
+}
+
 int test_cortex_m_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -243,6 +256,7 @@ int test_cortex_m_run(void)
 		cmocka_unit_test(test_scb_fault_address_follows_cfsr),
 		cmocka_unit_test(test_mpu_rasr_encodes_what_decode_reads),
 		cmocka_unit_test(test_mpu_snapshot_region_holds_what_was_programmed),
+		cmocka_unit_test(test_mpu_region_exact_refuses_rounding),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }
