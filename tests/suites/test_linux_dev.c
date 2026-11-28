@@ -684,6 +684,79 @@ static void test_dev_fb_blit_fallback(void **state)
 	munmap(low.base, low.cap + sysconf(_SC_PAGESIZE));
 }
 
+/* pwrite, pread and the CPU blit copy exact bytes for every destination/source alignment
+ * and short length, and touch nothing outside the copied span. */
+static void test_dev_fb_copy_alignments(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	enum { FB = 64 * 128 };
+	static uint8_t expected[FB];
+	lxp_lowbuf_t low = lxp_lowbuf_map(FB + 64);
+	if (!low.base)
+		skip();
+	if ((uint64_t)(uintptr_t)low.base + low.cap - 1 > UINT32_MAX) {
+		munmap(low.base, low.cap + sysconf(_SC_PAGESIZE));
+		skip();
+	}
+	uint8_t *fb = low.base, *src = fb + FB, *back = src + 40;
+	for (int i = 0; i < 40; i++)
+		src[i] = (uint8_t)(i + 1);
+	void *saved_fb = g_mock_fb_buffer;
+	g_mock_fb_buffer = fb;
+	lxp_dev_autoreg_fb();
+	long fd =
+		lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)"/dev/fb0", LXP_O_RDWR, 0, 0, 0);
+	assert_true(fd >= 3);
+	for (unsigned d = 0; d < 4; d += 2)
+		for (unsigned s = 0; s < 4; s++)
+			for (unsigned n = 0; n <= 10; n += 2) {
+				const uint8_t *from = src + s;
+				memset(fb, 0xa5, FB);
+				memset(expected, 0xa5, FB);
+				memcpy(expected + 256 + d, from, n);
+				assert_int_equal(lxp_syscall(&p, LXP_NR_pwrite64, fd, (long)from, n,
+							     0, 256 + d, 0),
+						 n);
+				assert_memory_equal(fb, expected, FB);
+
+				memset(back, 0x5a, 16);
+				assert_int_equal(lxp_syscall(&p, LXP_NR_pread64, fd,
+							     (long)(back + s), n, 0, 256 + d, 0),
+						 n);
+				memset(expected, 0x5a, 16);
+				memcpy(expected + s, from, n);
+				assert_memory_equal(back, expected, 16);
+				if (n == 0)
+					continue; /* a zero-width blit is rejected */
+
+				/* x = 3 puts the row at 2 mod 4; the 22-byte source stride flips
+				 * the second row's source alignment by 2. */
+				uint32_t x = 2 + d / 2;
+				struct lxp_fb_blit b = {.src = (uint32_t)(uintptr_t)from,
+							.src_stride = 22,
+							.x = x,
+							.y = 2,
+							.w = n / 2,
+							.h = 2};
+				memset(fb, 0xa5, FB);
+				memset(expected, 0xa5, FB);
+				memcpy(expected + 2 * 128 + 2 * x, from, n);
+				memcpy(expected + 3 * 128 + 2 * x, from + 22, n);
+				g_mock_dma2d_result = LXP_ERR_NOT_SUPPORTED; /* the CPU copy */
+				long rc = lxp_syscall(&p, LXP_NR_ioctl, fd, TEST_FBIO_DMA2D_BLIT,
+						      (long)&b, 0, 0, 0);
+				g_mock_dma2d_result = 0;
+				assert_int_equal(rc, 0);
+				assert_memory_equal(fb, expected, FB);
+			}
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	g_mock_fb_buffer = saved_fb;
+	munmap(low.base, low.cap + sysconf(_SC_PAGESIZE));
+}
+
 /* mmap(2) of a device buffer: sys_mmap2 routes a /dev fd with an .mmap op to it, which
  * PARKS on DEVW_MMAP — the run-loop coordinator (not present in this unit test) would then
  * install the MPU region + resume with r0 = the mapped address. Assert the deferral state the
@@ -1212,6 +1285,7 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_fb_present_spans_crossed_rows),
 		cmocka_unit_test(test_dev_fb_dma2d_blit),
 		cmocka_unit_test(test_dev_fb_blit_fallback),
+		cmocka_unit_test(test_dev_fb_copy_alignments),
 		cmocka_unit_test(test_dev_mmap),
 		cmocka_unit_test(test_dev_stat_lseek_poll),
 		cmocka_unit_test(test_dev_deferred_block),

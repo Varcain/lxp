@@ -8,9 +8,9 @@
  * /dev/fb0 framebuffer class driver: exposes the display provider as a Linux fbdev so
  * a stock LVGL fbdev program (lv_linux_fbdev, LV_LINUX_FBDEV_MMAP=0) can render
  * under the personality — FBIOGET_*SCREENINFO to size the panel, then pwrite()
- * scanlines. Writes copy into the provider buffer with 16-bit stores (some
- * host mappings are Device-typed outside a program region, so a 4-byte
- * store to a 2-byte-aligned pixel would UsageFault); the run-loop tick presents.
+ * scanlines. Writes copy into the provider buffer with aligned 16/32-bit accesses only
+ * (some host mappings are Device-typed outside a program region, so an unaligned
+ * access would UsageFault); the run-loop tick presents.
  */
 
 #include "lxp/lxp_config.h"
@@ -55,19 +55,32 @@ static void fb_mark_dirty(int x, int y, int w, int h)
 		g_fb_dirty_y1 = y + h;
 }
 
-/* Copy `len` bytes with 16-bit stores when both ends are halfword-aligned (fb
- * writes always are: RGB565 pixels at even byte offsets), else byte-by-byte. */
-static void fb_copy16(uint8_t *dst, const uint8_t *src, size_t len)
+/* Copy `len` bytes with aligned 16/32-bit accesses only: words when both ends share
+ * their alignment mod 4, else halfwords when both are even (RGB565 pixels at even byte
+ * offsets), else byte-by-byte. Never memcpy, which may access unaligned words. */
+static void fb_copy(uint8_t *dst, const uint8_t *src, size_t len)
 {
-	if ((((uintptr_t)dst | (uintptr_t)src | len) & 1u) == 0) {
-		uint16_t *d = (uint16_t *)dst;
-		const uint16_t *s = (const uint16_t *)src;
-		for (size_t i = 0; i < len / 2; i++)
-			d[i] = s[i];
-	} else {
+	if ((((uintptr_t)dst | (uintptr_t)src | len) & 1u) != 0) {
 		for (size_t i = 0; i < len; i++)
 			dst[i] = src[i];
+		return;
 	}
+	uint16_t *d = (uint16_t *)dst;
+	const uint16_t *s = (const uint16_t *)src;
+	if ((((uintptr_t)dst ^ (uintptr_t)src) & 3u) == 0) {
+		if (((uintptr_t)d & 2u) && len) {
+			*d++ = *s++;
+			len -= 2;
+		}
+		uint32_t *dw = (uint32_t *)d;
+		const uint32_t *sw = (const uint32_t *)s;
+		for (; len >= 4; len -= 4)
+			*dw++ = *sw++;
+		d = (uint16_t *)dw;
+		s = (const uint16_t *)sw;
+	}
+	for (; len; len -= 2)
+		*d++ = *s++;
 }
 
 static long fb_read(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p, void *buf,
@@ -81,7 +94,7 @@ static long fb_read(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p, vo
 		n = len;
 	if (!lxp_guest_access_ok(p, buf, n, 1))
 		return -LXP_EFAULT;
-	fb_copy16(buf, fb + o->pos, n);
+	fb_copy(buf, fb + o->pos, n);
 	o->pos += (uint32_t)n;
 	return (long)n;
 }
@@ -97,7 +110,7 @@ static long fb_write(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p,
 		n = len;
 	if (!lxp_guest_access_ok(p, buf, n, 0))
 		return -LXP_EFAULT;
-	fb_copy16(fb + o->pos, buf, n);
+	fb_copy(fb + o->pos, buf, n);
 	/* Flush every row [pos, pos+n) touched. The row count must include the intra-row start
 	 * offset — ceil(n/stride) undercounts by a row when the write starts mid-row and crosses
 	 * a boundary, leaving that last row stale on a port that uploads only the given rect. */
@@ -213,7 +226,7 @@ static long fb_ioctl(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p,
 		}
 		if (result == LXP_ERR_NOT_SUPPORTED) {
 			for (uint32_t r = 0; r < b.h; r++)
-				fb_copy16(dst + r * fb_stride, src + r * b.src_stride, row_bytes);
+				fb_copy(dst + r * fb_stride, src + r * b.src_stride, row_bytes);
 		} else if (result != LXP_OK) {
 			return -LXP_EIO;
 		}
