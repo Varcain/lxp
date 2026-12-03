@@ -8,8 +8,8 @@
  * /dev/input/event0 evdev touch class for the Linux personality. A single-touch
  * stream (ABS_X, ABS_Y, BTN_TOUCH, SYN_REPORT) fed by an engine-neutral feeder
  * (lxp_input_report_touch) — from the FT5336 driver on real hardware, or the
- * synthetic testpad injector on QEMU. LVGL's lv_evdev reads the raw events
- * (O_NONBLOCK) and needs no ioctls; a couple of EVIOCG* are provided for evtest.
+ * synthetic testpad injector on QEMU. Readers (LVGL's lv_evdev, Qt's evdevtouch,
+ * evtest) read the raw events and query the device with the EVIOCG* ioctls below.
  */
 
 #include "lxp/lxp_config.h"
@@ -177,7 +177,7 @@ static long in_ioctl(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p,
 {
 	(void)d;
 	(void)o;
-	/* LVGL needs none of these; provided for evtest / evread. */
+	/* Device queries for evtest / evread, Qt and LVGL's evdev auto-detection. */
 	if (cmd == LXP_EVIOCGVERSION) {
 		return lxp_guest_put_u32(p, (uintptr_t)arg, 0x010001); /* EV_VERSION */
 	}
@@ -202,6 +202,49 @@ static long in_ioctl(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p,
 					       ? g_disp_w - 1
 					       : g_disp_h - 1;
 			return lxp_copy_to_guest(p, (uintptr_t)arg, &info, sizeof(info));
+		}
+		/* EVIOCGBIT: the event types, keys and axes this panel reports, so a client
+		 * (Qt's evdevtouch, lv_evdev, device discovery) knows it is a single-touch
+		 * screen. Bitmap lengths are the kernel's on a 32-bit ABI; like the kernel,
+		 * a type without a bitmap is -EINVAL. */
+		if (nr >= LXP_EVIOCGBIT_BASE && nr < LXP_EVIOCGABS_BASE) {
+			uint8_t bits[96] = {0};
+			size_t size;
+			switch (nr - LXP_EVIOCGBIT_BASE) {
+			case 0: /* the event types */
+				size = 4;
+				bits[0] = (1u << LXP_EV_SYN) | (1u << LXP_EV_KEY) |
+					  (1u << LXP_EV_ABS);
+				break;
+			case LXP_EV_KEY:
+				size = sizeof(bits);
+				bits[LXP_BTN_TOUCH / 8u] = 1u << (LXP_BTN_TOUCH % 8u);
+				break;
+			case LXP_EV_ABS:
+				size = 8;
+				bits[0] = (1u << LXP_ABS_X) | (1u << LXP_ABS_Y);
+				break;
+			case 0x15: /* EV_FF */
+				size = 16;
+				break;
+			case 0x02: /* EV_REL */
+			case 0x04: /* EV_MSC */
+			case 0x05: /* EV_SW */
+			case 0x11: /* EV_LED */
+			case 0x12: /* EV_SND */
+				size = 4;
+				break;
+			default:
+				return -LXP_EINVAL;
+			}
+			/* Like the kernel, fill at most the caller's buffer and return the count. */
+			size_t want = LXP_EVIOC_SIZE(cmd);
+			if (want > size)
+				want = size;
+			if (want == 0)
+				return 0;
+			return lxp_copy_to_guest(p, (uintptr_t)arg, bits, want) == 0 ? (long)want
+										     : -LXP_EFAULT;
 		}
 		if (nr == LXP_EVIOCGNAME_NR) {
 			const char *name = lxp_identity().input_name;

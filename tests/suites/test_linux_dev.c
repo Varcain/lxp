@@ -57,6 +57,9 @@ void lxp_input_report_touch(int x, int y, int pressed);
 /* EVIOCGNAME(len) on ARM: _IOC(_IOC_READ, 'E', 0x06, len) — size in bits 16..29. */
 #define EVIOCGNAME_CMD(len) (0x80000000ul | ((unsigned long)(len) << 16) | 0x4506ul)
 #define EVIOCGABS_CMD(axis) ((0x45ul << 8) | (LXP_EVIOCGABS_BASE + (axis)))
+/* EVIOCGBIT(ev, len): _IOC(_IOC_READ, 'E', 0x20 + ev, len). */
+#define EVIOCGBIT_CMD(ev, len) \
+	(0x80000000ul | ((unsigned long)(len) << 16) | 0x4500ul | (LXP_EVIOCGBIT_BASE + (ev)))
 
 /* ---- a mock character device ----------------------------------------------- */
 #define MOCK_IOC_GET 0x1001ul /* read g_mock_val into *arg */
@@ -310,6 +313,67 @@ static void test_dev_input_eviocgname_size(void **state)
 			0);
 	assert_true(r > 0);
 	assert_string_equal(nm, "lxp-touch");
+
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+/* EVIOCGBIT reports a single-touch panel: SYN/KEY/ABS events, BTN_TOUCH, ABS_X and ABS_Y.
+ * Qt's evdevtouch reads these to pick its single-touch mode and the axes it scales.
+ * Each bitmap has the kernel's 32-bit length and fills at most the caller's buffer. */
+static long eviocgbit(lxp_proc_t *p, long fd, unsigned ev, size_t len, uint8_t bits[128])
+{
+	memset(bits, 0x7f, 128);
+	return lxp_syscall(p, LXP_NR_ioctl, fd, (long)EVIOCGBIT_CMD(ev, len), (long)(uintptr_t)bits,
+			   0, 0, 0);
+}
+
+static void test_dev_input_eviocgbit(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	lxp_dev_autoreg_input();
+
+	long fd = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD,
+			      (long)(uintptr_t) "/dev/input/event0", LXP_O_RDONLY, 0, 0, 0);
+	assert_true(fd >= 3);
+	uint8_t bits[128], want[96] = {0};
+
+	assert_int_equal(eviocgbit(&p, fd, 0, sizeof(bits), bits), 4);
+	want[0] = 0x0b; /* EV_SYN, EV_KEY, EV_ABS */
+	assert_memory_equal(bits, want, 4);
+	assert_int_equal(bits[4], 0x7f);
+
+	assert_int_equal(eviocgbit(&p, fd, LXP_EV_KEY, sizeof(bits), bits), 96);
+	memset(want, 0, sizeof(want));
+	want[LXP_BTN_TOUCH / 8] = 1u << (LXP_BTN_TOUCH % 8); /* byte 41: 0x04 */
+	assert_memory_equal(bits, want, 96);
+	assert_int_equal(bits[96], 0x7f);
+
+	/* ABS_X and ABS_Y only: no ABS_MT_POSITION_X, or Qt picks multi-touch mode. */
+	assert_int_equal(eviocgbit(&p, fd, LXP_EV_ABS, 12, bits), 8);
+	memset(want, 0, sizeof(want));
+	want[0] = 0x03;
+	assert_memory_equal(bits, want, 8);
+	assert_int_equal(bits[8], 0x7f);
+
+	assert_int_equal(eviocgbit(&p, fd, LXP_EV_ABS, 2, bits), 2);
+	assert_int_equal(bits[0], 0x03);
+	assert_int_equal(bits[1], 0);
+	assert_int_equal(bits[2], 0x7f); /* the caller's 2-byte buffer is not overrun */
+
+	assert_int_equal(eviocgbit(&p, fd, 0x02 /* EV_REL */, sizeof(bits), bits), 4);
+	memset(want, 0, sizeof(want));
+	assert_memory_equal(bits, want, 4);
+	assert_int_equal(bits[4], 0x7f);
+
+	assert_int_equal(eviocgbit(&p, fd, 0x15 /* EV_FF */, sizeof(bits), bits), 16);
+	assert_memory_equal(bits, want, 16);
+	assert_int_equal(bits[16], 0x7f);
+
+	assert_int_equal(eviocgbit(&p, fd, 0x14 /* EV_REP */, sizeof(bits), bits), -LXP_EINVAL);
+	assert_int_equal(bits[0], 0x7f);
 
 	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
 }
@@ -1278,6 +1342,7 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_read_write),
 		cmocka_unit_test(test_dev_ioctl),
 		cmocka_unit_test(test_dev_input_eviocgname_size),
+		cmocka_unit_test(test_dev_input_eviocgbit),
 		cmocka_unit_test(test_dev_input_extent_follows_the_framebuffer),
 		cmocka_unit_test(test_dev_input_syn_dropped_on_overrun),
 		cmocka_unit_test(test_dev_input_write_injects_touch),

@@ -109,7 +109,7 @@ struct lxp_input_absinfo {
 };
 
 /* evdev ioctls (fixed-arg ones; the size-encoded EVIOCGNAME/GBIT are matched by
- * their 'E'-type + nr, ignoring the encoded length). */
+ * their 'E'-type + nr and copy at most the encoded length). */
 #define LXP_EVIOCGVERSION 0x80044501ul     /* _IOR('E',0x01,int) */
 #define LXP_EVIOCGID 0x80084502ul	       /* _IOR('E',0x02,input_id) */
 #define LXP_EVIOCGRAB 0x40044590ul	       /* _IOW('E',0x90,int) */
@@ -119,6 +119,7 @@ struct lxp_input_absinfo {
 #define LXP_EVIOC_E 0x45
 #define LXP_EVIOCGNAME_NR 0x06
 #define LXP_EVIOCGABS_BASE 0x40 /* EVIOCGABS(abs) nr = 0x40 + abs */
+#define LXP_EVIOCGBIT_BASE 0x20 /* EVIOCGBIT(ev, len) nr = 0x20 + ev (0: the event types) */
 
 /* ---- DMA2D 2D-accelerator (/dev/dma2d) ------------------------------------- */
 /* The guest ABI is uapi/lxp/dma2d.h. The device matches a command by type and number,
