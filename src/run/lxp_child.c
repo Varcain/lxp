@@ -16,6 +16,7 @@ struct lxp_child_event {
 	int value;
 	uint8_t kind;
 	uint8_t notify;
+	uint8_t adopted;
 };
 
 static int child_wait_accepts(const lxp_proc_t *proc, const struct lxp_child_event *event)
@@ -52,6 +53,13 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 	lxp_proc_t *parent = parent_task_for_child(ppid, event);
 	if (!parent)
 		return;
+	/* An adopted child is reaped here: init only gets SIGCHLD, so orphans never use
+	 * its bounded child budget or crowd out its own children's records. */
+	if (event->adopted) {
+		if (event->notify)
+			lxp_signal_latch(parent, LXP_SIGCHLD);
+		return;
+	}
 	if (event->kind == LXP_CHILD_EXITED && parent->group->live_children > 0)
 		parent->group->live_children--;
 
@@ -76,24 +84,40 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 		lxp_signal_latch(parent, LXP_SIGCHLD);
 }
 
-void lxp_reap_to_parent(int ppid, int cpid, int status, int sigchld)
+void lxp_reap_to_parent(int ppid, int cpid, int status, int sigchld, int adopted)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
 		.value = status,
 		.kind = LXP_CHILD_EXITED,
 		.notify = sigchld != 0,
+		.adopted = adopted != 0,
 	};
 	child_event_publish(ppid, &event);
 }
 
-void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig)
+/* Linux hands a dead process's children to init: their getppid() then reads 1, which
+ * LinuxThreads' manager thread waits for before it stops the threads of a dead main
+ * thread. Init gets SIGCHLD for their stops and exits but no wait4 record. */
+void lxp_reparent_children(int ppid)
+{
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		lxp_proc_t *proc = lxp_slot_proc(slot);
+		if (!proc || !proc->alive || !proc->group || proc->group->ppid != ppid)
+			continue;
+		proc->group->ppid = 1;
+		proc->group->adopted = 1;
+	}
+}
+
+void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
 		.value = stopsig,
 		.kind = LXP_CHILD_STOPPED,
 		.notify = 1,
+		.adopted = adopted != 0,
 	};
 	child_event_publish(ppid, &event);
 }

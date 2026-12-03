@@ -145,7 +145,8 @@ typedef struct lxp_mm {
  * parent and process-group identity are derived from its creator. */
 typedef struct lxp_thread_group {
 	uint16_t refs;
-	uint16_t _pad;
+	uint8_t adopted; /**< Orphan handed to init; see lxp_reparent_children(). */
+	uint8_t _pad;
 	int tgid;
 	int ppid;
 	int pgid;

@@ -40,6 +40,7 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 	int tgid = group->tgid;
 	int status = proc->exit_status;
 	int ppid = group->ppid;
+	int adopted = group->adopted;
 	lxp_slot_ref_t parent_ref = proc->vfork_parent;
 	int parent_slot = parent_ref.index;
 	lxp_proc_resources_put(proc);
@@ -76,9 +77,11 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 
 	if (parent_slot >= 0 && lxp_slot_ref_is_current(parent_ref))
 		(void)lxp_coordinator_complete_slot(parent_ref, pid);
-	if (group_is_dead)
+	if (group_is_dead) {
 		lxp_reap_to_parent(ppid, tgid, status,
-			       /*sigchld=*/!lxp_slot_ref_is_current(parent_ref));
+				   /*sigchld=*/!lxp_slot_ref_is_current(parent_ref), adopted);
+		lxp_reparent_children(tgid);
+	}
 	lxp_proc_group_put(proc);
 	return result;
 }

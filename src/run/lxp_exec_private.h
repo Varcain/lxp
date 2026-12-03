@@ -36,6 +36,7 @@ struct exec_txn {
 	enum exec_txn_phase phase;
 	int slot;
 	int pid;
+	int tgid;
 	int ppid;
 	int image_index;
 	uint64_t saved_mask;
@@ -49,6 +50,7 @@ struct exec_txn {
 	uint8_t slot_reassigned;
 	uint8_t image_initialized;
 	uint8_t terminal;
+	uint8_t adopted;
 };
 
 void lxp_exec_txn_init(struct exec_txn *tx, int slot);

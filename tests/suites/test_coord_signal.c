@@ -34,7 +34,7 @@ static void test_stopped_wait_completion_is_retained_until_sigcont(void **state)
 	parent->stop_sig = LXP_SIGSTOP;
 
 	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42,
-		       /*sigchld=*/1);
+			   /*sigchld=*/1, 0);
 
 	assert_true(parent->stopped);
 	assert_int_equal(parent->stop_kind, LXP_STOP_READY);
@@ -717,7 +717,7 @@ static void test_stop_notify_wakes_wuntraced_waiter(void **state)
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, LXP_WUNTRACED, &status);
 	g_lxp_rt.slots[0].host_state = SLOT_PARKED;
 
-	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP);
+	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0);
 
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, 7);
@@ -739,7 +739,7 @@ static void test_stop_notify_queues_without_wuntraced(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, 0, NULL);
 
-	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP);
+	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0); /* the waiter is not woken */
 	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_CHILD);
@@ -749,6 +749,71 @@ static void test_stop_notify_queues_without_wuntraced(void **state)
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_kind[0], LXP_CHILD_STOPPED);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->live_children, 1); /* NOT decremented */
 	assert_true(g_lxp_rt.slots[0].proc.pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+}
+
+/* Make slot 0 a running orphan (pid 7) that init (slot 1) has adopted. */
+static lxp_proc_t *adopted_orphan(lxp_proc_t **init)
+{
+	assert_int_equal(reset_state(NULL), 0);
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	*init = &g_lxp_rt.slots[1].proc;
+	(*init)->alive = 1;
+	(*init)->pid = (*init)->group->tgid = 1;
+	proc->pid = proc->group->tgid = 7;
+	proc->group->ppid = 20;
+	lxp_reparent_children(20);
+	return proc;
+}
+
+static void assert_stop_only_signals_init(const lxp_proc_t *proc, const lxp_proc_t *init)
+{
+	assert_true(proc->stopped);
+	assert_int_equal(init->group->child_count, 0);
+	assert_true(init->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+}
+
+/* An adopted child's stop only raises SIGCHLD in init, on every path a stop takes. Init
+ * waits without WUNTRACED, so a queued STOPPED record would stay in its queue for good. */
+static void test_adopted_child_stop_only_signals_init(void **state)
+{
+	(void)state;
+	lxp_proc_t *init;
+	int next_pid = 8;
+	unsigned cursor = 0;
+
+	/* At a syscall boundary: the primary stop event. */
+	lxp_proc_t *proc = adopted_orphan(&init);
+	struct lxp_frame frame = {0};
+	frame.r[7] = LXP_NR_gettid;
+	proc->pending_sigs = lxp_sig_bit(LXP_SIGSTOP);
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	struct lxp_claimed_event claimed = lxp_coordinator_claim_event(&cursor);
+	(void)lxp_handle_primary_event(claimed.slot, claimed.type, &next_pid);
+	assert_stop_only_signals_init(proc, init);
+
+	/* At a deferred syscall's completion. */
+	proc = adopted_orphan(&init);
+	frame = (struct lxp_frame){0};
+	frame.r[7] = 999;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	lxp_signal_latch(proc, LXP_SIGSTOP);
+	lxp_execute_deferred(0);
+	assert_stop_only_signals_init(proc, init);
+
+	/* In a parked wait: the blocked scan. */
+	proc = adopted_orphan(&init);
+	assert_int_equal(lxp_wait_begin(proc,
+					&(lxp_wait_t){
+						.kind = LXP_WAIT_TIMER,
+						.data.timer.deadline_us = 1000,
+					}),
+			 LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_signal_latch(proc, LXP_SIGSTOP);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_stop_only_signals_init(proc, init);
 }
 
 int test_coord_signal_run(void)
@@ -780,6 +845,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_sig_stops_proc_predicate, reset_state),
 		cmocka_unit_test_setup(test_stop_notify_wakes_wuntraced_waiter, reset_state),
 		cmocka_unit_test_setup(test_stop_notify_queues_without_wuntraced, reset_state),
+		cmocka_unit_test_setup(test_adopted_child_stop_only_signals_init, reset_state),
 		cmocka_unit_test_setup(test_deferred_completion_takes_pending_stop_without_resume,
 				       reset_state),
 		cmocka_unit_test_setup(test_deferred_signal_cancels_before_execute, reset_state),

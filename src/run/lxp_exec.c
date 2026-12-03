@@ -21,7 +21,9 @@ void lxp_exec_txn_init(struct exec_txn *tx, int slot)
 	tx->old_ref = lxp_slot_ref_at(slot);
 	tx->parent_ref = tx->old->vfork_parent;
 	tx->pid = tx->old->pid;
+	tx->tgid = tx->old->group->tgid;
 	tx->ppid = tx->old->group->ppid;
+	tx->adopted = tx->old->group->adopted;
 	tx->image_index = tx->old->exec_file_idx;
 	memcpy(tx->comm, tx->old->comm, sizeof(tx->comm));
 	tx->region = lxp_region_ref_none();
@@ -213,7 +215,7 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	exec_txn_resume_parent(tx);
 	lxp_notify_guest_exit(tx->slot, &report);
 	lxp_reap_to_parent(tx->ppid, tx->pid, 127,
-		       /*sigchld=*/!lxp_slot_ref_is_current(tx->parent_ref));
+			   /*sigchld=*/!lxp_slot_ref_is_current(tx->parent_ref), tx->adopted);
 }
 
 /*
@@ -264,6 +266,7 @@ void lxp_exec_txn_abort(struct exec_txn *tx, long error, int reason)
 	}
 	exec_txn_release_saved(tx);
 	exec_txn_report_failure(tx, reason);
+	lxp_reparent_children(tx->tgid); /* the failed image ended its thread group */
 	lxp_slot_proc_reset(tx->slot);
 	lxp_slot_runnable_store(tx->slot, 0);
 	lxp_primary_slot_clear(tx->slot);
