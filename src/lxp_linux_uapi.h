@@ -64,6 +64,7 @@
 #define LXP_NR_rt_sigaction 174
 #define LXP_NR_rt_sigprocmask 175
 #define LXP_NR_rt_sigsuspend 179
+#define LXP_NR_pause 29
 #define LXP_NR_getcwd 183
 #define LXP_NR_vfork 190
 #define LXP_NR_mmap2 192

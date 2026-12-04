@@ -129,6 +129,16 @@ long lxp_sys_rt_sigsuspend(lxp_proc_t *proc, const long a[6])
 	return -LXP_EINTR;
 }
 
+/* () -- sleep until a signal runs a handler or ends the process. The coordinator's
+ * parked-signal scan decides, so an ignored, blocked or stop signal keeps the wait as on
+ * Linux; a handler makes the call return -EINTR. */
+long lxp_sys_pause(lxp_proc_t *proc, const long a[6])
+{
+	(void)a;
+	lxp_wait_t wait = {.kind = LXP_WAIT_SIGSUSPEND};
+	return lxp_wait_begin(proc, &wait) != 0 ? -LXP_EAGAIN : -LXP_EINTR;
+}
+
 /* (set, info, timeout, sigsetsize) */
 long lxp_sys_rt_sigtimedwait_time64(lxp_proc_t *proc, const long a[6])
 {

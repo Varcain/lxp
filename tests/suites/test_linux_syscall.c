@@ -1373,6 +1373,17 @@ static void test_lnx_prlimit_nofile(void **state)
 	assert_int_equal((int)lim[0], 1024);
 }
 
+/* pause() publishes a signal wait and answers -EINTR (the scan delivers the signal). */
+static void test_lnx_pause_parks(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_pause, 0, 0, 0, 0, 0, 0), -LXP_EINTR);
+	assert_int_equal(p.wait.kind, LXP_WAIT_SIGSUSPEND);
+}
+
 /* readlink("/proc/self/exe") returns the running program's path (exec_file_idx), not ENOENT. */
 static void test_lnx_readlink_self_exe(void **state)
 {
@@ -1430,6 +1441,7 @@ int test_linux_syscall_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_lnx_wait4_wuntraced_stopped),
 		cmocka_unit_test(test_lnx_prlimit_nofile),
+		cmocka_unit_test(test_lnx_pause_parks),
 		cmocka_unit_test(test_lnx_readlink_self_exe),
 		cmocka_unit_test(test_lnx_sigprocmask),
 		cmocka_unit_test(test_lnx_write),

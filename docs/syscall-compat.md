@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 153 LXP_NR_* — 109 implemented, 27 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 154 LXP_NR_* — 110 implemented, 27 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -26,6 +26,7 @@ Surface: 153 LXP_NR_* — 109 implemented, 27 benign-stub, 1 refused-eopnotsupp,
 | 19 | lseek | implemented |  |
 | 20 | getpid | implemented |  |
 | 21 | mount | implemented | synthetic /proc; provider-backed /data block mount |
+| 29 | pause | implemented | parks until a signal runs a handler or terminates; returns -EINTR |
 | 33 | access | implemented |  |
 | 34 | nice | implemented | updates the current process niceness within the Linux range |
 | 36 | sync | implemented | flushes all open provider-backed files |

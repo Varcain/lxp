@@ -966,6 +966,38 @@ static void test_adopted_child_stop_only_signals_init(void **state)
 	assert_stop_only_signals_init(proc, init);
 }
 
+/* pause() parks until a signal runs a handler: an ignored SIGCHLD keeps it waiting, a
+ * caught SIGALRM enters the handler, the call returns -EINTR and the handler's return
+ * restores the caller's own mask. */
+static void test_pause_waits_for_a_caught_signal(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sig_blocked = lxp_sig_bit(LXP_SIGUSR2);
+	struct lxp_frame frame = {0};
+	frame.r[7] = LXP_NR_pause;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	lxp_signal_latch(proc, LXP_SIGCHLD); /* SIG_DFL: ignored */
+	lxp_execute_deferred(0);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_SIGSUSPEND);
+	assert_false(lxp_scan_blocked(1).progress);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_SIGSUSPEND);
+	assert_int_equal(g_mock.resume_calls, 0);
+
+	proc->sighand->handler[LXP_SIGALRM] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	lxp_signal_latch(proc, LXP_SIGALRM);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGALRM);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, -LXP_EINTR);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask, lxp_sig_bit(LXP_SIGUSR2));
+	assert_int_equal(proc->sigsuspend_active, 0);
+}
+
 int test_coord_signal_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1000,6 +1032,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_stop_notify_wakes_wuntraced_waiter, reset_state),
 		cmocka_unit_test_setup(test_stop_notify_queues_without_wuntraced, reset_state),
 		cmocka_unit_test_setup(test_adopted_child_stop_only_signals_init, reset_state),
+		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
 		cmocka_unit_test_setup(test_deferred_completion_takes_pending_stop_without_resume,
 				       reset_state),
 		cmocka_unit_test_setup(test_deferred_signal_cancels_before_execute, reset_state),

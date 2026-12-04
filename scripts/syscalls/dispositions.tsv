@@ -100,6 +100,7 @@ reboot	implemented	HALT/POWEROFF/RESTART latch the run
 rt_sigaction	implemented	records the per-signal disposition and SA_RESTART
 rt_sigprocmask	implemented	maintains the per-proc blocked mask; honored at delivery
 rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
+pause	implemented	parks until a signal runs a handler or terminates; returns -EINTR
 rt_sigtimedwait_time64	implemented	poll only: dequeues a pending signal in the set, else -EAGAIN; does not block for the timeout
 wait4	implemented	reaps / blocks via the run loop
 execve	implemented	captured; the run loop loads the image

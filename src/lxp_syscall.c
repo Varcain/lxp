@@ -159,6 +159,7 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_getegid32] = {lxp_sys_getuid_root, LXP_SYS_FAST},
 	[LXP_NR_ioctl] = {lxp_sys_ioctl, 0},
 	[LXP_NR_rt_sigsuspend] = {lxp_sys_rt_sigsuspend, 0},
+	[LXP_NR_pause] = {lxp_sys_pause, 0},
 	[LXP_NR_rt_sigtimedwait_time64] = {lxp_sys_rt_sigtimedwait_time64, 0},
 	[LXP_NR_rt_sigprocmask] = {lxp_sys_rt_sigprocmask, 0},
 	[LXP_NR_set_tid_address] = {lxp_sys_set_tid_address, LXP_SYS_FAST},

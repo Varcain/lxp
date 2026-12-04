@@ -125,6 +125,7 @@ long lxp_sys_times(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_rt_sigprocmask(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_rt_sigsuspend(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_pause(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_rt_sigtimedwait_time64(lxp_proc_t *proc, const long a[6]);
 
 /* ---- exec (src/sys/lxp_sys_exec.c) ---- */
