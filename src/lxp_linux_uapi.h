@@ -141,6 +141,7 @@
 #define LXP_NR_fdatasync 148
 #define LXP_NR_syncfs 373
 #define LXP_NR_prlimit64 369
+#define LXP_NR_ugetrlimit 191
 #define LXP_NR_umask 60
 #define LXP_NR_getpgrp 65
 #define LXP_NR_setsid 66

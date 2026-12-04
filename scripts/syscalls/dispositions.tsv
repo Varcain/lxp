@@ -156,6 +156,7 @@ geteuid32	benign-stub	returns 0 (root)
 getgid32	benign-stub	returns 0 (root)
 getegid32	benign-stub	returns 0 (root)
 prlimit64	benign-stub	reports finite limits; new accepted (inert)
+ugetrlimit	benign-stub	getrlimit: prlimit64's limits in 32-bit fields (NOFILE = fd table size, others 1024)
 set_robust_list	benign-stub	returns 0
 set_tid_address	benign-stub	returns the caller's tid
 

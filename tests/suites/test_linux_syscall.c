@@ -1373,6 +1373,38 @@ static void test_lnx_prlimit_nofile(void **state)
 	assert_int_equal((int)lim[0], 1024);
 }
 
+/* getrlimit (ugetrlimit) writes prlimit64's limits as two 32-bit words. */
+static void test_lnx_ugetrlimit(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+
+	uint32_t lim[3] = {0, 0, 0xa5a5a5a5u};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 7 /*RLIMIT_NOFILE*/,
+				     (long)(uintptr_t)lim, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(lim[0], LXP_MAX_FDS);
+	assert_int_equal(lim[1], LXP_MAX_FDS);
+	assert_int_equal(lim[2], 0xa5a5a5a5u);
+
+	uint64_t lim64[2] = {0, 0};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 3 /*RLIMIT_STACK*/, 0,
+				     (long)(uintptr_t)lim64, 0, 0),
+			 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 3, (long)(uintptr_t)lim, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(lim[0], lim64[0]);
+	assert_int_equal(lim[1], lim64[1]);
+
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 16, (long)(uintptr_t)lim, 0, 0, 0, 0),
+			 -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, -1, (long)(uintptr_t)lim, 0, 0, 0, 0),
+			 -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 7, 0, 0, 0, 0, 0), -LXP_EFAULT);
+}
+
 /* pause() publishes a signal wait and answers -EINTR (the scan delivers the signal). */
 static void test_lnx_pause_parks(void **state)
 {
@@ -1441,6 +1473,7 @@ int test_linux_syscall_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_lnx_wait4_wuntraced_stopped),
 		cmocka_unit_test(test_lnx_prlimit_nofile),
+		cmocka_unit_test(test_lnx_ugetrlimit),
 		cmocka_unit_test(test_lnx_pause_parks),
 		cmocka_unit_test(test_lnx_readlink_self_exe),
 		cmocka_unit_test(test_lnx_sigprocmask),

@@ -222,22 +222,38 @@ long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
+/* Report the TRUTH for RLIMIT_NOFILE: the fd table is LXP_MAX_FDS, so advertising more
+ * just hands a guest a lie that turns into a surprise EMFILE at the (LXP_MAX_FDS)th open.
+ * Other resources keep a finite, never-RLIM_INFINITY default (a close-all-fds loop would
+ * else spin to 2^64). */
+static uint32_t rlimit_value(long resource)
+{
+	return (int)resource == 7 /* RLIMIT_NOFILE */ ? LXP_MAX_FDS : 1024u;
+}
+
 /* (pid, resource, new_limit, old_limit) — report a sane finite limit; a "new" limit
  * is accepted (inert). getty/login and dropbear query RLIMIT_NOFILE etc. */
 long lxp_sys_prlimit64(lxp_proc_t *proc, const long a[6])
 {
 	uintptr_t uold = (uintptr_t)a[3];
 	if (uold) {
-		/* Report the TRUTH for RLIMIT_NOFILE: the fd table is LXP_MAX_FDS, so
-		 * advertising more just hands a guest a lie that turns into a surprise
-		 * EMFILE at the (LXP_MAX_FDS)th open. Other resources keep a finite,
-		 * never-RLIM_INFINITY default (a close-all-fds loop would else spin to 2^64). */
-		uint64_t v = ((int)a[1] == 7 /* RLIMIT_NOFILE */) ? LXP_MAX_FDS : 1024;
+		uint64_t v = rlimit_value(a[1]);
 		const uint64_t lim[2] = {v, v}; /* rlim_cur, rlim_max */
 		if (lxp_copy_to_guest(proc, uold, lim, sizeof(lim)) != 0)
 			return -LXP_EFAULT;
 	}
 	return 0;
+}
+
+/* (resource, rlim) — getrlimit with 32-bit fields: uClibc's sysconf(_SC_OPEN_MAX),
+ * sysconf(_SC_ARG_MAX) and getdtablesize() call it. Same limits as prlimit64. */
+long lxp_sys_ugetrlimit(lxp_proc_t *proc, const long a[6])
+{
+	if ((uint32_t)a[0] >= 16u) /* RLIM_NLIMITS */
+		return -LXP_EINVAL;
+	uint32_t v = rlimit_value(a[0]);
+	const uint32_t lim[2] = {v, v}; /* rlim_cur, rlim_max */
+	return lxp_copy_to_guest(proc, (uintptr_t)a[1], lim, sizeof(lim)) != 0 ? -LXP_EFAULT : 0;
 }
 
 /* uptime + ram totals (uptime/free read this) */

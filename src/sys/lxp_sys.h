@@ -100,6 +100,7 @@ long lxp_sys_getpgrp(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_setsid(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_inert(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_prlimit64(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_ugetrlimit(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_sysinfo(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_uname(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getrandom(lxp_proc_t *proc, const long a[6]);

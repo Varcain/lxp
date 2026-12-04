@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 154 LXP_NR_* — 110 implemented, 27 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -86,6 +86,7 @@ Surface: 154 LXP_NR_* — 110 implemented, 27 benign-stub, 1 refused-eopnotsupp,
 | 181 | pwrite64 | implemented |  |
 | 183 | getcwd | implemented |  |
 | 190 | vfork | run-loop-handled | parent parks until the child execs/exits |
+| 191 | ugetrlimit | benign-stub | getrlimit: prlimit64's limits in 32-bit fields (NOFILE = fd table size, others 1024) |
 | 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps; read-only rootfs zero-copy; device hook |
 | 194 | ftruncate64 | implemented |  |
 | 195 | stat64 | implemented |  |
