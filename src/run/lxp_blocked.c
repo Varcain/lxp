@@ -632,13 +632,18 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 		scan.wait_policy |= lxp_blocked_wait_policy(proc->wait.kind);
 
 		/* A running process takes SIGALRM at its next syscall boundary; an armed
-		 * alarm will wake a parked one, so it is not idle-stuck. */
+		 * alarm will wake a parked one, so it is not idle-stuck. An interval timer
+		 * re-arms from its previous expiry, keeping its phase; missed periods are
+		 * skipped with one SIGALRM, like Linux's hrtimer_forward(). */
 		if (proc->alarm_deadline_us) {
 			scan.any_busy = 1;
 			if (now >= proc->alarm_deadline_us) {
+				uint64_t interval = proc->alarm_interval_us;
+				uint64_t next = interval ? proc->alarm_deadline_us + interval : 0;
+				if (next && next <= now)
+					next += (now - next) / interval * interval + interval;
 				lxp_signal_latch(proc, LXP_SIGALRM);
-				proc->alarm_deadline_us =
-					proc->alarm_interval_us ? now + proc->alarm_interval_us : 0;
+				proc->alarm_deadline_us = next;
 			}
 			lxp_blocked_note_deadline(&scan, proc->alarm_deadline_us);
 		}

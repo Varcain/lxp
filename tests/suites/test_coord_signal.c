@@ -1132,6 +1132,41 @@ static void test_alarm_reaches_a_running_task(void **state)
 	assert_int_equal(g_lxp_sig_save[0].depth, 1);
 }
 
+/* An interval timer re-arms from its previous expiry, not from the late scan that saw it,
+ * and a scan after missed periods latches one SIGALRM and re-arms at the next boundary. */
+static void test_interval_alarm_keeps_its_phase(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGALRM] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	proc->alarm_deadline_us = 100;
+	proc->alarm_interval_us = 10;
+
+	assert_int_equal(lxp_scan_blocked(103).next_deadline_us, 110);
+	assert_true(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+	proc->pending_sigs = 0;
+
+	assert_int_equal(lxp_scan_blocked(135).next_deadline_us, 140);
+	assert_true(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+	proc->pending_sigs = 0;
+	assert_int_equal(lxp_scan_blocked(136).next_deadline_us, 140);
+	assert_false(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+
+	/* A scan exactly on the next boundary counts that period as expired too. */
+	assert_int_equal(lxp_scan_blocked(150).next_deadline_us, 160);
+	assert_int_equal(proc->alarm_deadline_us, 160);
+
+	/* A one-shot alarm fires once, late, and disarms. */
+	proc->pending_sigs = 0;
+	proc->alarm_interval_us = 0;
+	lxp_scan_blocked(175);
+	assert_true(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+	assert_int_equal(proc->alarm_deadline_us, 0);
+}
+
 /* alarm(N); pause(); with nothing else alive: the armed alarm keeps the idle watchdog
  * from ending the run before the alarm fires. */
 static void test_armed_alarm_keeps_a_paused_run_busy(void **state)
@@ -1235,6 +1270,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_adopted_child_stop_only_signals_init, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
 		cmocka_unit_test_setup(test_alarm_reaches_a_running_task, reset_state),
+		cmocka_unit_test_setup(test_interval_alarm_keeps_its_phase, reset_state),
 		cmocka_unit_test_setup(test_armed_alarm_keeps_a_paused_run_busy, reset_state),
 		cmocka_unit_test_setup(test_deferred_completion_takes_pending_stop_without_resume,
 				       reset_state),
