@@ -201,27 +201,62 @@ static void test_entropy_provider_contract(void **st)
 	g_lxp_test_random_result = LXP_OK;
 }
 
-/* In-memory file copies have a larger but still finite quantum. The separate
- * bound lets the FDPIC loader complete its 22 KiB pread without expanding the
- * external console/socket callback budget. */
-static void test_file_payload_quantum(void **st)
+/* A rootfs or tmpfs file transfers whole, as a Linux regular file does: the
+ * FDPIC loader needs one pread of a data segment to complete. Other kinds keep
+ * the quantum. */
+static void test_memory_file_transfers_whole(void **st)
 {
 	(void)st;
+	assert_true(lxp_syscall_flags(LXP_NR_read) & LXP_SYS_WHOLE_FILE);
+	assert_true(lxp_syscall_flags(LXP_NR_write) & LXP_SYS_WHOLE_FILE);
+	assert_true(lxp_syscall_flags(LXP_NR_pread64) & LXP_SYS_WHOLE_FILE);
+	assert_true(lxp_syscall_flags(LXP_NR_pwrite64) & LXP_SYS_WHOLE_FILE);
 	lxp_arena_t a;
 	lxp_proc_t p;
 	setup_proc(&p, &a);
 	static uint8_t file_data[LXP_SYSCALL_FILE_QUANTUM_BYTES + 1u];
 	static uint8_t dst[LXP_SYSCALL_FILE_QUANTUM_BYTES + 1u];
+	for (size_t i = 0; i < sizeof(file_data); i++)
+		file_data[i] = (uint8_t)(i * 7u);
 	const lxp_file_t fs[] = {{"/big", file_data, sizeof(file_data), 0}};
 	lxp_proc_set_rootfs(&p, fs, 1);
 	long fd = lxp_syscall(&p, LXP_NR_open, (long)(uintptr_t)"/big", LXP_O_RDONLY, 0, 0, 0,
 			      0);
 	assert_true(fd >= 0);
-	dst[LXP_SYSCALL_FILE_QUANTUM_BYTES] = 0xa5;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, fd, (long)(uintptr_t)dst, sizeof(dst), 0, 0,
+				     0),
+			 sizeof(dst));
+	assert_memory_equal(dst, file_data, sizeof(dst));
+	memset(dst, 0, sizeof(dst));
 	assert_int_equal(lxp_syscall(&p, LXP_NR_pread64, fd, (long)(uintptr_t)dst, sizeof(dst), 0,
 				     0, 0),
-			 LXP_SYSCALL_FILE_QUANTUM_BYTES);
-	assert_int_equal(dst[LXP_SYSCALL_FILE_QUANTUM_BYTES], 0xa5);
+			 sizeof(dst));
+	assert_memory_equal(dst, file_data, sizeof(dst));
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+
+	const long n = 2 * LXP_SYSCALL_QUANTUM_BYTES + 1;
+	fd = lxp_syscall(&p, LXP_NR_open, (long)(uintptr_t) "/tmp/whole",
+			 LXP_O_RDWR | LXP_O_CREAT | LXP_O_TRUNC, 0644, 0, 0, 0);
+	assert_true(fd >= 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_write, fd, (long)(uintptr_t)file_data, n, 0, 0, 0),
+			 n);
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_pwrite64, fd, (long)(uintptr_t)file_data, n, 0, 0, 0), n);
+	lxp_iovec iov[2] = {
+		{.iov_base = file_data, .iov_len = LXP_SYSCALL_QUANTUM_BYTES},
+		{.iov_base = file_data, .iov_len = LXP_SYSCALL_QUANTUM_BYTES + 1u},
+	};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_writev, fd, (long)(uintptr_t)iov, 2, 0, 0, 0), n);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_unlink, (long)(uintptr_t) "/tmp/whole", 0, 0, 0, 0, 0), 0);
+
+	fd = lxp_syscall(&p, LXP_NR_open, (long)(uintptr_t) "/dev/zero", LXP_O_RDONLY, 0, 0, 0, 0);
+	assert_true(fd >= 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, fd, (long)(uintptr_t)dst, sizeof(dst), 0, 0,
+				     0),
+			 LXP_SYSCALL_QUANTUM_BYTES);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
 }
 
 /* execve rejects vectors and strings larger than the storage the eventual
@@ -422,7 +457,7 @@ int test_overflow_run(void)
 		cmocka_unit_test(test_writev_iovcnt_bound),
 		cmocka_unit_test(test_syscall_payload_quantum),
 		cmocka_unit_test(test_entropy_provider_contract),
-		cmocka_unit_test(test_file_payload_quantum),
+		cmocka_unit_test(test_memory_file_transfers_whole),
 		cmocka_unit_test(test_exec_vector_bounds),
 		cmocka_unit_test(test_exec_vector_at_limit),
 		cmocka_unit_test(test_exec_vector_no_stale_offsets),

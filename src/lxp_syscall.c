@@ -44,15 +44,15 @@ struct lxp_sys_entry {
 #define LXP_SYS_TABLE_SIZE (LXP_NR_faccessat2 + 1)
 
 static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
-	[LXP_NR_read] = {lxp_sys_read, LXP_SYS_CLAMP_A2},
-	[LXP_NR_write] = {lxp_sys_write, LXP_SYS_CLAMP_A2},
+	[LXP_NR_read] = {lxp_sys_read, LXP_SYS_CLAMP_A2 | LXP_SYS_WHOLE_FILE},
+	[LXP_NR_write] = {lxp_sys_write, LXP_SYS_CLAMP_A2 | LXP_SYS_WHOLE_FILE},
 	[LXP_NR_writev] = {lxp_sys_writev, 0},
 	[LXP_NR_brk] = {lxp_sys_brk, 0},
 	[LXP_NR_mmap2] = {lxp_sys_mmap2, 0},
 	[LXP_NR_munmap] = {lxp_sys_munmap, 0},
 	[LXP_NR_mprotect] = {lxp_sys_mprotect, LXP_SYS_FAST},
-	[LXP_NR_pread64] = {lxp_sys_pread64, LXP_SYS_CLAMP_A2_FILE},
-	[LXP_NR_pwrite64] = {lxp_sys_pwrite64, LXP_SYS_CLAMP_A2_FILE},
+	[LXP_NR_pread64] = {lxp_sys_pread64, LXP_SYS_CLAMP_A2_FILE | LXP_SYS_WHOLE_FILE},
+	[LXP_NR_pwrite64] = {lxp_sys_pwrite64, LXP_SYS_CLAMP_A2_FILE | LXP_SYS_WHOLE_FILE},
 	[LXP_NR_open] = {lxp_sys_open, 0},
 	[LXP_NR_execve] = {lxp_sys_execve, 0},
 	[LXP_NR_openat] = {lxp_sys_openat, 0},
@@ -207,6 +207,14 @@ long lxp_syscall(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3, 
 		return -LXP_ENOSYS;
 	const struct lxp_sys_entry *e = &g_lxp_sys_table[nr];
 	long a[6] = {a0, a1, a2, a3, a4, a5};
+	/* Linux never returns a short regular-file transfer before EOF, and the FDPIC
+	 * loader relies on that. A rootfs or tmpfs copy is bounded by the file or the
+	 * tmpfs pool, as a private mmap2 of that file already is, so it runs whole. */
+	if (e->flags & LXP_SYS_WHOLE_FILE) {
+		uint8_t kind = lxp_fd_kind(proc, (int)a[0]);
+		if (kind == LXP_FD_FILE || kind == LXP_FD_TMPFS)
+			return e->fn(proc, a);
+	}
 	/* Cast via uint32_t: this is the 32-bit ARM syscall ABI even in host tests. */
 	if ((e->flags & LXP_SYS_CLAMP_A1) && (uint32_t)a[1] > LXP_SYSCALL_QUANTUM_BYTES)
 		a[1] = LXP_SYSCALL_QUANTUM_BYTES;

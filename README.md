@@ -56,10 +56,11 @@ space:
   one fixed mailbox per process slot, parks that guest, and runs from the preemptible coordinator
   task. Distinct slots can queue independently; generation tokens discard stale work after
   `exec`, exit, or slot reuse. Guest-controlled byte I/O returns legal short results at
-  `LXP_SYSCALL_QUANTUM_BYTES`, bounding external I/O, while task-preemptible in-memory file copies
-  use `LXP_SYSCALL_FILE_QUANTUM_BYTES` for FDPIC-loader compatibility. Host callbacks must also
-  return in a host-defined finite interval; a callback that blocks forever stalls all deferred
-  guest syscalls, though higher-priority host RT tasks remain preemptive.
+  `LXP_SYSCALL_QUANTUM_BYTES`, bounding external I/O, and positioned I/O on devices, hostfs and
+  `/proc` at `LXP_SYSCALL_FILE_QUANTUM_BYTES`. Rootfs and tmpfs files transfer whole, as on Linux:
+  that copy is bounded by the file or the tmpfs pool, as a private `mmap2` of it already is. Host
+  callbacks must also return in a host-defined finite interval; a callback that blocks forever
+  stalls all deferred guest syscalls, though higher-priority host RT tasks remain preemptive.
 - **A long coordinator hold, a short host stall.** Those two are separate bounds, and only the
   second is a real-time claim. One event is one dispatch, and dispatches are not equal: on a
   216 MHz STM32F746, `getpid` is microseconds while `fork` is ~105 ms — it copies the parent's

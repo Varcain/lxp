@@ -66,10 +66,11 @@ static long sys_writev(lxp_proc_t *p, int fd, const lxp_iovec *iov, int iovcnt)
 	 * the tail without losing an earlier byte count or orphaning backend state. */
 	int single_segment = slot->kind == LXP_FD_PIPE || slot->kind == LXP_FD_DEV ||
 			     slot->kind == LXP_FD_SOCKET || slot->kind == LXP_FD_PTY ||
-			     slot->kind == LXP_FD_NET;
+			     slot->kind == LXP_FD_NET || slot->kind == LXP_FD_HOSTFS;
 
 	long total = 0;
-	size_t budget = LXP_SYSCALL_QUANTUM_BYTES;
+	/* A tmpfs file takes the whole vector, as write() does (LXP_SYS_WHOLE_FILE). */
+	size_t budget = slot->kind == LXP_FD_TMPFS ? SIZE_MAX : LXP_SYSCALL_QUANTUM_BYTES;
 	for (int i = 0; i < iovcnt; i++) {
 		lxp_iovec entry;
 		if (lxp_copy_from_guest(p, &entry, (uintptr_t)&iov[i], sizeof(entry)) != 0)

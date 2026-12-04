@@ -175,10 +175,9 @@
 #ifndef LXP_SYSCALL_QUANTUM_BYTES
 #define LXP_SYSCALL_QUANTUM_BYTES 4096u
 #endif
-/* In-memory rootfs/tmpfs pread/pwrite operations are task-preemptible memcpy
- * paths rather than external callbacks. uClibc's FDPIC loader requires one
- * 22 KiB pread to complete in full, so give file copies a separate finite
- * quantum without expanding UART/socket callback work. */
+/* pread/pwrite quantum for devices, hostfs and /proc. Rootfs and tmpfs files
+ * are exempt from both quanta: an in-memory copy transfers whole, as Linux
+ * regular files do (uClibc's FDPIC loader needs one pread to complete). */
 #ifndef LXP_SYSCALL_FILE_QUANTUM_BYTES
 #define LXP_SYSCALL_FILE_QUANTUM_BYTES 65536u
 #endif

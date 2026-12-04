@@ -45,6 +45,7 @@ static uint64_t g_cancelled_owner;
 static int g_async_once;
 static int g_async_pending;
 static int g_async_ready;
+static size_t g_provider_count; /* the count of the last file_read/file_write */
 static lxp_proc_t *g_fast_call_proc;
 static const lxp_net_ops_t *g_saved_net;
 static const lxp_display_ops_t *g_saved_display;
@@ -185,6 +186,7 @@ static int fake_file_close(lxp_fs_file_t file)
 
 static int fake_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *bytes_read)
 {
+	g_provider_count = count;
 	if (g_async_pending && !g_async_ready)
 		return LXP_ERR_WOULD_BLOCK;
 	if (g_async_once) {
@@ -209,6 +211,7 @@ static int fake_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *b
 
 static int fake_file_write(lxp_fs_file_t file, const void *buf, size_t count, size_t *bytes_written)
 {
+	g_provider_count = count;
 	struct fake_file *f = (struct fake_file *)file;
 	if (count > sizeof(g_content) - f->position)
 		return LXP_ERR_NO_SPACE;
@@ -522,11 +525,36 @@ static void test_hostfs_write_stat_and_chdir(void **state)
 	memcpy(&size, statbuf + 48, sizeof(size));
 	assert_int_equal(mode & LXP_S_IFMT, LXP_S_IFREG);
 	assert_int_equal(size, 6);
+	/* A hostfs write may park, and its retry covers one buffer: writev stops
+	 * after the first segment rather than submitting the next one. */
+	lxp_iovec iov[2] = {{.iov_base = (void *)"ab", .iov_len = 2},
+			    {.iov_base = (void *)"cd", .iov_len = 2}};
+	assert_int_equal(lxp_syscall(&proc, LXP_NR_writev, fd, (long)(uintptr_t)iov, 2, 0, 0, 0),
+			 2);
 	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
 
 	assert_int_equal(call(&proc, LXP_NR_chdir, (long)(uintptr_t)"/data/sub", 0, 0), 0);
 	assert_string_equal(proc.fs_context->cwd, "/data/sub");
 	assert_int_equal(call(&proc, LXP_NR_access, (long)(uintptr_t)"/data/hello.txt", 0, 0), 0);
+}
+
+/* Unlike rootfs and tmpfs files, a hostfs file keeps the byte quantum: the
+ * provider never sees a larger read or write. */
+static void test_hostfs_io_stays_clamped(void **state)
+{
+	(void)state;
+	lxp_proc_t proc;
+	lxp_arena_t arena;
+	setup(&proc, &arena);
+	static uint8_t buf[LXP_SYSCALL_QUANTUM_BYTES + 1u];
+	long fd = lxp_syscall(&proc, LXP_NR_openat, LXP_AT_FDCWD,
+			      (long)(uintptr_t) "/data/hello.txt", LXP_O_RDWR, 0, 0, 0);
+	assert_true(fd >= 0);
+	assert_int_equal(call(&proc, LXP_NR_read, fd, (long)(uintptr_t)buf, sizeof(buf)), 5);
+	assert_int_equal(g_provider_count, LXP_SYSCALL_QUANTUM_BYTES);
+	(void)call(&proc, LXP_NR_write, fd, (long)(uintptr_t)buf, sizeof(buf));
+	assert_int_equal(g_provider_count, LXP_SYSCALL_QUANTUM_BYTES);
+	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
 }
 
 /* fstat64 and statx(AT_EMPTY_PATH) on one hostfs descriptor. */
@@ -971,6 +999,7 @@ int test_linux_hostfs_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_hostfs_file_lifetime_and_io),
 		cmocka_unit_test(test_hostfs_write_stat_and_chdir),
+		cmocka_unit_test(test_hostfs_io_stays_clamped),
 		cmocka_unit_test(test_hostfs_stat_fd_both),
 		cmocka_unit_test(test_hostfs_inode_is_stable_across_open_slots),
 		cmocka_unit_test(test_hostfs_volume_stats_and_syncfs),
