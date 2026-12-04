@@ -998,6 +998,54 @@ static void test_pause_waits_for_a_caught_signal(void **state)
 	assert_int_equal(proc->sigsuspend_active, 0);
 }
 
+/* An alarm reaches a task that never parks: the scan latches SIGALRM on the running task,
+ * whose next syscall takes it, and wakes the coordinator for the next expiry. */
+static void test_alarm_reaches_a_running_task(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGALRM] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	proc->alarm_deadline_us = 100;
+	proc->alarm_interval_us = 10;
+
+	assert_int_equal(lxp_scan_blocked(50).next_deadline_us, 100);
+	assert_false(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+	assert_int_equal(lxp_scan_blocked(100).next_deadline_us, 110);
+	assert_true(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+
+	struct lxp_frame frame = {0};
+	frame.r[7] = LXP_NR_gettid;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	assert_false(proc->pending_sigs & lxp_sig_bit(LXP_SIGALRM));
+	assert_int_equal(frame.r[0], LXP_SIGALRM);
+	assert_int_equal(frame.r[15], 0x1234u);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+}
+
+/* alarm(N); pause(); with nothing else alive: the armed alarm keeps the idle watchdog
+ * from ending the run before the alarm fires. */
+static void test_armed_alarm_keeps_a_paused_run_busy(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	struct lxp_frame frame = {0};
+	frame.r[7] = LXP_NR_pause;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	lxp_execute_deferred(0);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_SIGSUSPEND);
+	proc->alarm_deadline_us = 10000000;
+
+	struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+	assert_false(scan.progress);
+	assert_true(scan.any_busy);
+	assert_int_equal(scan.next_deadline_us, 10000000);
+}
+
 int test_coord_signal_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1033,6 +1081,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_stop_notify_queues_without_wuntraced, reset_state),
 		cmocka_unit_test_setup(test_adopted_child_stop_only_signals_init, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_alarm_reaches_a_running_task, reset_state),
+		cmocka_unit_test_setup(test_armed_alarm_keeps_a_paused_run_busy, reset_state),
 		cmocka_unit_test_setup(test_deferred_completion_takes_pending_stop_without_resume,
 				       reset_state),
 		cmocka_unit_test_setup(test_deferred_signal_cancels_before_execute, reset_state),

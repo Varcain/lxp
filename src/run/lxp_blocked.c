@@ -618,7 +618,10 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 			scan.any_busy = 1;
 		scan.wait_policy |= lxp_blocked_wait_policy(proc->wait.kind);
 
-		if (proc->alarm_deadline_us && !lxp_slot_runnable_load(slot)) {
+		/* A running process takes SIGALRM at its next syscall boundary; an armed
+		 * alarm will wake a parked one, so it is not idle-stuck. */
+		if (proc->alarm_deadline_us) {
+			scan.any_busy = 1;
 			if (now >= proc->alarm_deadline_us) {
 				lxp_signal_latch(proc, LXP_SIGALRM);
 				proc->alarm_deadline_us =
