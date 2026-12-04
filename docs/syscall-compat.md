@@ -86,7 +86,7 @@ Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 181 | pwrite64 | implemented |  |
 | 183 | getcwd | implemented |  |
 | 190 | vfork | run-loop-handled | parent parks until the child execs/exits |
-| 191 | ugetrlimit | benign-stub | getrlimit: prlimit64's limits in 32-bit fields (NOFILE = fd table size, others 1024) |
+| 191 | ugetrlimit | benign-stub | getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL) |
 | 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps; read-only rootfs zero-copy; device hook |
 | 194 | ftruncate64 | implemented |  |
 | 195 | stat64 | implemented |  |
@@ -153,7 +153,7 @@ Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 358 | dup3 | implemented |  |
 | 359 | pipe2 | implemented |  |
 | 366 | accept4 | implemented | NET-gated |
-| 369 | prlimit64 | benign-stub | reports finite limits; new accepted (inert) |
+| 369 | prlimit64 | benign-stub | reports NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; new accepted (inert) |
 | 373 | syncfs | implemented | flushes the provider volume selected by fd |
 | 382 | renameat2 | implemented | flags ignored |
 | 384 | getrandom | implemented | host `random_fill`; bounded; fails closed when unavailable |

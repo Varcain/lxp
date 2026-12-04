@@ -1500,36 +1500,47 @@ static void test_lnx_sigprocmask(void **state)
 			 -LXP_EINVAL);
 }
 
-/* prlimit64 must report the TRUTH for RLIMIT_NOFILE (the fd table is LXP_MAX_FDS), not the old
- * blanket 1024 that turned into a surprise EMFILE at the 32nd open. */
-static void test_lnx_prlimit_nofile(void **state)
+/* prlimit64 reports the limits LXP has (fd table, the process's stack, task slots) and
+ * RLIM_INFINITY for the ones it does not enforce, not the old blanket 1024. */
+static void test_lnx_prlimit_values(void **state)
 {
 	(void)state;
 	lxp_arena_t arena;
 	lxp_proc_t p;
 	setup_proc(&p, &arena);
+	p.stack_lo = UINTPTR_MAX - 0x6000u; /* a 24K stack below region_hi */
+
+	static const struct {
+		long resource;
+		uint64_t value;
+	} want[] = {
+		{0 /*CPU*/, UINT64_MAX},     {1 /*FSIZE*/, UINT64_MAX},	  {2 /*DATA*/, UINT64_MAX},
+		{3 /*STACK*/, 0x6000u},	     {4 /*CORE*/, UINT64_MAX},	  {6 /*NPROC*/, LXP_NSLOT},
+		{7 /*NOFILE*/, LXP_MAX_FDS}, {8 /*MEMLOCK*/, UINT64_MAX}, {9 /*AS*/, UINT64_MAX},
+		{15 /*RTTIME*/, UINT64_MAX},
+	};
+	for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+		uint64_t lim[2] = {0, 0};
+		assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, want[i].resource, 0,
+					     (long)(uintptr_t)lim, 0, 0),
+				 0);
+		assert_true(lim[0] == want[i].value); /* rlim_cur */
+		assert_true(lim[1] == want[i].value); /* rlim_max */
+	}
 
 	uint64_t lim[2] = {0, 0};
-	/* getrlimit(RLIMIT_NOFILE) == prlimit64(pid=0, resource=7, new=NULL, old=&lim) */
-	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 7, 0, (long)(uintptr_t)lim, 0, 0), 0);
-	assert_int_equal((int)lim[0], LXP_MAX_FDS); /* rlim_cur */
-	assert_int_equal((int)lim[1], LXP_MAX_FDS); /* rlim_max */
-
-	/* A non-NOFILE resource keeps the finite (never RLIM_INFINITY) default. */
-	lim[0] = lim[1] = 0;
-	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 3 /*RLIMIT_STACK*/, 0,
-				     (long)(uintptr_t)lim, 0, 0),
-			 0);
-	assert_int_equal((int)lim[0], 1024);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 16, 0, (long)(uintptr_t)lim, 0, 0),
+			 -LXP_EINVAL);
 }
 
-/* getrlimit (ugetrlimit) writes prlimit64's limits as two 32-bit words. */
+/* getrlimit (ugetrlimit) writes prlimit64's limits as two 32-bit words, RLIM_INFINITY as ~0UL. */
 static void test_lnx_ugetrlimit(void **state)
 {
 	(void)state;
 	lxp_arena_t arena;
 	lxp_proc_t p;
 	setup_proc(&p, &arena);
+	p.stack_lo = UINTPTR_MAX - 0x6000u;
 
 	uint32_t lim[3] = {0, 0, 0xa5a5a5a5u};
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 7 /*RLIMIT_NOFILE*/,
@@ -1539,14 +1550,19 @@ static void test_lnx_ugetrlimit(void **state)
 	assert_int_equal(lim[1], LXP_MAX_FDS);
 	assert_int_equal(lim[2], 0xa5a5a5a5u);
 
-	uint64_t lim64[2] = {0, 0};
-	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 3 /*RLIMIT_STACK*/, 0,
-				     (long)(uintptr_t)lim64, 0, 0),
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 3 /*RLIMIT_STACK*/,
+				     (long)(uintptr_t)lim, 0, 0, 0, 0),
 			 0);
-	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 3, (long)(uintptr_t)lim, 0, 0, 0, 0),
+	assert_int_equal(lim[0], 0x6000u);
+	assert_int_equal(lim[1], 0x6000u);
+	assert_int_equal(lim[2], 0xa5a5a5a5u);
+
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 1 /*RLIMIT_FSIZE*/,
+				     (long)(uintptr_t)lim, 0, 0, 0, 0),
 			 0);
-	assert_int_equal(lim[0], lim64[0]);
-	assert_int_equal(lim[1], lim64[1]);
+	assert_int_equal(lim[0], 0xffffffffu);
+	assert_int_equal(lim[1], 0xffffffffu);
+	assert_int_equal(lim[2], 0xa5a5a5a5u);
 
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 16, (long)(uintptr_t)lim, 0, 0, 0, 0),
 			 -LXP_EINVAL);
@@ -1622,7 +1638,7 @@ int test_linux_syscall_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_lnx_wait4_wuntraced_stopped),
-		cmocka_unit_test(test_lnx_prlimit_nofile),
+		cmocka_unit_test(test_lnx_prlimit_values),
 		cmocka_unit_test(test_lnx_ugetrlimit),
 		cmocka_unit_test(test_lnx_pause_parks),
 		cmocka_unit_test(test_lnx_readlink_self_exe),

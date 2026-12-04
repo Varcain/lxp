@@ -224,22 +224,32 @@ long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
-/* Report the TRUTH for RLIMIT_NOFILE: the fd table is LXP_MAX_FDS, so advertising more
- * just hands a guest a lie that turns into a surprise EMFILE at the (LXP_MAX_FDS)th open.
- * Other resources keep a finite, never-RLIM_INFINITY default (a close-all-fds loop would
- * else spin to 2^64). */
-static uint32_t rlimit_value(long resource)
+/* The limits LXP really has: the fd table, the process's fixed stack (it cannot grow) and
+ * the task slots. LXP enforces no other resource limit, so those read RLIM_INFINITY. */
+static uint64_t rlimit_value(const lxp_proc_t *proc, uint32_t resource)
 {
-	return (int)resource == 7 /* RLIMIT_NOFILE */ ? LXP_MAX_FDS : 1024u;
+	switch (resource) {
+	case 3: /* RLIMIT_STACK */
+		if (proc->mm && proc->stack_lo && proc->mm->region_hi > proc->stack_lo)
+			return proc->mm->region_hi - proc->stack_lo;
+		break;
+	case 6: /* RLIMIT_NPROC */
+		return LXP_NSLOT;
+	case 7: /* RLIMIT_NOFILE */
+		return LXP_MAX_FDS;
+	}
+	return UINT64_MAX; /* RLIM64_INFINITY */
 }
 
-/* (pid, resource, new_limit, old_limit) — report a sane finite limit; a "new" limit
- * is accepted (inert). getty/login and dropbear query RLIMIT_NOFILE etc. */
+/* (pid, resource, new_limit, old_limit) — report the limit; a "new" limit is accepted
+ * (inert). getty/login and dropbear query RLIMIT_NOFILE etc. */
 long lxp_sys_prlimit64(lxp_proc_t *proc, const long a[6])
 {
+	if ((uint32_t)a[1] >= 16u) /* RLIM_NLIMITS */
+		return -LXP_EINVAL;
 	uintptr_t uold = (uintptr_t)a[3];
 	if (uold) {
-		uint64_t v = rlimit_value(a[1]);
+		uint64_t v = rlimit_value(proc, (uint32_t)a[1]);
 		const uint64_t lim[2] = {v, v}; /* rlim_cur, rlim_max */
 		if (lxp_copy_to_guest(proc, uold, lim, sizeof(lim)) != 0)
 			return -LXP_EFAULT;
@@ -248,13 +258,15 @@ long lxp_sys_prlimit64(lxp_proc_t *proc, const long a[6])
 }
 
 /* (resource, rlim) — getrlimit with 32-bit fields: uClibc's sysconf(_SC_OPEN_MAX),
- * sysconf(_SC_ARG_MAX) and getdtablesize() call it. Same limits as prlimit64. */
+ * sysconf(_SC_ARG_MAX) and getdtablesize() call it. Same limits as prlimit64; like Linux,
+ * a value that does not fit reads RLIM_INFINITY (~0UL). */
 long lxp_sys_ugetrlimit(lxp_proc_t *proc, const long a[6])
 {
 	if ((uint32_t)a[0] >= 16u) /* RLIM_NLIMITS */
 		return -LXP_EINVAL;
-	uint32_t v = rlimit_value(a[0]);
-	const uint32_t lim[2] = {v, v}; /* rlim_cur, rlim_max */
+	uint64_t v = rlimit_value(proc, (uint32_t)a[0]);
+	uint32_t v32 = v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+	const uint32_t lim[2] = {v32, v32}; /* rlim_cur, rlim_max */
 	return lxp_copy_to_guest(proc, (uintptr_t)a[1], lim, sizeof(lim)) != 0 ? -LXP_EFAULT : 0;
 }
 
