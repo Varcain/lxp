@@ -37,6 +37,7 @@ int reset_state(void **state)
 	lxp_blocked_fair_reset();
 	memset(g_lxp_rt.regions, 0, sizeof(*g_lxp_rt.regions) * LXP_NREG);
 	memset(g_lxp_rt.vfork_guard, 0, sizeof(*g_lxp_rt.vfork_guard) * LXP_NSLOT);
+	memset(g_lxp_rt.arenas, 0, sizeof(g_lxp_rt.arenas));
 	memset(g_lxp_sig_save, 0, sizeof(g_lxp_sig_save));
 	memset(g_lxp_rt.diag.native_present, 0, LXP_NSLOT);
 	g_lxp_rt.diag.native_known = 0;

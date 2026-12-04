@@ -521,38 +521,68 @@ static void test_exec_stale_snapshot_contains_vfork_pair(void **state)
 	assert_int_equal(lxp_validate_world(&error), LXP_OK);
 }
 
-/* Parent slot 0 suspended in vfork() with one other live child; the vfork child,
- * pid 2, runs in slot 1 and has overwritten a byte of the parent's data. */
-static void make_vfork_pair(void)
+/* Slot @p parent vforks child @p pid into slot @p child, which overwrites the shared data
+ * byte 5. */
+static void vfork_child(int parent, int child, int pid)
+{
+	lxp_proc_child_discard(&g_lxp_rt.slots[child].proc);
+	struct fork_txn fork;
+	assert_int_equal(lxp_fork_txn_prepare(&fork, parent, child, LXP_SIGCHLD, pid), LXP_OK);
+	assert_int_equal(lxp_fork_txn_count_child(&fork), LXP_OK);
+	fork.child->vfork_parent = fork.parent_ref;
+	assert_int_equal(lxp_fork_txn_snapshot(&fork, (uintptr_t)g_mock_regions[0] + 192u), LXP_OK);
+	assert_int_equal(lxp_fork_txn_publish(&fork), LXP_OK);
+	assert_int_equal(lxp_fork_txn_commit(&fork), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(parent), LXP_OK);
+	g_lxp_rt.slots[child].host_state = SLOT_RUNNING;
+	g_lxp_rt.slots[child].runnable = 1;
+	g_mock_regions[0][5] = 0xee;
+}
+
+/* Parent slot 0 suspended in vfork() with one other live child; the vfork child, pid 2,
+ * runs in slot 1 and has overwritten a byte of the parent's data. Slot 2 runs pid 3: with
+ * @p peer, that other child, a LinuxThreads-style clone sharing the parent's memory;
+ * otherwise an unrelated process. */
+static void make_vfork_pair(int peer)
 {
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
 	parent->mm->region_lo = (uintptr_t)g_mock_regions[0];
 	parent->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
 	parent->stack_lo = (uintptr_t)g_mock_regions[0] + 128u;
-	lxp_proc_child_discard(&g_lxp_rt.slots[1].proc);
-	g_mock_regions[0][5] = 0x11;
+	parent->mm->is_dynamic = 1;
+	assert_int_equal(lxp_arena_init(&g_lxp_rt.arenas[0], g_mock_dyn_pools[0],
+					sizeof(g_mock_dyn_pools[0])),
+			 LXP_OK);
 	struct fork_txn fork;
-	assert_int_equal(lxp_fork_txn_prepare(&fork, 0, 1, LXP_SIGCHLD, 2), LXP_OK);
-	assert_int_equal(lxp_fork_txn_count_child(&fork), LXP_OK);
-	fork.child->vfork_parent = fork.parent_ref;
-	assert_int_equal(lxp_fork_txn_snapshot(&fork, (uintptr_t)g_mock_regions[0] + 192u), LXP_OK);
-	assert_int_equal(lxp_fork_txn_publish(&fork), LXP_OK);
-	assert_int_equal(lxp_fork_txn_commit(&fork), LXP_OK);
-	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
-	g_lxp_rt.slots[1].host_state = SLOT_RUNNING;
-	g_lxp_rt.slots[1].runnable = 1;
-	g_mock_regions[0][5] = 0xee;
-	parent->group->live_children++;
+	if (peer) {
+		lxp_proc_child_discard(&g_lxp_rt.slots[2].proc);
+		assert_int_equal(lxp_fork_txn_prepare(&fork, 0, 2,
+						      LXP_CLONE_VM | LXP_CLONE_FS |
+							      LXP_CLONE_FILES | LXP_CLONE_SIGHAND,
+						      3),
+				 LXP_OK);
+		assert_int_equal(lxp_fork_txn_count_child(&fork), LXP_OK);
+		assert_int_equal(lxp_fork_txn_publish(&fork), LXP_OK);
+		assert_int_equal(lxp_fork_txn_commit(&fork), LXP_OK);
+		g_lxp_rt.slots[2].host_state = SLOT_RUNNING;
+		g_lxp_rt.slots[2].runnable = 1;
+	} else {
+		make_valid_running_slot(2, 2); /* an unrelated process */
+		g_lxp_rt.slots[2].proc.pid = 3;
+		parent->group->live_children++;
+	}
+	g_mock_regions[0][5] = 0x11;
+	vfork_child(0, 1, 2);
 	assert_int_equal(parent->group->live_children, 2);
 	g_mock.resume_calls = 0;
 }
 
-/* The parent's data is restored and it returns from vfork() once with the child's
- * pid, with one 127 record (LXP's status for a failed exec). LXP raises no SIGCHLD
- * for a parent resumed from vfork (Linux queues it and delivers it as vfork
- * returns) so the wait4 the parent issues next is not interrupted. */
-static void assert_vfork_parent_reaped_127(void)
+/* The parent returns from vfork() once with the child's pid and finds @p data in the
+ * byte the child overwrote, with one 127 record (LXP's status for a failed exec). LXP
+ * raises no SIGCHLD for a parent resumed from vfork (Linux queues it and delivers it as
+ * vfork returns) so the wait4 the parent issues next is not interrupted. */
+static void assert_vfork_parent_reaped_127(uint8_t data)
 {
 	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
 	assert_int_equal(g_mock.resume_calls, 1);
@@ -563,15 +593,13 @@ static void assert_vfork_parent_reaped_127(void)
 	assert_int_equal(parent->group->child_pid[0], 2);
 	assert_int_equal(parent->group->child_status[0], 127 << 8);
 	assert_int_equal(parent->group->live_children, 1);
-	assert_int_equal(g_mock_regions[0][5], 0x11);
+	assert_int_equal(g_mock_regions[0][5], data);
 	assert_false(g_lxp_rt.slots[1].proc.alive);
 	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
 }
 
-static void test_vfork_child_exec_failure_after_commit_resumes_parent(void **state)
+static void fail_vfork_child_exec(void)
 {
-	(void)state;
-	make_vfork_pair();
 	uint8_t image[128];
 	struct exec_txn tx;
 	lxp_exec_txn_init(&tx, 1);
@@ -582,20 +610,138 @@ static void test_vfork_child_exec_failure_after_commit_resumes_parent(void **sta
 	assert_true(lxp_exec_txn_commit(&tx) < 0);
 	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
 	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
-	assert_vfork_parent_reaped_127();
 }
 
 /* A shell's "command not found": the vfork child calls _exit(127) before exec. */
+static void exit_slot_127(int slot)
+{
+	lxp_proc_t *child = &g_lxp_rt.slots[slot].proc;
+	assert_int_equal(lxp_intent_exit(child, 1), LXP_OK);
+	child->exit_status = 127;
+	lxp_primary_slot_clear(slot);
+	(void)lxp_handle_exit(slot);
+}
+
+static void exit_vfork_child_127(void)
+{
+	exit_slot_127(1);
+}
+
+/* The child's writes to the parent's data are undone before the parent resumes. */
+static void test_vfork_child_exec_failure_after_commit_resumes_parent(void **state)
+{
+	(void)state;
+	make_vfork_pair(0);
+	fail_vfork_child_exec();
+	assert_vfork_parent_reaped_127(0x11);
+}
+
 static void test_vfork_child_exit_before_exec_resumes_parent(void **state)
 {
 	(void)state;
-	make_vfork_pair();
-	lxp_proc_t *child = &g_lxp_rt.slots[1].proc;
-	assert_int_equal(lxp_intent_exit(child, 1), LXP_OK);
-	child->exit_status = 127;
-	lxp_primary_slot_clear(1);
-	(void)lxp_handle_exit(1);
-	assert_vfork_parent_reaped_127();
+	make_vfork_pair(0);
+	exit_vfork_child_127();
+	assert_vfork_parent_reaped_127(0x11);
+}
+
+/* A peer sharing the parent's memory runs through the vfork window, so a restore would
+ * revert its writes and rewind the arena under the block it took (a later allocation
+ * would hand it out again). As on Linux, nothing is restored: the child's write stays. */
+static void check_vfork_beside_mm_peer(void (*end_child)(void))
+{
+	make_vfork_pair(1);
+	uint8_t *peer_block = lxp_arena_alloc(&g_lxp_rt.arenas[0], 32);
+	assert_non_null(peer_block);
+	end_child();
+	assert_ptr_not_equal(lxp_arena_alloc(&g_lxp_rt.arenas[0], 32), peer_block);
+	assert_vfork_parent_reaped_127(0xee);
+}
+
+static void test_vfork_beside_mm_peer_exec_failure_keeps_memory(void **state)
+{
+	(void)state;
+	check_vfork_beside_mm_peer(fail_vfork_child_exec);
+}
+
+static void test_vfork_beside_mm_peer_exit_keeps_memory(void **state)
+{
+	(void)state;
+	check_vfork_beside_mm_peer(exit_vfork_child_127);
+}
+
+/* The peer exits during the window: still nothing is restored, and the parent's next
+ * vfork, now alone in its memory, is restored again. */
+static void test_vfork_mm_peer_exit_in_window(void **state)
+{
+	(void)state;
+	make_vfork_pair(1);
+	assert_int_equal(lxp_intent_exit(&g_lxp_rt.slots[2].proc, 0), LXP_OK);
+	lxp_primary_slot_clear(2);
+	(void)lxp_handle_exit(2);
+	assert_int_equal(g_mock.resume_calls, 0);
+	exit_vfork_child_127();
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, 2);
+	assert_int_equal(g_mock_regions[0][5], 0xee);
+
+	g_mock_regions[0][5] = 0x11;
+	vfork_child(0, 1, 4);
+	fail_vfork_child_exec();
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_mock.resume_r0, 4);
+	assert_int_equal(g_mock_regions[0][5], 0x11);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+}
+
+/* The shared-mode child vforks again: the grandchild borrows the memory the peer runs in,
+ * so it takes no snapshot of its own and its exit leaves the peer's block allocated. */
+static void test_vfork_nested_in_shared_window_keeps_memory(void **state)
+{
+	(void)state;
+	make_vfork_pair(1);
+	vfork_child(1, 3, 5);
+	uint8_t *peer_block = lxp_arena_alloc(&g_lxp_rt.arenas[0], 32);
+	assert_non_null(peer_block);
+	g_mock_regions[0][5] = 0x11;
+	exit_slot_127(3);
+	assert_ptr_not_equal(lxp_arena_alloc(&g_lxp_rt.arenas[0], 32), peer_block);
+	assert_int_equal(g_mock_regions[0][5], 0x11);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 1);
+	assert_int_equal(g_mock.resume_r0, 5);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+}
+
+/* A successful exec of a shared-mode child leaves its slot's flag set; the new image,
+ * alone in its memory, still snapshots its own vfork. */
+static void test_vfork_after_shared_exec_keeps_snapshot(void **state)
+{
+	(void)state;
+	g_lxp_rt.vfork_guard[0].shared = 1; /* as a successful shared exec into slot 0 leaves it */
+	make_vfork_pair(0);
+	assert_int_not_equal(g_lxp_rt.slots[1].proc.snapshot.index, -1);
+	exit_vfork_child_127();
+	assert_vfork_parent_reaped_127(0x11);
+}
+
+/* A snapshotted vfork whose snapshot capability is lost is contained, not taken for a
+ * vfork that shares the parent's memory. */
+static void test_vfork_lost_snapshot_is_contained_at_exec_commit(void **state)
+{
+	(void)state;
+	make_vfork_pair(0);
+	g_lxp_rt.slots[1].proc.snapshot = lxp_region_ref_none();
+	uint8_t image[128];
+	struct exec_txn tx;
+	lxp_exec_txn_init(&tx, 1);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	assert_int_equal(lxp_exec_txn_commit(&tx), -LXP_EIO);
+	assert_true(tx.terminal);
+	assert_int_equal(g_lxp_rt.slots[0].proc.exit_reason, LXP_EXIT_REASON_STATE_CORRUPTION);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
 }
 
 /* An exec that fails after its commit point ends only the transitioning process; its
@@ -2015,6 +2161,15 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_vfork_child_exec_failure_after_commit_resumes_parent,
 				       reset_state),
 		cmocka_unit_test_setup(test_vfork_child_exit_before_exec_resumes_parent,
+				       reset_state),
+		cmocka_unit_test_setup(test_vfork_beside_mm_peer_exec_failure_keeps_memory,
+				       reset_state),
+		cmocka_unit_test_setup(test_vfork_beside_mm_peer_exit_keeps_memory, reset_state),
+		cmocka_unit_test_setup(test_vfork_mm_peer_exit_in_window, reset_state),
+		cmocka_unit_test_setup(test_vfork_nested_in_shared_window_keeps_memory,
+				       reset_state),
+		cmocka_unit_test_setup(test_vfork_after_shared_exec_keeps_snapshot, reset_state),
+		cmocka_unit_test_setup(test_vfork_lost_snapshot_is_contained_at_exec_commit,
 				       reset_state),
 		cmocka_unit_test_setup(test_exec_commit_failure_contains_only_transitioning_guest,
 				       reset_state),

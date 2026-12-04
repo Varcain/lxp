@@ -15,7 +15,8 @@
  *  - fork/vfork: the parent parks with its full resume context captured; the
  *    child resumes at that context with r0 = 0 in the parent's region, whose
  *    writable data is snapshotted. When the child execs or exits, the data is
- *    restored and the parent resumes with r0 = child pid.
+ *    restored and the parent resumes with r0 = child pid. A parent whose memory
+ *    another live task shares gets no snapshot: the child's writes stay, as on Linux.
  *  - clone(CLONE_VM): the child co-runs as a thread in the same address space.
  *  - execve: the new image is built in a second region before the old one is
  *    torn down.

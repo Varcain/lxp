@@ -73,13 +73,35 @@ int lxp_fork_txn_count_child(struct fork_txn *tx)
 	return lxp_lifecycle_failpoint_hit(LXP_FAIL_FORK_CHILD_COUNTED) ? -LXP_ENOMEM : LXP_OK;
 }
 
+/* Whether another live task shares @p parent's address space: a thread, a CLONE_VM
+ * clone outside its thread group such as LinuxThreads' manager, or, for a vfork child
+ * borrowing such memory, its parent's peers. */
+static int mm_has_peer(const lxp_proc_t *parent)
+{
+	int ps = lxp_slot_of(parent);
+	if (ps >= 0 && parent->vfork_parent.index >= 0 && g_lxp_rt.vfork_guard[ps].shared)
+		return 1;
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		const lxp_proc_t *p = lxp_slot_proc(s);
+		if (p != parent && p->alive && p->mm == parent->mm)
+			return 1;
+	}
+	return 0;
+}
+
 int lxp_fork_txn_snapshot(struct fork_txn *tx, uintptr_t parent_sp)
 {
 	if (tx->phase != FORK_TXN_PREPARED || !tx->child_constructed)
 		return -LXP_EINVAL;
-	tx->child->snapshot = lxp_vfork_snapshot(tx->parent, tx->child_ref, parent_sp);
-	if (tx->child->snapshot.index < 0)
-		return -LXP_ENOMEM;
+	if (mm_has_peer(tx->parent)) {
+		/* A peer keeps running through the window and a restore would revert its
+		 * writes: the child borrows the memory unrestored, as on Linux. */
+		g_lxp_rt.vfork_guard[tx->child_ref.index].shared = 1;
+	} else {
+		tx->child->snapshot = lxp_vfork_snapshot(tx->parent, tx->child_ref, parent_sp);
+		if (tx->child->snapshot.index < 0)
+			return -LXP_ENOMEM;
+	}
 	return lxp_lifecycle_failpoint_hit(LXP_FAIL_FORK_SNAPSHOT_ACQUIRED) ? -LXP_ENOMEM : LXP_OK;
 }
 

@@ -116,7 +116,9 @@ int lxp_exec_txn_commit(struct exec_txn *tx)
 	 * longer return to the old program; they contain this guest instead. */
 	tx->phase = EXEC_TXN_COMMITTED;
 	tx->old->group->exit_signal = LXP_SIGCHLD; /* as Linux's de_thread() */
-	if (tx->parent_ref.index >= 0) {
+	if (tx->parent_ref.index >= 0 && g_lxp_rt.vfork_guard[tx->slot].shared) {
+		tx->parent_restored = 1; /* the child borrowed the memory: nothing to restore */
+	} else if (tx->parent_ref.index >= 0) {
 		const struct lxp_resume_ctx *parent_resume =
 			lxp_slot_resume_view(tx->parent_ref);
 		if (!parent_resume || tx->old->snapshot.index < 0 ||

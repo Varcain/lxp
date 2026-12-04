@@ -65,7 +65,8 @@ because something outside the record finds them by name:
 
 Every live process occupies a slot and runs in one of `LXP_NREG` fixed program regions. There
 is no MMU, so `fork` is vfork-style: the child borrows the parent's region, whose writable data
-is snapshotted and restored when the child execs or exits.
+is snapshotted and restored when the child execs or exits. If a thread shares that memory, it
+keeps running through the window, so nothing is snapshotted or restored, as on Linux.
 
 ## Providers
 

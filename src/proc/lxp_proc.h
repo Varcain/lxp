@@ -325,8 +325,8 @@ typedef struct lxp_proc {
 	 * so its pre-exec writes (e.g. a libc signal-disposition reset) would corrupt the suspended
 	 * parent. The coordinator snapshots the parent's writable data (program data, active stack
 	 * and the used span of its dyn_pool arena) into a spare region at EV_FORK and restores it
-	 * before the parent resumes (EV_EXEC/EV_EXIT). See lxp_vfork_snapshot and
-	 * lxp_vfork_restore. */
+	 * before the parent resumes (EV_EXEC/EV_EXIT), unless another task shares the parent's
+	 * memory and would lose its own writes. See lxp_vfork_snapshot and lxp_vfork_restore. */
 	lxp_region_ref_t snapshot; /**< Scratch region holding the parent's data snapshot. */
 	uintptr_t stack_lo; /**< Boundary between this proc's in-region writable data and its stack. */
 	int is_fdpic; /**< Program is FDPIC: signal handlers/restorers are funcdescs {entry,GOT}. */

@@ -32,8 +32,8 @@ space:
   space that everyone shares, so the process model is cooperative: `fork`/`vfork` suspend the
   parent while the child runs in its memory — snapshotting the parent's writable data and
   restoring it around the window, so a child that scribbles shared state before `exec` can't
-  corrupt it — while `clone(CLONE_VM)` co-runs as a thread. Enough for shells, pipelines, and
-  daemons.
+  corrupt it (unless a thread shares that memory: then the child's writes stay, as on Linux)
+  — while `clone(CLONE_VM)` co-runs as a thread. Enough for shells, pipelines, and daemons.
 - **Deterministic spawning, no fragmentation.** Process slots and their program regions are
   carved upfront into fixed, statically-sized pools (`LXP_NSLOT` slots over `LXP_NREG`
   regions) — no heap, no buddy allocator. A spawn claims a free slot and region in bounded
