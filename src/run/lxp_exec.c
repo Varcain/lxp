@@ -113,6 +113,7 @@ int lxp_exec_txn_commit(struct exec_txn *tx)
 	/* Everything below is the image-replacement commit boundary. Failures no
 	 * longer return to the old program; they contain this guest instead. */
 	tx->phase = EXEC_TXN_COMMITTED;
+	tx->old->group->exit_signal = LXP_SIGCHLD; /* as Linux's de_thread() */
 	if (tx->parent_ref.index >= 0) {
 		const struct lxp_resume_ctx *parent_resume =
 			lxp_slot_resume_view(tx->parent_ref);
@@ -215,7 +216,7 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	exec_txn_resume_parent(tx);
 	lxp_notify_guest_exit(tx->slot, &report);
 	lxp_reap_to_parent(tx->ppid, tx->pid, 127,
-			   /*sigchld=*/!lxp_slot_ref_is_current(tx->parent_ref), tx->adopted);
+			   lxp_slot_ref_is_current(tx->parent_ref) ? 0 : LXP_SIGCHLD, tx->adopted);
 }
 
 /*

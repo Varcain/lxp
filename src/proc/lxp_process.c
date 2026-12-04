@@ -346,6 +346,7 @@ int lxp_proc_group_fork(lxp_proc_t *child, const lxp_proc_t *parent, uint32_t cl
 	if (!group)
 		return -LXP_ENOMEM;
 	group->tgid = child_pid;
+	group->exit_signal = (uint8_t)(clone_flags & 0xffu);
 	group->ppid = parent->group->tgid;
 	group->pgid = parent->group->pgid;
 	child->group = group;
@@ -464,6 +465,7 @@ int lxp_proc_init(lxp_proc_t *proc, lxp_arena_t *arena, size_t brk_bytes)
 	proc->pid = 1; /* the initial task is tid/tgid 1 (ppid 0); fork assigns the rest */
 	proc->group->tgid = 1;
 	proc->group->pgid = 1;
+	proc->group->exit_signal = LXP_SIGCHLD;
 	/*
 	 * Console backing 0 is readable; backing 1 is writable. lxp_fd_install()
 	 * chooses the lowest free descriptor, so these become stdin/out/err.

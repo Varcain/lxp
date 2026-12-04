@@ -33,8 +33,7 @@ static void test_stopped_wait_completion_is_retained_until_sigcont(void **state)
 	parent->stop_kind = LXP_STOP_PARKED;
 	parent->stop_sig = LXP_SIGSTOP;
 
-	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42,
-			   /*sigchld=*/1, 0);
+	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42, LXP_SIGCHLD, 0);
 
 	assert_true(parent->stopped);
 	assert_int_equal(parent->stop_kind, LXP_STOP_READY);

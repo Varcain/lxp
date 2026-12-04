@@ -209,8 +209,8 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		/* CLONE_VM shares the address space for life and therefore co-runs on
 		 * the supplied child stack. CLONE_THREAD additionally joins the
 		 * caller's thread group; legacy LinuxThreads-style CLONE_VM children
-		 * remain distinct, waitable processes. */
-		uint32_t clone_flags = nr == LXP_NR_clone ? (uint32_t)f->r[0] : 0;
+		 * remain distinct, waitable processes. fork and vfork are clone(SIGCHLD). */
+		uint32_t clone_flags = nr == LXP_NR_clone ? (uint32_t)f->r[0] : LXP_SIGCHLD;
 		if (((clone_flags & LXP_CLONE_SIGHAND) && !(clone_flags & LXP_CLONE_VM)) ||
 		    ((clone_flags & LXP_CLONE_THREAD) &&
 		     (clone_flags & (LXP_CLONE_VM | LXP_CLONE_SIGHAND)) !=

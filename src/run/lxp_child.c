@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Parent-visible child events: complete an eligible wait4 or retain one
- * bounded status record and notify the parent with SIGCHLD.
+ * bounded status record and notify the parent with the child's exit signal.
  */
 
 #include "run/lxp_coordinator.h"
@@ -57,7 +57,7 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 	 * its bounded child budget or crowd out its own children's records. */
 	if (event->adopted) {
 		if (event->notify)
-			lxp_signal_latch(parent, LXP_SIGCHLD);
+			lxp_signal_latch(parent, event->notify);
 		return;
 	}
 	if (event->kind == LXP_CHILD_EXITED && parent->group->live_children > 0)
@@ -81,16 +81,16 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 		parent->group->child_kind[index] = event->kind;
 	}
 	if (event->notify)
-		lxp_signal_latch(parent, LXP_SIGCHLD);
+		lxp_signal_latch(parent, event->notify);
 }
 
-void lxp_reap_to_parent(int ppid, int cpid, int status, int sigchld, int adopted)
+void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int adopted)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
 		.value = status,
 		.kind = LXP_CHILD_EXITED,
-		.notify = sigchld != 0,
+		.notify = (uint8_t)exit_signal,
 		.adopted = adopted != 0,
 	};
 	child_event_publish(ppid, &event);
@@ -98,7 +98,8 @@ void lxp_reap_to_parent(int ppid, int cpid, int status, int sigchld, int adopted
 
 /* Linux hands a dead process's children to init: their getppid() then reads 1, which
  * LinuxThreads' manager thread waits for before it stops the threads of a dead main
- * thread. Init gets SIGCHLD for their stops and exits but no wait4 record. */
+ * thread. Init gets SIGCHLD for their stops and exits but no wait4 record, whatever
+ * exit signal the child was cloned with. */
 void lxp_reparent_children(int ppid)
 {
 	for (int slot = 0; slot < LXP_NSLOT; slot++) {
@@ -107,6 +108,7 @@ void lxp_reparent_children(int ppid)
 			continue;
 		proc->group->ppid = 1;
 		proc->group->adopted = 1;
+		proc->group->exit_signal = LXP_SIGCHLD;
 	}
 }
 
@@ -116,7 +118,7 @@ void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted)
 		.pid = cpid,
 		.value = stopsig,
 		.kind = LXP_CHILD_STOPPED,
-		.notify = 1,
+		.notify = LXP_SIGCHLD,
 		.adopted = adopted != 0,
 	};
 	child_event_publish(ppid, &event);
