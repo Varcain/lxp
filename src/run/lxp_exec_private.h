@@ -41,6 +41,7 @@ struct exec_txn {
 	int ppid;
 	int image_index;
 	uint64_t saved_mask;
+	uint64_t saved_pending;
 	int saved_nice;
 	char comm[sizeof(((lxp_proc_t *)0)->comm)];
 	uint8_t region_acquired;
@@ -59,6 +60,7 @@ int lxp_exec_txn_validate_image(struct exec_txn *tx, const uint8_t *image,
 						 size_t image_size, int remote_exec);
 int lxp_exec_txn_reserve(struct exec_txn *tx);
 int lxp_exec_txn_commit(struct exec_txn *tx);
+void lxp_exec_txn_adopt_old_resources(struct exec_txn *tx);
 void lxp_exec_txn_abort(struct exec_txn *tx, long error, int reason);
 
 #endif /* LXP_EXEC_PRIVATE_H */

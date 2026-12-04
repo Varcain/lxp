@@ -1576,6 +1576,51 @@ static void test_exec_resets_exit_signal(void **state)
 	assert_int_equal(wait_nohang(parent, -1, 0), pid); /* no longer a clone child */
 }
 
+/* exec keeps ignored signals ignored (SIGHUP for nohup, SIGCHLD too) and resets
+ * caught ones to SIG_DFL without SA_RESTART or a restorer; the blocked mask and
+ * pending signals survive. Linux does the same. */
+static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
+{
+	(void)state;
+	const int sighup = 1;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *old = &g_lxp_rt.slots[0].proc;
+	old->sighand->handler[sighup] = LXP_SIG_IGN;
+	old->sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	old->sighand->handler[LXP_SIGINT] = 0x1001;
+	old->sighand->restorer = 0x2001;
+	old->sighand->restart = lxp_sig_bit(sighup) | lxp_sig_bit(LXP_SIGINT);
+	old->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
+	old->pending_sigs = lxp_sig_bit(LXP_SIGUSR1);
+	uint8_t image[128];
+
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	struct exec_txn tx;
+	lxp_exec_txn_init(&tx, 0);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	assert_int_equal(lxp_exec_txn_commit(&tx), LXP_OK);
+	lxp_image_txn_init(&tx.image, 0, tx.region, tx.new_ref);
+	tx.image_initialized = 1;
+	assert_int_equal(lxp_proc_init(&tx.image.proc, &g_mock_arenas[0], 0), 0);
+	tx.image.proc.mm->region = tx.region;
+	tx.image.prepared = 1;
+	tx.phase = EXEC_TXN_IMAGE_READY;
+	lxp_exec_txn_adopt_old_resources(&tx);
+
+	const lxp_proc_t *proc = &tx.image.proc;
+	assert_int_equal(lxp_sig_handler_get(proc, sighup), LXP_SIG_IGN);
+	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGCHLD), LXP_SIG_IGN);
+	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGINT), LXP_SIG_DFL);
+	assert_int_equal(lxp_sig_restorer_get(proc), 0);
+	assert_int_equal(proc->sighand->restart, 0);
+	assert_int_equal(proc->sig_blocked, lxp_sig_bit(LXP_SIGUSR1));
+	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGUSR1));
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_LOAD);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+}
+
 /* fork() and vfork() are clone(SIGCHLD). */
 static void test_fork_and_vfork_request_sigchld(void **state)
 {
@@ -2302,6 +2347,8 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_fork_and_vfork_request_sigchld, reset_state),
 		cmocka_unit_test_setup(test_exec_resets_exit_signal, reset_state),
+		cmocka_unit_test_setup(test_exec_keeps_ignored_signals_and_pending_set,
+				       reset_state),
 		cmocka_unit_test_setup(test_reap_queues_zombie, reset_state),
 		cmocka_unit_test_setup(test_reap_vfork_parent_suppresses_sigchld, reset_state),
 		cmocka_unit_test_setup(test_reap_zombie_queue_full, reset_state),
