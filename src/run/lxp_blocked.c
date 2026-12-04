@@ -290,8 +290,12 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 		return 1;
 	}
 	if (sig && proc->wait.kind != LXP_WAIT_NONE) {
-		if (lxp_blocked_defer_stateful_signal(proc, sig))
-			return 0;
+		if (lxp_blocked_defer_stateful_signal(proc, sig)) {
+			/* A held handler must not hide a fatal signal. */
+			sig = lxp_blocked_pending_fatal(proc);
+			if (!sig)
+				return 0;
+		}
 		proc->pending_sigs &= ~lxp_sig_bit(sig);
 		if (!lxp_sig_swallowed(proc, sig)) {
 			long ret = lxp_blocked_interrupted_result(proc->wait.kind);

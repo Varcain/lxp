@@ -201,6 +201,61 @@ static void test_caught_signal_waits_for_hostfs_completion(void **state)
 	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
 }
 
+/* Slot 0 in a /data wait that never completes (pause's retry keeps the wait, as an
+ * in-flight request's does), with a caught SIGINT held for it. */
+static lxp_proc_t *park_wedged_hostfs_with_held_sigint(void)
+{
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGINT] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	assert_int_equal(lxp_wait_begin(proc, &(lxp_wait_t){.kind = LXP_WAIT_HOSTFS,
+							    .data.hostfs.nr = LXP_NR_pause}),
+			 LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_signal_latch(proc, LXP_SIGINT);
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_HOSTFS);
+	assert_true(proc->pending_sigs & lxp_sig_bit(LXP_SIGINT));
+	return proc;
+}
+
+static void test_held_caught_signal_stays_held(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = park_wedged_hostfs_with_held_sigint();
+	(void)lxp_scan_blocked(2);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(proc->intent.kind, LXP_INTENT_NONE);
+	assert_int_equal(g_mock.resume_calls, 0);
+}
+
+/* A held handler must not make a task on a wedged medium unkillable. */
+static void assert_fatal_escapes_held_signal(int fatal)
+{
+	lxp_proc_t *proc = park_wedged_hostfs_with_held_sigint();
+	lxp_signal_latch(proc, fatal);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(2);
+	assert_int_equal(proc->intent.kind, LXP_INTENT_EXIT);
+	assert_int_equal(proc->exit_signal, fatal);
+	assert_true(scan.progress);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE); /* interrupted: request released */
+	assert_true(proc->pending_sigs & lxp_sig_bit(LXP_SIGINT)); /* still held */
+}
+
+static void test_sigkill_escapes_held_caught_signal(void **state)
+{
+	(void)state;
+	assert_fatal_escapes_held_signal(LXP_SIGKILL);
+}
+
+static void test_default_sigterm_escapes_held_caught_signal(void **state)
+{
+	(void)state;
+	assert_fatal_escapes_held_signal(LXP_SIGTERM);
+}
+
 #if LXP_ENABLE_FS
 /* A /data provider reduced to the one async gate its requests share. */
 static lxp_async_gate_t g_fs_gate;
@@ -1089,6 +1144,10 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_signal_interrupts_blocked_netfs_before_retry,
 				       reset_state),
 		cmocka_unit_test_setup(test_caught_signal_waits_for_hostfs_completion, reset_state),
+		cmocka_unit_test_setup(test_held_caught_signal_stays_held, reset_state),
+		cmocka_unit_test_setup(test_sigkill_escapes_held_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_default_sigterm_escapes_held_caught_signal,
+				       reset_state),
 #if LXP_ENABLE_FS
 		cmocka_unit_test_setup(test_hostfs_retry_error_releases_request, reset_state),
 		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
