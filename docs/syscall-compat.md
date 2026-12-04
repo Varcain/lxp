@@ -113,7 +113,7 @@ Surface: 153 LXP_NR_* — 109 implemented, 27 benign-stub, 1 refused-eopnotsupp,
 | 248 | exit_group | implemented |  |
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
-| 263 | clock_gettime | implemented | 32-bit time_t |
+| 263 | clock_gettime | implemented | 32-bit time_t; REALTIME, REALTIME_COARSE and TAI read the wall clock, the monotonic, boottime and CPU-time ids uptime, other ids EINVAL |
 | 265 | clock_nanosleep | implemented | parks via the run loop |
 | 266 | statfs64 | implemented | provider-backed mounted-volume capacity; synthetic local namespaces |
 | 267 | fstatfs64 | implemented | provider-backed mounted-volume capacity; validates descriptor |
@@ -156,7 +156,7 @@ Surface: 153 LXP_NR_* — 109 implemented, 27 benign-stub, 1 refused-eopnotsupp,
 | 382 | renameat2 | implemented | flags ignored |
 | 384 | getrandom | implemented | host `random_fill`; bounded; fails closed when unavailable |
 | 397 | statx | implemented | mask arg ignored |
-| 403 | clock_gettime64 | implemented | 64-bit time_t |
+| 403 | clock_gettime64 | implemented | 64-bit time_t; clock ids as clock_gettime |
 | 404 | clock_settime64 | implemented | CLOCK_REALTIME only |
 | 407 | clock_nanosleep_time64 | implemented | parks via the run loop |
 | 412 | utimensat_time64 | benign-stub | times not tracked |

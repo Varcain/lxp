@@ -27,14 +27,21 @@ static int64_t uptime_ns(void)
 	return (int64_t)ns;
 }
 
-static void now_sec_nsec(int clockid, uint64_t *sec, uint32_t *nsec)
+/* Read clock @p clockid: 0, or -EINVAL for an id LXP does not serve: the alarm clocks 8 and 9
+ * (no RTC), unassigned ids and the negative CPU-clock encodings. REALTIME(0),
+ * REALTIME_COARSE(5) and TAI(11, no leap offset) read the wall clock; MONOTONIC(1), the
+ * CPU-time clocks (2, 3, as times() does), MONOTONIC_RAW(4), MONOTONIC_COARSE(6) and
+ * BOOTTIME(7) read uptime. */
+static long now_sec_nsec(int clockid, uint64_t *sec, uint32_t *nsec)
 {
-	/* CLOCK_MONOTONIC(1)/_RAW(4)/BOOTTIME(7) → uptime; REALTIME(0) → wall clock. */
 	int64_t ns = uptime_ns();
-	if (clockid == 0)
+	if (clockid == 0 || clockid == 5 || clockid == 11)
 		ns += LXP_BOOT_EPOCH_NS + g_realtime_offset_ns;
+	else if (clockid < 1 || clockid > 7)
+		return -LXP_EINVAL;
 	*sec = (uint64_t)(ns / LXP_NS_PER_SEC);
 	*nsec = (uint32_t)(ns % LXP_NS_PER_SEC);
+	return 0;
 }
 
 /* Make CLOCK_REALTIME read @p sec + @p nsec now: 0, or -EINVAL for a time before 1970,
@@ -86,7 +93,8 @@ long lxp_sys_clock_gettime(lxp_proc_t *proc, const long a[6])
 {
 	uint64_t sec;
 	uint32_t nsec;
-	now_sec_nsec((int)a[0], &sec, &nsec);
+	if (now_sec_nsec((int)a[0], &sec, &nsec) != 0)
+		return -LXP_EINVAL;
 	const int32_t ts[2] = {(int32_t)sec, (int32_t)nsec};
 	return lxp_copy_to_guest(proc, (uintptr_t)a[1], ts, sizeof(ts)) != 0 ? -LXP_EFAULT : 0;
 }
@@ -96,7 +104,8 @@ long lxp_sys_clock_gettime64(lxp_proc_t *proc, const long a[6])
 {
 	uint64_t sec;
 	uint32_t nsec;
-	now_sec_nsec((int)a[0], &sec, &nsec);
+	if (now_sec_nsec((int)a[0], &sec, &nsec) != 0)
+		return -LXP_EINVAL;
 	const int64_t ts[2] = {(int64_t)sec, (int64_t)nsec};
 	return lxp_copy_to_guest(proc, (uintptr_t)a[1], ts, sizeof(ts)) != 0 ? -LXP_EFAULT : 0;
 }
@@ -106,7 +115,7 @@ long lxp_sys_gettimeofday(lxp_proc_t *proc, const long a[6])
 {
 	uint64_t sec;
 	uint32_t nsec;
-	now_sec_nsec(0, &sec, &nsec);
+	(void)now_sec_nsec(0, &sec, &nsec);
 	const int32_t tv[2] = {(int32_t)sec, (int32_t)(nsec / 1000u)};
 	return lxp_copy_to_guest(proc, (uintptr_t)a[0], tv, sizeof(tv)) != 0 ? -LXP_EFAULT : 0;
 }

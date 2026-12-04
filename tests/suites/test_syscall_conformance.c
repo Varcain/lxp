@@ -1247,6 +1247,42 @@ static void test_conf_time(void **state)
 	assert_true(ts64[0] >= mono_before && ts64[0] < mono_before + 5);
 }
 
+/* REALTIME_COARSE and TAI read the wall clock, the monotonic family reads uptime, and an id
+ * Linux rejects (the alarm clocks, unused or negative ids) is -EINVAL with nothing written. */
+static void test_conf_clock_ids(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	int64_t *ts64 = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	int32_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	const long u64 = (long)(uintptr_t)ts64, u32 = (long)(uintptr_t)ts;
+	ts64[0] = 1893456000; /* 2030-01-01 */
+	ts64[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_clock_settime64, 0, u64, 0, 0, 0, 0), 0);
+	static const long wall[] = {5, 11};
+	for (size_t i = 0; i < sizeof(wall) / sizeof(wall[0]); i++) {
+		assert_int_equal(SC(&p, LXP_NR_clock_gettime64, wall[i], u64, 0, 0, 0, 0), 0);
+		assert_true(ts64[0] >= 1893456000 && ts64[0] < 1893456000 + 5);
+	}
+	assert_int_equal(SC(&p, LXP_NR_clock_gettime64, 1, u64, 0, 0, 0, 0), 0);
+	const int64_t mono = ts64[0];
+	static const long uptime[] = {2, 3, 4, 6, 7};
+	for (size_t i = 0; i < sizeof(uptime) / sizeof(uptime[0]); i++) {
+		assert_int_equal(SC(&p, LXP_NR_clock_gettime64, uptime[i], u64, 0, 0, 0, 0), 0);
+		assert_true(ts64[0] >= mono && ts64[0] < mono + 5);
+	}
+	static const long bad[] = {8, 9, 10, 12, -1};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		ts64[0] = ts64[1] = ts[0] = ts[1] = 7;
+		assert_int_equal(SC(&p, LXP_NR_clock_gettime64, bad[i], u64, 0, 0, 0, 0),
+				 -LXP_EINVAL);
+		assert_int_equal(SC(&p, LXP_NR_clock_gettime, bad[i], u32, 0, 0, 0, 0),
+				 -LXP_EINVAL);
+		assert_true(ts64[0] == 7 && ts64[1] == 7 && ts[0] == 7 && ts[1] == 7);
+	}
+}
+
 /* Linux priority ranges: 1..99 for the real-time policies, 0 for the rest; an unknown
  * policy is -EINVAL. */
 static void test_conf_sched_priority_range(void **state)
@@ -1719,6 +1755,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_sparse_hole_zeroed),
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
+		cmocka_unit_test(test_conf_clock_ids),
 		cmocka_unit_test(test_conf_sched_priority_range),
 		cmocka_unit_test(test_conf_identity),
 		cmocka_unit_test(test_conf_signal),
