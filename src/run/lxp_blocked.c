@@ -541,16 +541,21 @@ static int lxp_blocked_retry_console(int slot, lxp_proc_t *proc, struct lxp_bloc
 }
 
 /* Socket, poll and console readiness is announced by a coordinator post, not a
- * short tick, and a post brings one scan. While that scan has no progress, retry
- * these waits outside the selected class too, one completion at most. The main
- * pass has already handled every slot's signals; a stopped task stays parked. */
+ * short tick, and a post brings one scan; pipe and pty peers run their writes,
+ * reads and closes on the coordinator, which scans after them. While that scan
+ * has no progress, retry these waits outside the selected class too, one
+ * completion at most. The main pass has already handled every slot's signals;
+ * a stopped task stays parked. */
 static void lxp_blocked_retry_evented(int selected, struct lxp_blocked_scan *scan)
 {
 	for (int slot = 0; slot < LXP_NSLOT && !scan->progress; slot++) {
 		lxp_proc_t *proc = lxp_slot_proc(slot);
-		int cls = lxp_wait_service_class(proc->wait.kind);
+		lxp_wait_kind_t kind = proc->wait.kind;
+		int cls = lxp_wait_service_class(kind);
 		if (!proc->alive || proc->stopped || lxp_slot_runnable_load(slot) ||
-		    cls == selected || (cls != LXP_SERVICE_SOCKET && cls != LXP_SERVICE_CONSOLE))
+		    cls == selected ||
+		    (cls != LXP_SERVICE_SOCKET && cls != LXP_SERVICE_CONSOLE &&
+		     kind != LXP_WAIT_PIPE && kind != LXP_WAIT_PTY))
 			continue;
 		lxp_guest_view_t view;
 		int rc = lxp_coordinator_guest_view_begin(slot, &view);
@@ -564,6 +569,10 @@ static void lxp_blocked_retry_evented(int selected, struct lxp_blocked_scan *sca
 #endif
 		lxp_blocked_retry_poll(slot, proc, scan);
 		(void)lxp_blocked_retry_console(slot, proc, scan);
+		lxp_blocked_retry_pipe(slot, proc, scan);
+#if LXP_ENABLE_PTY
+		lxp_blocked_retry_pty(slot, proc, scan);
+#endif
 		lxp_guest_view_end(&view);
 	}
 }

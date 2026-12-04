@@ -20,6 +20,7 @@
 #include "net/lxp_net.h"
 #endif
 #include "lxp_internal.h"
+#include "pty/lxp_pty.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
 
@@ -1240,6 +1241,126 @@ static void test_blocked_scan_answers_ready_poll_after_expired_sleep(void **stat
 	assert_poll_answered(0);
 }
 
+/* Make @p slot a running process holding a new pipe, its descriptors at the start
+ * of the slot's region. */
+static lxp_proc_t *slot_with_pipe(int slot)
+{
+	make_valid_running_slot(slot, slot);
+	lxp_proc_t *p = &g_lxp_rt.slots[slot].proc;
+	p->mm->region_lo = (uintptr_t)g_mock_regions[slot];
+	p->mm->region_hi = (uintptr_t)g_mock_regions[slot] + sizeof(g_mock_regions[slot]);
+	long fds = (long)(uintptr_t)g_mock_regions[slot];
+	assert_int_equal(lxp_syscall(p, LXP_NR_pipe2, fds, 0, 0, 0, 0, 0), 0);
+	return p;
+}
+
+/* Park @p slot in a blocking read of an empty pipe, aged since @p enqueued_us, then
+ * write one byte into the pipe the way its peer does. */
+static void park_ready_pipe_read(int slot, uint64_t enqueued_us)
+{
+	lxp_proc_t *p = slot_with_pipe(slot);
+	int32_t *fds = (int32_t *)(void *)g_mock_regions[slot];
+	uint8_t *buf = g_mock_regions[slot] + 64;
+	assert_int_equal(lxp_syscall(p, LXP_NR_read, fds[0], (long)(uintptr_t)buf, 1, 0, 0, 0), 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_PIPE);
+	assert_int_equal(lxp_coordinator_park_slot(slot), LXP_OK);
+	p->wait.enqueued_us = enqueued_us;
+	buf[1] = 'x';
+	assert_int_equal(lxp_syscall(p, LXP_NR_write, fds[1], (long)(uintptr_t)&buf[1], 1, 0, 0, 0),
+			 1);
+}
+
+static void assert_answered(int slot, long r0)
+{
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, slot);
+	assert_int_equal(g_mock.resume_r0, r0);
+}
+
+/* A pipe read whose peer has written is answered in the next scan, even while an
+ * aged idle poll or an aged console read holds the fairness turn. */
+static void test_blocked_scan_answers_ready_pipe_beside_aged_wait(void **state)
+{
+	(void)state;
+	for (int console = 0; console <= 1; console++) {
+		assert_int_equal(reset_state(NULL), 0);
+		g_lxp_rt.cfg = &g_mock_cfg;
+		if (console) {
+			park_slot_in_wait(2, (lxp_wait_t){.kind = LXP_WAIT_CONSOLE}, 1);
+			g_lxp_rt.slots[2].proc.console_poll = console_not_ready;
+		} else {
+			park_slot_in_wait(1, idle_poll, 1);
+		}
+		park_ready_pipe_read(0, 1000000);
+		assert_true(lxp_scan_blocked(1000000).progress);
+		assert_answered(0, 1);
+	}
+}
+
+/* Likewise a writer parked on a full pipe once its reader has drained some of it. */
+static void test_blocked_scan_answers_drained_pipe_write_beside_aged_poll(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(1, idle_poll, 1);
+	lxp_proc_t *p = slot_with_pipe(0);
+	int32_t *fds = (int32_t *)(void *)g_mock_regions[0];
+	long buf = (long)(uintptr_t)(g_mock_regions[0] + 64);
+	for (int i = 0; i < LXP_PIPE_BUF / 64; i++)
+		assert_int_equal(lxp_syscall(p, LXP_NR_write, fds[1], buf, 64, 0, 0, 0), 64);
+	assert_int_equal(lxp_syscall(p, LXP_NR_write, fds[1], buf, 64, 0, 0, 0), 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_PIPE);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	p->wait.enqueued_us = 1000000;
+	assert_int_equal(lxp_syscall(p, LXP_NR_read, fds[0], buf + 64, 64, 0, 0, 0), 64);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_answered(0, 64);
+}
+
+#if LXP_ENABLE_PTY
+/* Likewise a shell's canonical pty slave read once the server has written a line. */
+static void test_blocked_scan_answers_ready_pty_beside_aged_poll(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(1, idle_poll, 1);
+	long idx = lxp_pty_open_master(0);
+	assert_true(idx >= 0);
+	lxp_pty_end_open((int)idx, 1);
+	lxp_pty_end_open((int)idx, 0);
+	park_slot_in_wait(0,
+			  (lxp_wait_t){.kind = LXP_WAIT_PTY,
+				       .op = LXP_PTYW_SREAD,
+				       .data.io.object = (int)idx,
+				       .data.io.buffer = (uintptr_t)g_mock_regions[0],
+				       .data.io.length = 16},
+			  1000000);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	p->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
+	assert_int_equal(lxp_pty_write(NULL, (int)idx, 1, "k\n", 2), 2);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_answered(0, 2);
+}
+#endif
+
+/* Still one completion per scan: the aged ready poll takes the turn, the ready pipe
+ * read is answered in the next scan. */
+static void test_blocked_scan_answers_ready_pipe_after_aged_poll(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_ready_pipe_read(0, 1000000);
+	park_ready_poll(1, 1);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_answered(1, 1);
+	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_PIPE);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, 1);
+}
+
 /* A process outside the slot table, the way a stale record looks to teardown: nothing
  * closes its descriptors, so only the pool reset can free what they hold. */
 static void orphan_proc_init(lxp_proc_t *p, lxp_arena_t *arena)
@@ -1369,6 +1490,16 @@ int test_coord_lifecycle_run(void)
 				       reset_state),
 #endif
 		cmocka_unit_test_setup(test_blocked_scan_answers_ready_poll_after_expired_sleep,
+				       reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_answers_ready_pipe_beside_aged_wait,
+				       reset_state),
+		cmocka_unit_test_setup(
+			test_blocked_scan_answers_drained_pipe_write_beside_aged_poll, reset_state),
+#if LXP_ENABLE_PTY
+		cmocka_unit_test_setup(test_blocked_scan_answers_ready_pty_beside_aged_poll,
+				       reset_state),
+#endif
+		cmocka_unit_test_setup(test_blocked_scan_answers_ready_pipe_after_aged_poll,
 				       reset_state),
 		cmocka_unit_test_setup(test_deferred_blocking_handoff_keeps_parked_task,
 				       reset_state),
