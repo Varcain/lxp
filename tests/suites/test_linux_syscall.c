@@ -119,6 +119,7 @@ static void test_lnx_fast_syscalls(void **state)
 		LXP_NR_setresgid32, LXP_NR_set_tid_address, LXP_NR_set_robust_list, LXP_NR_mprotect,
 		LXP_NR_reboot,	    LXP_NR_clock_gettime,   LXP_NR_clock_gettime64,
 		LXP_NR_gettimeofday,
+		LXP_NR_sched_get_priority_max, LXP_NR_sched_get_priority_min,
 	};
 	for (long nr = -1; nr < 512; nr++) {
 		int expected = 0;

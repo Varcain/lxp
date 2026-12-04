@@ -1200,6 +1200,25 @@ static void test_conf_time(void **state)
 	assert_true(ts64[0] >= mono_before && ts64[0] < mono_before + 5);
 }
 
+/* Linux priority ranges: 1..99 for the real-time policies, 0 for the rest; an unknown
+ * policy is -EINVAL. */
+static void test_conf_sched_priority_range(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	(void)fx;
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_max, LXP_SCHED_FIFO, 0, 0, 0, 0, 0), 99);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_min, LXP_SCHED_RR, 0, 0, 0, 0, 0), 1);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_max, LXP_SCHED_OTHER, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_min, LXP_SCHED_IDLE, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_max, LXP_SCHED_BATCH, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_min, LXP_SCHED_DEADLINE, 0, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_max, 4, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_min, -1, 0, 0, 0, 0, 0), -LXP_EINVAL);
+}
+
 /* =============================== process identity ==================================== */
 
 static void test_conf_identity(void **state)
@@ -1653,6 +1672,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_sparse_hole_zeroed),
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
+		cmocka_unit_test(test_conf_sched_priority_range),
 		cmocka_unit_test(test_conf_identity),
 		cmocka_unit_test(test_conf_signal),
 		cmocka_unit_test(test_conf_variants),

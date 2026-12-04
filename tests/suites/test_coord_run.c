@@ -470,6 +470,81 @@ static void test_clock_read_is_fast(void **state)
 	munmap(low.base, low.cap + (size_t)sysconf(_SC_PAGESIZE));
 }
 
+/* Run one scheduler call on slot 0 and check it was answered in the top half. */
+static int32_t sched_trap(long nr, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+	struct lxp_frame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.r[0] = a0;
+	frame.r[1] = a1;
+	frame.r[2] = a2;
+	frame.r[7] = (uint32_t)nr;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	assert_int_equal(lxp_deferred_state_load(0), DEFER_IDLE);
+	return (int32_t)frame.r[0];
+}
+
+/* The LinuxThreads manager asks for its creator's policy and priority, and a new
+ * thread sets SCHED_OTHER priority 0 on itself: every task is SCHED_OTHER at
+ * priority 0, answered inline without waking the coordinator. */
+static void test_sched_calls_answer_inline(void **state)
+{
+	(void)state;
+	lxp_lowbuf_t low = lxp_lowbuf_map(sizeof(int32_t));
+	if (!low.base)
+		skip();
+	if ((uintptr_t)low.base + low.cap > INT32_MAX) {
+		munmap(low.base, low.cap + (size_t)sysconf(_SC_PAGESIZE));
+		skip();
+	}
+	int32_t *prm = (int32_t *)(void *)(low.base + low.cap) - 1;
+	uint32_t gp = (uint32_t)(uintptr_t)prm;
+	make_valid_running_slot(0, 0); /* the caller, pid 1 */
+	make_valid_running_slot(1, 1); /* another task, pid 2 */
+	lxp_mm_t *mm = g_lxp_rt.slots[0].proc.mm;
+	mm->region_lo = (uintptr_t)low.base;
+	mm->region_hi = (uintptr_t)(low.base + low.cap);
+
+	assert_int_equal(sched_trap(LXP_NR_sched_getscheduler, 2, 0, 0), LXP_SCHED_OTHER);
+	*prm = -1;
+	assert_int_equal(sched_trap(LXP_NR_sched_getparam, 2, gp, 0), 0);
+	assert_int_equal(*prm, 0);
+	*prm = 0;
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 2, LXP_SCHED_OTHER, gp), 0);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0,
+				    LXP_SCHED_OTHER | LXP_SCHED_RESET_ON_FORK, gp),
+			 0);
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 0, gp, 0), 0);
+	*prm = 10;
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_FIFO, gp), -LXP_EPERM);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_OTHER, gp),
+			 -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 0, gp, 0), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_getscheduler, 99, 0, 0), -LXP_ESRCH);
+	/* Linux's order: a bad param faults before the pid lookup, which precedes the
+	 * policy check; only priorities 1..99 of SCHED_FIFO/SCHED_RR reach EPERM. */
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 99, LXP_SCHED_OTHER, gp + 4),
+			 -LXP_EFAULT);
+	*prm = 0;
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 99, 4, gp), -LXP_ESRCH);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 99, -1, gp), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_FIFO, gp), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, 4, gp), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_OTHER, 0), -LXP_EINVAL);
+	*prm = 100;
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_RR, gp), -LXP_EINVAL);
+	g_lxp_rt.slots[1].proc.group->tgid = 1; /* a second thread (tid 2) of pid 1 */
+	assert_int_equal(sched_trap(LXP_NR_sched_getscheduler, 2, 0, 0), LXP_SCHED_OTHER);
+	g_lxp_rt.slots[1].proc.alive = 0; /* an exited task is gone */
+	assert_int_equal(sched_trap(LXP_NR_sched_getscheduler, 2, 0, 0), -LXP_ESRCH);
+	assert_int_equal(sched_trap(LXP_NR_sched_getscheduler, (uint32_t)-1, 0, 0), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_getparam, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_sched_getparam, 0, gp + 4, 0), -LXP_EFAULT);
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 0, gp + 4, 0), -LXP_EFAULT);
+	assert_int_equal(g_mock.event_posts, 0);
+	munmap(low.base, low.cap + (size_t)sysconf(_SC_PAGESIZE));
+}
+
 int test_coord_run_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -489,6 +564,7 @@ int test_coord_run_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_storage_sync_is_deferred, reset_state),
 		cmocka_unit_test_setup(test_clock_read_is_fast, reset_state),
+		cmocka_unit_test_setup(test_sched_calls_answer_inline, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: run entry", tests, NULL, NULL);
 }

@@ -92,6 +92,8 @@ long lxp_sys_gettid(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getuid_root(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getresid(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_nice(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_sched_get_priority_max(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_sched_get_priority_min(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_umask(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_setpgid(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getpgrp(lxp_proc_t *proc, const long a[6]);

@@ -146,6 +146,12 @@
 #define LXP_NR_reboot 88
 #define LXP_NR_getpriority 96
 #define LXP_NR_setpriority 97
+#define LXP_NR_sched_setparam 154
+#define LXP_NR_sched_getparam 155
+#define LXP_NR_sched_setscheduler 156
+#define LXP_NR_sched_getscheduler 157
+#define LXP_NR_sched_get_priority_max 159
+#define LXP_NR_sched_get_priority_min 160
 #define LXP_NR_fchmod 94
 #define LXP_NR_setitimer 104
 #define LXP_NR_clone 120
@@ -188,6 +194,15 @@
 #define LXP_CLONE_FILES 0x00000400u
 #define LXP_CLONE_SIGHAND 0x00000800u
 #define LXP_CLONE_THREAD 0x00010000u
+
+/* sched_setscheduler(2) policies. */
+#define LXP_SCHED_OTHER 0
+#define LXP_SCHED_FIFO 1
+#define LXP_SCHED_RR 2
+#define LXP_SCHED_BATCH 3
+#define LXP_SCHED_IDLE 5
+#define LXP_SCHED_DEADLINE 6
+#define LXP_SCHED_RESET_ON_FORK 0x40000000
 
 /* *at(2), mmap(2), and descriptor flags. */
 #define LXP_AT_FDCWD (-100)

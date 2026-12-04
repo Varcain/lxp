@@ -72,6 +72,12 @@ getppid	implemented
 nice	implemented	updates the current process niceness within the Linux range
 getpriority	run-loop-handled	PRIO_PROCESS/PGRP/USER over the process table
 setpriority	run-loop-handled	PRIO_PROCESS/PGRP/USER over the process table, nice clamped to [-20, 19]
+sched_getscheduler	run-loop-handled	SCHED_OTHER for any live task
+sched_getparam	run-loop-handled	static priority 0
+sched_setscheduler	run-loop-handled	keeps SCHED_OTHER priority 0; real-time policies EPERM; SCHED_BATCH/SCHED_IDLE EINVAL; SCHED_RESET_ON_FORK accepted, not reported
+sched_setparam	run-loop-handled	keeps priority 0
+sched_get_priority_max	implemented	Linux ranges: 99 for FIFO/RR, 0 otherwise
+sched_get_priority_min	implemented	Linux ranges: 1 for FIFO/RR, 0 otherwise
 gettid	implemented	single-threaded: tid == pid
 gettimeofday	implemented
 settimeofday	implemented	sets CLOCK_REALTIME; the timezone is ignored

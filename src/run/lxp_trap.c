@@ -102,6 +102,37 @@ static int init_shutdown_signal(int sig)
 	return sig == LXP_SIGUSR1 || sig == LXP_SIGUSR2 || sig == LXP_SIGTERM;
 }
 
+/* sched_{get,set}scheduler and sched_{get,set}param on task @p pid (0: the caller).
+ * Every guest runs SCHED_OTHER at static priority 0 (nice sets its share), so a set
+ * may only keep that; there is no real-time scheduling to grant. */
+static long sched_call(lxp_proc_t *proc, long nr, const struct lxp_frame *f)
+{
+	int pid = (int)f->r[0];
+	int set = nr == LXP_NR_sched_setscheduler || nr == LXP_NR_sched_setparam;
+	int policy = nr == LXP_NR_sched_setscheduler ? (int)f->r[1] : LXP_SCHED_OTHER;
+	uintptr_t param = nr == LXP_NR_sched_setscheduler ? f->r[2] : f->r[1];
+	int32_t prio = 0;
+	if (pid < 0 || policy < 0 || (nr != LXP_NR_sched_getscheduler && !param))
+		return -LXP_EINVAL;
+	if (set && lxp_copy_from_guest(proc, &prio, param, sizeof(prio)) != 0)
+		return -LXP_EFAULT;
+	int found = pid == 0;
+	for (int s = 0; s < LXP_NSLOT && !found; s++)
+		found = g_lxp_rt.slots[s].proc.alive && g_lxp_rt.slots[s].proc.pid == pid;
+	if (!found)
+		return -LXP_ESRCH;
+	if (nr == LXP_NR_sched_getscheduler)
+		return LXP_SCHED_OTHER;
+	if (!set)
+		return lxp_copy_to_guest(proc, param, &prio, sizeof(prio)) != 0 ? -LXP_EFAULT : 0;
+	policy &= ~LXP_SCHED_RESET_ON_FORK;
+	if (policy == LXP_SCHED_OTHER)
+		return prio == 0 ? 0 : -LXP_EINVAL;
+	if ((policy == LXP_SCHED_FIFO || policy == LXP_SCHED_RR) && prio >= 1 && prio <= 99)
+		return -LXP_EPERM;
+	return -LXP_EINVAL;
+}
+
 void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 {
 	long nr = (long)(int32_t)f->r[7];
@@ -149,6 +180,11 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		}
 		/* The raw syscall returns 40..1; libc translates that to nice -20..19. */
 		f->r[0] = nr == LXP_NR_getpriority ? (uint32_t)(20 - best) : 0u;
+		return;
+	}
+	if (nr == LXP_NR_sched_getscheduler || nr == LXP_NR_sched_getparam ||
+	    nr == LXP_NR_sched_setscheduler || nr == LXP_NR_sched_setparam) {
+		f->r[0] = (uint32_t)sched_call(proc, nr, f);
 		return;
 	}
 	if (nr == LXP_NR_kill || nr == LXP_NR_tkill || nr == LXP_NR_tgkill) {

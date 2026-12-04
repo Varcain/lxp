@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 147 LXP_NR_* — 107 implemented, 27 benign-stub, 1 refused-eopnotsupp, 12 run-loop-handled, 0 deliberately-enosys.
+Surface: 153 LXP_NR_* — 109 implemented, 27 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -67,7 +67,13 @@ Surface: 147 LXP_NR_* — 107 implemented, 27 benign-stub, 1 refused-eopnotsupp,
 | 141 | getdents | implemented | 32-bit dirent (uClibc readdir) |
 | 146 | writev | implemented |  |
 | 148 | fdatasync | implemented | same provider-backed durability path as fsync |
+| 154 | sched_setparam | run-loop-handled | keeps priority 0 |
+| 155 | sched_getparam | run-loop-handled | static priority 0 |
+| 156 | sched_setscheduler | run-loop-handled | keeps SCHED_OTHER priority 0; real-time policies EPERM; SCHED_BATCH/SCHED_IDLE EINVAL; SCHED_RESET_ON_FORK accepted, not reported |
+| 157 | sched_getscheduler | run-loop-handled | SCHED_OTHER for any live task |
 | 158 | sched_yield | benign-stub | accepted hint; host scheduling owns fairness |
+| 159 | sched_get_priority_max | implemented | Linux ranges: 99 for FIFO/RR, 0 otherwise |
+| 160 | sched_get_priority_min | implemented | Linux ranges: 1 for FIFO/RR, 0 otherwise |
 | 162 | nanosleep | implemented | parks via the run loop |
 | 168 | poll | implemented |  |
 | 172 | prctl | benign-stub | accepted (inert) |

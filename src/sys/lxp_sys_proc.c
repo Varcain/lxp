@@ -151,6 +151,29 @@ long lxp_sys_nice(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
+/* (policy): the Linux priority range; only the real-time policies have one. */
+static long sched_prio_bound(int policy, long rt)
+{
+	if (policy == LXP_SCHED_FIFO || policy == LXP_SCHED_RR)
+		return rt;
+	if (policy == LXP_SCHED_OTHER || policy == LXP_SCHED_BATCH || policy == LXP_SCHED_IDLE ||
+	    policy == LXP_SCHED_DEADLINE)
+		return 0;
+	return -LXP_EINVAL;
+}
+
+long lxp_sys_sched_get_priority_max(lxp_proc_t *proc, const long a[6])
+{
+	(void)proc;
+	return sched_prio_bound((int)a[0], 99);
+}
+
+long lxp_sys_sched_get_priority_min(lxp_proc_t *proc, const long a[6])
+{
+	(void)proc;
+	return sched_prio_bound((int)a[0], 1);
+}
+
 /* set the file-creation mask, return the previous (per-proc, inherited) */
 long lxp_sys_umask(lxp_proc_t *proc, const long a[6])
 {

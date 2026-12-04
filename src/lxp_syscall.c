@@ -32,7 +32,8 @@ LXP_STATIC_ASSERT(sizeof(struct lxp_pollfd) == 8, "pollfd ABI size drifted");
 /* ---- the syscall table ------------------------------------------------------
  * One row per syscall the dispatcher answers, indexed by number, with its flags
  * (LXP_SYS_*, lxp_syscall.h); a row without a handler is ENOSYS. The coordinator
- * answers futex and get/setpriority itself, before dispatch. */
+ * answers futex, get/setpriority and the per-task sched_* calls itself, before
+ * dispatch. */
 
 struct lxp_sys_entry {
 	long (*fn)(lxp_proc_t *proc, const long a[6]);
@@ -109,6 +110,8 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_exit_group] = {lxp_sys_exit_group, LXP_SYS_FAST},
 	[LXP_NR_getpid] = {lxp_sys_getpid, LXP_SYS_FAST},
 	[LXP_NR_nice] = {lxp_sys_nice, LXP_SYS_FAST},
+	[LXP_NR_sched_get_priority_max] = {lxp_sys_sched_get_priority_max, LXP_SYS_FAST},
+	[LXP_NR_sched_get_priority_min] = {lxp_sys_sched_get_priority_min, LXP_SYS_FAST},
 	[LXP_NR_getppid] = {lxp_sys_getppid, LXP_SYS_FAST},
 	[LXP_NR_getcwd] = {lxp_sys_getcwd, 0},
 	[LXP_NR_chdir] = {lxp_sys_chdir, 0},
