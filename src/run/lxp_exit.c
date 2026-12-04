@@ -11,6 +11,9 @@
 #if LXP_ENABLE_FS
 #include "fs/lxp_hostfs.h"
 #endif
+#if LXP_ENABLE_DEV
+#include "dev/lxp_dev.h"
+#endif
 
 void lxp_coordinator_exit_slot(int slot, int group, int status, uint8_t reason, uint32_t detail)
 {
@@ -41,9 +44,12 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 		return result;
 	}
 
+	/* Release a /data or device request the dead task can no longer collect. */
 #if LXP_ENABLE_FS
-	/* Release a /data request the dead task can no longer collect. */
 	lxp_hostfs_cancel(proc);
+#endif
+#if LXP_ENABLE_DEV
+	lxp_dev_cancel(proc);
 #endif
 	lxp_thread_group_t *group = proc->group;
 	int pid = proc->pid;

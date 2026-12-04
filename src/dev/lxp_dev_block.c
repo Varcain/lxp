@@ -56,6 +56,7 @@ static struct lxp_block_view g_views[LXP_BLOCK_NODE_COUNT] = {
 };
 static uint8_t g_mbr[LXP_MBR_SIZE];
 static struct lxp_dev_open *g_reread_open;
+static uint64_t g_reread_owner; /* the task whose BLKRRPART holds the claim */
 static uint32_t g_run_generation = 1u;
 static uint8_t g_provider_readers;
 static uint8_t g_provider_writer;
@@ -257,9 +258,10 @@ static long block_reread(struct lxp_dev *dev, struct lxp_dev_open *open, lxp_pro
 		return -LXP_EINVAL;
 	if (partitions_open())
 		return -LXP_EBUSY;
-	if (g_reread_open && g_reread_open != open)
+	if (g_reread_open && (g_reread_open != open || g_reread_owner != block_owner(proc)))
 		return -LXP_EBUSY;
 	g_reread_open = open;
+	g_reread_owner = block_owner(proc);
 	block_select(proc);
 	if (open->u.block.reread_phase == 0u) {
 		int rc = g_lxp_block_ops->sync();
@@ -331,12 +333,16 @@ static long block_sync(struct lxp_dev *dev, struct lxp_dev_open *open, lxp_proc_
 	return lxp_errno_from_err(g_lxp_block_ops->sync());
 }
 
+void lxp_block_cancel(const lxp_proc_t *proc)
+{
+	if (g_lxp_block_ops && g_lxp_block_ops->request_cancel)
+		g_lxp_block_ops->request_cancel(block_owner(proc));
+}
+
 static void block_cancel(struct lxp_dev *dev, struct lxp_dev_open *open, lxp_proc_t *proc)
 {
 	(void)dev;
-	if (g_lxp_block_ops && g_lxp_block_ops->request_cancel)
-		g_lxp_block_ops->request_cancel(block_owner(proc));
-	if (g_reread_open == open) {
+	if (g_reread_open == open && g_reread_owner == block_owner(proc)) {
 		open->u.block.reread_phase = 0u;
 		g_reread_open = NULL;
 	}

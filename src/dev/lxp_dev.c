@@ -20,6 +20,9 @@
 #if LXP_ENABLE_DEV
 
 #include "dev/lxp_dev.h"
+#if LXP_ENABLE_BLOCK
+#include "dev/lxp_dev_block.h"
+#endif
 #include "fs/lxp_stat.h"
 #include "fs/lxp_vfs.h"
 #include "lxp/lxp_display_ops.h"
@@ -375,6 +378,9 @@ void lxp_dev_cancel(lxp_proc_t *p)
 {
 	if (!p || p->wait.kind != LXP_WAIT_DEVICE)
 		return;
+#if LXP_ENABLE_BLOCK
+	lxp_block_cancel(p); /* a sibling may have closed the open */
+#endif
 	struct lxp_dev_open *o = open_slot(p->wait.data.io.object);
 	if (!o)
 		return;
@@ -433,7 +439,10 @@ long lxp_dev_retry(lxp_proc_t *p)
 {
 	if (!p || p->wait.kind != LXP_WAIT_DEVICE)
 		return -LXP_EINVAL;
-	return dev_attempt(p, &p->wait);
+	long rc = dev_attempt(p, &p->wait);
+	if (rc != -LXP_EAGAIN)
+		lxp_dev_cancel(p); /* an early answer leaves the request uncollected */
+	return rc;
 }
 
 void lxp_dev_tick(uint64_t now_us)

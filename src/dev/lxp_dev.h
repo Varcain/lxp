@@ -73,7 +73,8 @@ struct lxp_dev_ops {
 	unsigned (*poll)(struct lxp_dev *d, struct lxp_dev_open *o);
 	/** Flush durable state. May return -EAGAIN and use the device wait path. */
 	long (*sync)(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p);
-	/** Cancel a parked operation for an interrupted generation-qualified owner. */
+	/** Release what @p p's ended device wait still holds (it may have completed).
+	 *  Must be idempotent and leave other tasks' requests alone. */
 	void (*cancel)(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p);
 	/** Dynamic node presence and byte extent (optional; defaults to present/d->size). */
 	int (*present)(struct lxp_dev *d);
@@ -213,7 +214,8 @@ void lxp_dev_tick_register(void (*fn)(uint64_t now_us));
 void lxp_dev_run_begin(void);
 void lxp_dev_run_end(void);
 
-/** Retry a parked device op for the coordinator; result or -EAGAIN (still blocked). */
+/** Retry a parked device op for the coordinator; result or -EAGAIN (still blocked).
+ *  A result also releases the wait's request. */
 long lxp_dev_retry(lxp_proc_t *p);
 /** Coordinator-thread periodic work (fb present, touch poll). @p now_us is monotonic. */
 void lxp_dev_tick(uint64_t now_us);

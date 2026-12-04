@@ -1194,8 +1194,12 @@ static void fake_block_close(unsigned flags)
 		g_block_read_close_calls++;
 }
 
+static int g_block_read_pending; /* while set, a read stays in flight */
+
 static int fake_block_read(uint64_t offset, void *buf, size_t count, size_t *done)
 {
+	if (g_block_read_pending)
+		return LXP_ERR_WOULD_BLOCK;
 	g_block_last_offset = offset;
 	g_block_last_count = count;
 	memset(buf, 0, count);
@@ -1218,12 +1222,30 @@ static int fake_block_write(uint64_t offset, const void *buf, size_t count, size
 	return LXP_OK;
 }
 
+static int g_block_sync_pending; /* while set, a flush stays in flight */
+static unsigned g_block_syncs, g_block_cancels;
+static uint64_t g_block_owner, g_block_cancel_owner;
+
 static int fake_block_sync(void)
 {
-	return LXP_OK;
+	g_block_syncs++;
+	return g_block_sync_pending ? LXP_ERR_WOULD_BLOCK : LXP_OK;
+}
+
+static void fake_block_owner(uint64_t owner)
+{
+	g_block_owner = owner;
+}
+
+static void fake_block_cancel(uint64_t owner)
+{
+	g_block_cancel_owner = owner;
+	g_block_cancels++;
 }
 
 static const lxp_block_ops_t g_fake_block_ops = {
+	.request_owner = fake_block_owner,
+	.request_cancel = fake_block_cancel,
 	.get_info = fake_block_info,
 	.open = fake_block_open,
 	.close = fake_block_close,
@@ -1240,6 +1262,17 @@ static void put_le32(uint8_t *p, uint32_t value)
 	p[3] = (uint8_t)(value >> 24);
 }
 
+/* An MBR with one FAT32 partition: 4096 blocks from block 2048. */
+static void set_one_partition_mbr(void)
+{
+	memset(g_block_mbr, 0, sizeof(g_block_mbr));
+	g_block_mbr[510] = 0x55;
+	g_block_mbr[511] = 0xaa;
+	g_block_mbr[446 + 4] = 0x0c; /* FAT32 LBA */
+	put_le32(&g_block_mbr[446 + 8], 2048);
+	put_le32(&g_block_mbr[446 + 12], 4096);
+}
+
 static void test_dev_block_geometry_partitions_and_64bit_io(void **state)
 {
 	(void)state;
@@ -1250,12 +1283,8 @@ static void test_dev_block_geometry_partitions_and_64bit_io(void **state)
 	const lxp_display_ops_t *saved_display = g_lxp_display_ops;
 	const lxp_fs_ops_t *saved_fs = g_lxp_fs_ops;
 
-	memset(g_block_mbr, 0, sizeof(g_block_mbr));
-	g_block_mbr[510] = 0x55;
-	g_block_mbr[511] = 0xaa;
-	g_block_mbr[446 + 4] = 0x0c; /* FAT32 LBA */
-	put_le32(&g_block_mbr[446 + 8], 2048);
-	put_le32(&g_block_mbr[446 + 12], 4096);
+	set_one_partition_mbr();
+	g_block_sync_pending = 0;
 	g_block_write_opens = 0;
 	g_block_read_open_calls = 0;
 	g_block_read_close_calls = 0;
@@ -1335,6 +1364,116 @@ static void test_dev_block_geometry_partitions_and_64bit_io(void **state)
 	lxp_proc_group_put(&p);
 }
 
+static long block_open_path(lxp_proc_t *p, const char *path)
+{
+	return lxp_syscall(p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_RDONLY, 0,
+			   0, 0);
+}
+
+/* A parked block request holds the provider's request slot (shared with /data
+ * on oveRTOS) until it is collected or cancelled: every way out of the wait
+ * that does not collect it must cancel it. */
+static void test_dev_block_wait_releases_request(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	const lxp_display_ops_t *saved_display = g_lxp_display_ops;
+	lxp_providers_publish(g_lxp_net_ops, saved_display, g_lxp_fs_ops, &g_fake_block_ops);
+	set_one_partition_mbr();
+	lxp_dev_autoreg_block();
+	g_block_cancels = 0;
+	long disk = block_open_path(&p, "/dev/mmcblk0");
+	assert_true(disk >= 3);
+
+	/* BLKRRPART parks on the flush; a retry that is still pending keeps it. */
+	g_block_sync_pending = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk, TEST_BLKRRPART, 0, 0, 0, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_DEVICE);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EAGAIN);
+	assert_int_equal(g_block_cancels, 0u);
+
+	/* A partition opened meanwhile ends the retry with EBUSY: that releases the
+	 * request and the reread claim, so a later BLKRRPART can run. */
+	long part = block_open_path(&p, "/dev/mmcblk0p1");
+	assert_true(part >= 3);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EBUSY);
+	assert_int_equal(g_block_cancels, 1u);
+	assert_int_equal(g_block_cancel_owner, g_block_owner);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, part, 0, 0, 0, 0, 0), 0);
+	long disk2 = block_open_path(&p, "/dev/mmcblk0");
+	g_block_sync_pending = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk2, TEST_BLKRRPART, 0, 0, 0, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+
+	/* A signal after a sibling closed the descriptor still cancels by owner. */
+	g_block_sync_pending = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk2, TEST_BLKRRPART, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, disk2, 0, 0, 0, 0, 0), 0);
+	lxp_dev_cancel(&p);
+	assert_int_equal(g_block_cancels, 2u);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+
+	g_block_sync_pending = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, disk, 0, 0, 0, 0, 0), 0);
+	lxp_providers_publish(g_lxp_net_ops, saved_display, g_lxp_fs_ops, NULL);
+	lxp_proc_resources_put(&p);
+	lxp_proc_mm_put(&p);
+	lxp_proc_group_put(&p);
+}
+
+/* A sibling's early answer on the same descriptor releases only its own wait:
+ * the BLKRRPART claimant keeps its claim and does not flush again. */
+static void test_dev_block_sibling_answer_keeps_reread_claim(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	const lxp_display_ops_t *saved_display = g_lxp_display_ops;
+	lxp_providers_publish(g_lxp_net_ops, saved_display, g_lxp_fs_ops, &g_fake_block_ops);
+	set_one_partition_mbr();
+	lxp_dev_autoreg_block();
+	long oi = lxp_dev_open_new(&p, lxp_dev_lookup("/dev/mmcblk0"), LXP_O_RDONLY);
+	assert_true(oi >= 0);
+
+	/* The claimant flushed and parks on the MBR read. */
+	g_block_syncs = g_block_cancels = 0;
+	g_block_sync_pending = 0;
+	g_block_read_pending = 1;
+	assert_int_equal(lxp_dev_ioctl(&p, (int)oi, TEST_BLKRRPART, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_DEVICE);
+	assert_int_equal(g_block_syncs, 1u);
+
+	/* A sibling cannot join the claim through the same descriptor; parked in
+	 * read(fd), it gets EOF once the shared cursor is at the end. */
+	static lxp_proc_t sibling;
+	static uint8_t buf[16];
+	memset(&sibling, 0, sizeof(sibling));
+	sibling.pid = p.pid + 1;
+	assert_int_equal(lxp_dev_ioctl(&sibling, (int)oi, TEST_BLKRRPART, 0), -LXP_EBUSY);
+	sibling.wait = (lxp_wait_t){.kind = LXP_WAIT_DEVICE, .op = LXP_DEVW_READ};
+	sibling.wait.data.io.object = (int)oi;
+	sibling.wait.data.io.buffer = (uintptr_t)buf;
+	sibling.wait.data.io.length = sizeof(buf);
+	uint64_t pos = 0;
+	assert_int_equal(lxp_dev_llseek((int)oi, 0, LXP_SEEK_END, &pos), 0);
+	assert_int_equal(lxp_dev_retry(&sibling), 0);
+	assert_int_equal(g_block_cancels, 1u);
+
+	g_block_read_pending = 0;
+	assert_int_equal(lxp_dev_retry(&p), 0);
+	assert_int_equal(g_block_syncs, 1u);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+	lxp_dev_close((int)oi);
+	lxp_providers_publish(g_lxp_net_ops, saved_display, g_lxp_fs_ops, NULL);
+	lxp_proc_resources_put(&p);
+	lxp_proc_mm_put(&p);
+	lxp_proc_group_put(&p);
+}
+
 int test_linux_dev_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1360,6 +1499,8 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_dma2d_rejects_bad_descriptor),
 		cmocka_unit_test(test_dev_tick_registration_is_idempotent),
 		cmocka_unit_test(test_dev_block_geometry_partitions_and_64bit_io),
+		cmocka_unit_test(test_dev_block_wait_releases_request),
+		cmocka_unit_test(test_dev_block_sibling_answer_keeps_reread_claim),
 		cmocka_unit_test(test_dev_run_lifecycle_clears_ticks_not_static_nodes),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

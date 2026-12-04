@@ -13,6 +13,7 @@
 
 #include <cmocka.h>
 
+#include "dev/lxp_dev.h"
 #include "lxp/lxp_async_gate.h"
 #include "lxp_provider.h"
 #include "lxp_run_internal.h"
@@ -323,6 +324,57 @@ static void test_hostfs_wait_exit_releases_request(void **state)
 	assert_int_equal(proc->intent.kind, LXP_INTENT_EXIT);
 	(void)lxp_handle_exit(0);
 	assert_fs_gate_released();
+}
+#endif
+
+#if LXP_ENABLE_DEV
+/* A device whose reads stay in flight until cancelled. */
+static int g_dev_cancels;
+static long pending_dev_read(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p, void *buf,
+			     size_t len)
+{
+	(void)d;
+	(void)o;
+	(void)p;
+	(void)buf;
+	(void)len;
+	return -LXP_EAGAIN;
+}
+static void pending_dev_cancel(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p)
+{
+	(void)d;
+	(void)o;
+	(void)p;
+	g_dev_cancels++;
+}
+static const struct lxp_dev_ops g_pending_dev_ops = {.read = pending_dev_read,
+						     .cancel = pending_dev_cancel};
+
+/* SIGKILL to a task stopped in a device wait (^Z, then kill -9). */
+static void test_device_wait_exit_cancels_request(void **state)
+{
+	(void)state;
+	static char buf[4];
+	g_lxp_rt.cfg = &g_mock_cfg;
+	const struct lxp_dev dev = {.path = "/dev/pending", .ops = &g_pending_dev_ops};
+	assert_int_equal(lxp_dev_register(&dev), 0);
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	long oi = lxp_dev_open_new(proc, lxp_dev_lookup("/dev/pending"), LXP_O_RDONLY);
+	assert_true(oi >= 0);
+	assert_int_equal(lxp_dev_read(proc, (int)oi, buf, sizeof(buf)), 0);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_DEVICE);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	proc->stopped = 1;
+	proc->stop_kind = LXP_STOP_PARKED;
+	proc->stop_sig = LXP_SIGTSTP;
+	lxp_signal_latch(proc, LXP_SIGKILL);
+	g_dev_cancels = 0;
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(proc->intent.kind, LXP_INTENT_EXIT);
+	(void)lxp_handle_exit(0);
+	assert_int_equal(g_dev_cancels, 1);
+	lxp_dev_close((int)oi);
 }
 #endif
 
@@ -1197,6 +1249,9 @@ int test_coord_signal_run(void)
 #if LXP_ENABLE_FS
 		cmocka_unit_test_setup(test_hostfs_retry_error_releases_request, reset_state),
 		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
+#endif
+#if LXP_ENABLE_DEV
+		cmocka_unit_test_setup(test_device_wait_exit_cancels_request, reset_state),
 #endif
 		cmocka_unit_test_setup(test_pending_deliverable, reset_state),
 		cmocka_unit_test_setup(test_sigaction_refuses_sigkill_and_sigstop, reset_state),
