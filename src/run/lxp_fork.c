@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "lxp_run_internal.h"
+#include "lxp_stats.h"
 #include "run/lxp_fork_private.h"
 
 /*
@@ -172,6 +173,9 @@ void lxp_handle_fork(int parent_slot, int *next_pid)
 	}
 
 	struct fork_txn tx;
+	/* ps and /proc number kernel threads from LXP_KPID_BASE; skip their range. */
+	if (*next_pid >= LXP_KPID_BASE && *next_pid <= LXP_KPID_BASE + LXP_MAX_KTHREAD)
+		*next_pid = LXP_KPID_BASE + LXP_MAX_KTHREAD + 1;
 	int child_pid = *next_pid;
 	int rc = lxp_fork_txn_prepare(&tx, parent_slot, child_slot, clone_flags, child_pid);
 	if (rc != LXP_OK) {

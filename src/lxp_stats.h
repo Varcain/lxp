@@ -25,7 +25,7 @@
 /* The snapshot holds LXP_MAX_KTHREAD threads (lxp_config.h); the extra pentry is
  * reserved for a visible overflow marker. */
 #define LXP_MAX_PENT (LXP_MAX_KTHREAD + 1)
-#define LXP_KPID_BASE 1000 /* kernel pids start here; Linux pids are 1..~16 */
+#define LXP_KPID_BASE 1000 /* kernel pids start here; fork skips their range */
 
 /* One entry shown by ps/top: a Linux process or an RTOS kernel thread. */
 struct lxp_pentry {

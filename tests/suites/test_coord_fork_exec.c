@@ -15,6 +15,7 @@
 #include <cmocka.h>
 
 #include "lxp_internal.h"
+#include "lxp_stats.h"
 #include "lxp_syscall.h"
 #include "run/lxp_fork_private.h"
 #include "../framework/lxp_coord_fixture.h"
@@ -1041,6 +1042,65 @@ static int clone_thread_like(int parent_slot, uint32_t exit_signal, int pid)
 	return -1;
 }
 
+/* Clone two children of slot 0 from @p next_pid. ps and /proc number kernel threads
+ * from LXP_KPID_BASE, so no child may take a pid in their range. */
+static void assert_clones_skip_kernel_pids(int next_pid, int want_last_pid)
+{
+	make_clone_parent(0, 0);
+	for (int i = 0; i < 2; i++) {
+		g_lxp_rt.slots[0].proc.intent = (lxp_intent_t){
+			.kind = LXP_INTENT_FORK,
+			.data.fork.flags = LXP_CLONE_VM | LXP_CLONE_FS | LXP_CLONE_FILES |
+					   LXP_CLONE_SIGHAND | LXP_SIGCHLD,
+			.data.fork.child_stack = g_lxp_rt.slots[0].resume.sp - 64u,
+		};
+		lxp_handle_fork(0, &next_pid);
+	}
+	int last_pid = 0;
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		int pid = g_lxp_rt.slots[s].proc.alive ? g_lxp_rt.slots[s].proc.pid : 0;
+		assert_false(pid >= LXP_KPID_BASE && pid <= LXP_KPID_BASE + LXP_MAX_KTHREAD);
+		if (pid > last_pid)
+			last_pid = pid;
+	}
+	assert_int_equal(last_pid, want_last_pid);
+	assert_int_equal(next_pid, want_last_pid + 1);
+}
+
+static void test_fork_skips_kernel_pids(void **state)
+{
+	(void)state;
+	assert_clones_skip_kernel_pids(LXP_KPID_BASE - 1, LXP_KPID_BASE + LXP_MAX_KTHREAD + 1);
+}
+
+/* The last kernel pid is the thread-overflow marker row. */
+static void test_fork_skips_kernel_overflow_pid(void **state)
+{
+	(void)state;
+	assert_clones_skip_kernel_pids(LXP_KPID_BASE + LXP_MAX_KTHREAD,
+				       LXP_KPID_BASE + LXP_MAX_KTHREAD + 2);
+}
+
+/* Guest shells fork through vfork. Its snapshot fails on a 64-bit host, whose mock
+ * regions lie beyond the 32-bit saved sp, but the pid must skip the range either way. */
+static void test_vfork_skips_kernel_pids(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	g_lxp_rt.slots[0].proc.stack_lo = (uintptr_t)g_mock_regions[0] + 128u;
+	g_lxp_rt.slots[0].proc.intent = (lxp_intent_t){
+		.kind = LXP_INTENT_FORK,
+		.data.fork.flags = LXP_SIGCHLD,
+	};
+	int next_pid = LXP_KPID_BASE;
+	lxp_handle_fork(0, &next_pid);
+	assert_true(next_pid > LXP_KPID_BASE + LXP_MAX_KTHREAD);
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		int pid = g_lxp_rt.slots[s].proc.alive ? g_lxp_rt.slots[s].proc.pid : 0;
+		assert_false(pid >= LXP_KPID_BASE && pid <= LXP_KPID_BASE + LXP_MAX_KTHREAD);
+	}
+}
+
 /* LinuxThreads' manager blocks SIGCHLD and learns of a thread's death only through the
  * thread's exit signal (clone's low byte); the manager itself is cloned with none. */
 static void test_clone_exit_signal_reaches_parent(void **state)
@@ -1824,6 +1884,9 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_process_death_hands_children_to_init, reset_state),
 		cmocka_unit_test_setup(test_adopted_children_keep_init_child_budget, reset_state),
 		cmocka_unit_test_setup(test_clone_exit_signal_reaches_parent, reset_state),
+		cmocka_unit_test_setup(test_fork_skips_kernel_pids, reset_state),
+		cmocka_unit_test_setup(test_fork_skips_kernel_overflow_pid, reset_state),
+		cmocka_unit_test_setup(test_vfork_skips_kernel_pids, reset_state),
 		cmocka_unit_test_setup(test_adopted_clone_child_raises_sigchld_in_init,
 				       reset_state),
 		cmocka_unit_test_setup(test_fork_and_vfork_request_sigchld, reset_state),
