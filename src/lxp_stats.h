@@ -37,6 +37,7 @@ struct lxp_pentry {
 	int nice;        /* Linux nice value; zero for host kernel threads */
 	int is_kernel;
 	int live;
+	size_t vsz, rss, hwm; /* bytes, see lxp_proc_mem(); zero for kernel threads */
 };
 
 /* ---- written by the run-loop thread only ---------------------------------- */
@@ -48,6 +49,8 @@ void lxp_stats_begin(void); /* start a refresh: mark all entries not-live */
 /* Add/update one entry (matched by pid). */
 int lxp_stats_add(int pid, int ppid, const char *comm, char state, uint64_t cpu_us,
 		      int nice, int is_kernel);
+/* Record a Linux pid's memory (bytes) in its entry added this refresh. */
+void lxp_stats_set_mem(int pid, size_t vsz, size_t rss, size_t hwm);
 /* Charge a slice of a Linux process's CPU: accumulate (thread_running_us - baseline)
  * across native-task replacement during exec, and return the process total. */
 uint64_t lxp_stats_charge(int pid, uint64_t thread_running_us);

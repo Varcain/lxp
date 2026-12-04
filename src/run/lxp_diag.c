@@ -90,8 +90,13 @@ void lxp_diag_refresh(void)
 		int running = lxp_slot_runnable_load(s) && p->wait.kind == LXP_WAIT_NONE;
 		char state = running ? 'R' : 'S';
 		if (lxp_stats_add(p->pid, p->group->ppid, p->comm, state, lxp_proc_cpu_us(p->pid),
-				  lxp_proc_nice_get(p), 0) != LXP_OK)
+				  lxp_proc_nice_get(p), 0) != LXP_OK) {
 			overflow = 1;
+			continue;
+		}
+		size_t vsz, rss, hwm;
+		lxp_proc_mem(p->mm, &vsz, &rss, &hwm);
+		lxp_stats_set_mem(p->pid, vsz, rss, hwm);
 	}
 	for (size_t i = 0; i < n; i++) {
 		const char *name = ti[i].name ? ti[i].name : "?";

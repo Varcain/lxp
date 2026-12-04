@@ -140,7 +140,20 @@ int lxp_stats_add(int pid, int ppid, const char *comm, char state, uint64_t cpu_
 	e->nice = nice;
 	e->is_kernel = is_kernel;
 	e->live = 1;
+	e->vsz = e->rss = e->hwm = 0; /* a reused stale entry keeps none of its old values */
 	return LXP_OK;
+}
+
+void lxp_stats_set_mem(int pid, size_t vsz, size_t rss, size_t hwm)
+{
+	for (int i = 0; i < g_npent; i++) {
+		if (g_pent[i].live && g_pent[i].pid == pid) {
+			g_pent[i].vsz = vsz;
+			g_pent[i].rss = rss;
+			g_pent[i].hwm = hwm;
+			return;
+		}
+	}
 }
 
 uint64_t lxp_stats_charge(int pid, uint64_t thread_running_us)

@@ -40,7 +40,11 @@ space:
   time; it never fragments and never fails partway for want of a contiguous block. Process
   count and RAM footprint are fixed at compile time. Linux `sysinfo`/`free` report the
   remaining effective guest capacity, while `/proc/lxp_resources` and the `Lxp*` fields in
-  `/proc/meminfo` expose exact free/total slot and region counts.
+  `/proc/meminfo` expose exact free/total slot and region counts. Unlike NOMMU Linux (RSS 0),
+  `/proc/<pid>/stat` and `status` report as VSZ the region plus a dynamic program's arena (a
+  static program's arena lies inside the region and counts once); RSS and VmHWM count the
+  arena's used and peak bytes instead of its capacity, so `ps` and `top` are meaningful;
+  threads sharing an address space show the same values.
 - **`mmap` + `brk` over a bounded arena.** There is no page cache or demand paging: writable
   mappings are copied eagerly into a fixed region, while read-only rootfs text can execute
   in place. A full arena returns `ENOMEM` synchronously (no overcommit, no OOM killer). The

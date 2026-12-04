@@ -490,6 +490,13 @@ int lxp_proc_init(lxp_proc_t *proc, lxp_arena_t *arena, size_t brk_bytes);
 int lxp_proc_nice_get(const lxp_proc_t *proc);
 void lxp_proc_nice_set(lxp_proc_t *proc, int nice);
 
+/** Memory @p mm can address, in bytes: its program region plus a dynamic
+ * program's arena (a static program's arena lies inside the region and is
+ * counted once). NOMMU memory is all resident, so @p rss and @p hwm count the
+ * arena's used and peak bytes in place of its capacity. XIP text is not
+ * counted. All zero without an arena. */
+void lxp_proc_mem(const lxp_mm_t *mm, size_t *vsz, size_t *rss, size_t *hwm);
+
 /** Bounded embedded guest-share weight: nice -20..19 maps to 40..1. */
 uint32_t lxp_nice_weight(int nice);
 

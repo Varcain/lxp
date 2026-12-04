@@ -9,12 +9,15 @@
  */
 #include <setjmp.h> /* cmocka ordering */
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <cmocka.h>
 
 #include "lxp_internal.h"
 #include "lxp_run_internal.h"
+#include "lxp_stats.h"
+#include "proc/lxp_procfs.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
 
@@ -360,6 +363,42 @@ static void test_notify_guest_exit_preserves_attribution(void **state)
 	assert_string_equal(g_mock.exit_info.comm, "sigctx");
 }
 
+/* ps reads another process's stat through the snapshot lxp_diag_refresh() builds, so
+ * its memory must be recorded there; a stale entry reused for a kernel thread must
+ * drop it, and a kernel thread's status has no memory lines. */
+static void test_refresh_records_process_memory(void **state)
+{
+	(void)state;
+	static uint8_t pool[16384] __attribute__((aligned(16)));
+	static lxp_arena_t arena;
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	assert_int_equal(lxp_arena_init(&arena, pool, sizeof(pool)), LXP_OK);
+	assert_non_null(lxp_arena_alloc(&arena, 1000));
+	g_lxp_rt.slots[1].proc.mm->arena = &arena;
+	g_lxp_rt.slots[1].proc.mm->is_dynamic = 1;
+	lxp_stats_reset();
+	lxp_diag_refresh();
+
+	char out[256], want[64];
+	long r = lxp_proc_gen("/proc/2/stat", &g_lxp_rt.slots[0].proc, out, sizeof(out) - 1);
+	assert_true(r > 0);
+	out[r] = '\0';
+	snprintf(want, sizeof(want), " %zu %zu\n", (size_t)LXP_PROG_REGION_SIZE + sizeof(pool),
+		 (LXP_PROG_REGION_SIZE + lxp_arena_used(&arena) + 4095u) / 4096u);
+	assert_non_null(strstr(out, want));
+
+	lxp_stats_begin();
+	assert_int_equal(lxp_stats_add(LXP_KPID_BASE, 0, "kthread", 'S', 0, 0, 1), LXP_OK);
+	assert_int_equal(lxp_pent_find(LXP_KPID_BASE)->vsz, 0);
+	snprintf(want, sizeof(want), "/proc/%d/status", LXP_KPID_BASE);
+	r = lxp_proc_gen(want, &g_lxp_rt.slots[0].proc, out, sizeof(out) - 1);
+	assert_true(r > 0);
+	out[r] = '\0';
+	assert_non_null(strstr(out, "Name:\tkthread\n"));
+	assert_null(strstr(out, "VmSize"));
+}
+
 int test_coord_diag_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -382,6 +421,7 @@ int test_coord_diag_run(void)
 		cmocka_unit_test_setup(test_resource_stats_track_slots_and_reserved_regions,
 				       reset_state),
 		cmocka_unit_test_setup(test_notify_guest_exit_preserves_attribution, reset_state),
+		cmocka_unit_test_setup(test_refresh_records_process_memory, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: diagnostics", tests, NULL, NULL);
 }

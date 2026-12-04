@@ -193,6 +193,17 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 		}
 		comm[ci] = '\0';
 		uint64_t utime = cpu_us / 10000ull; /* USER_HZ = 100 → jiffies */
+		/* Unlike NOMMU Linux (rss 0, Mem:/Slack: lines), report the memory a
+		 * process can address so ps/top show VSZ and RSS. Threads sharing an
+		 * address space each show the same values. */
+		size_t vsz = 0, rss = 0, hwm = 0;
+		if (pid == p->pid)
+			lxp_proc_mem(p->mm, &vsz, &rss, &hwm);
+		else if (e) {
+			vsz = e->vsz;
+			rss = e->rss;
+			hwm = e->hwm;
+		}
 		if (strcmp(file, "stat") == 0) {
 			lxp_text_u64(&text, (uint64_t)pid);
 			lxp_text_puts(&text, " (");
@@ -208,7 +219,12 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			lxp_text_s64(&text, 20 + nice);
 			lxp_text_puts(&text, " ");
 			lxp_text_s64(&text, nice);
-			lxp_text_puts(&text, " 0 0 0 0 0\n");
+			/* fields 20..22, then 23 vsize (bytes) and 24 rss (4 KiB pages). */
+			lxp_text_puts(&text, " 0 0 0 ");
+			lxp_text_u64(&text, vsz);
+			lxp_text_puts(&text, " ");
+			lxp_text_u64(&text, (rss + 4095u) / 4096u);
+			lxp_text_puts(&text, "\n");
 		} else if (strcmp(file, "cmdline") == 0) {
 			/* kernel threads have a 0-byte cmdline so ps/top bracket them. */
 			if (!is_kernel) {
@@ -231,6 +247,15 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			lxp_text_puts(&text, "\nNice:\t");
 			lxp_text_s64(&text, nice);
 			lxp_text_puts(&text, "\n");
+			if (vsz) {
+				lxp_text_puts(&text, "VmSize:\t");
+				lxp_text_u64(&text, vsz / 1024u);
+				lxp_text_puts(&text, " kB\nVmHWM:\t");
+				lxp_text_u64(&text, hwm / 1024u);
+				lxp_text_puts(&text, " kB\nVmRSS:\t");
+				lxp_text_u64(&text, rss / 1024u);
+				lxp_text_puts(&text, " kB\n");
+			}
 		} else {
 			return -1;
 		}

@@ -28,6 +28,8 @@
 #include "proc/lxp_procfs.h"
 
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint8_t g_pool[8192] __attribute__((aligned(16)));
@@ -276,11 +278,36 @@ static void test_procfs(void **s)
 	r = lxp_proc_gen("/proc/self/stat", &p, out, sizeof(out) - 1);
 	assert_true(r > 0);
 	out[r] = '\0';
-	assert_non_null(strstr(out, " 13 -7 0 0 0 0 0\n"));
+	/* A static program's arena lies inside its region: VSZ is the region alone and
+	 * RSS (pages) swaps the arena's capacity for its used part. */
+	char want[64];
+	snprintf(want, sizeof(want), " 13 -7 0 0 0 %u %zu\n", LXP_PROG_REGION_SIZE,
+		 (LXP_PROG_REGION_SIZE - sizeof(g_pool) + lxp_arena_used(&arena) + 4095u) / 4096u);
+	assert_non_null(strstr(out, want));
+
+	/* A dynamic program adds its pool; RSS (pages) counts only the used part. */
+	p.mm->is_dynamic = 1;
+	void *blk = lxp_arena_alloc(&arena, 2048);
+	assert_non_null(blk);
+	r = lxp_proc_gen("/proc/self/stat", &p, out, sizeof(out) - 1);
+	assert_true(r > 0);
+	out[r] = '\0';
+	snprintf(want, sizeof(want), " %zu %zu\n", (size_t)LXP_PROG_REGION_SIZE + sizeof(g_pool),
+		 (LXP_PROG_REGION_SIZE + lxp_arena_used(&arena) + 4095u) / 4096u);
+	assert_non_null(strstr(out, want));
+
+	lxp_arena_free(&arena, blk);
 	r = lxp_proc_gen("/proc/self/status", &p, out, sizeof(out) - 1);
 	assert_true(r > 0);
 	out[r] = '\0';
 	assert_non_null(strstr(out, "Nice:\t-7\n"));
+	const char *size = strstr(out, "VmSize:\t");
+	const char *hwm = strstr(out, "VmHWM:\t");
+	const char *rss = strstr(out, "VmRSS:\t");
+	assert_true(size && hwm && rss);
+	assert_int_equal(strtoul(size + 8, NULL, 10),
+			 (LXP_PROG_REGION_SIZE + sizeof(g_pool)) / 1024u);
+	assert_true(strtoul(hwm + 7, NULL, 10) > strtoul(rss + 7, NULL, 10));
 }
 
 /* ---- pointer validators: lxp_guest_access_ok / lxp_guest_strnlen / lxp_file_mode ---- */

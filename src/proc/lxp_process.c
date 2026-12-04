@@ -509,6 +509,20 @@ void lxp_proc_nice_set(lxp_proc_t *proc, int nice)
 	__atomic_store_n(&proc->nice, nice, __ATOMIC_RELEASE);
 }
 
+void lxp_proc_mem(const lxp_mm_t *mm, size_t *vsz, size_t *rss, size_t *hwm)
+{
+	*vsz = *rss = *hwm = 0;
+	if (!mm || !mm->arena)
+		return;
+	size_t cap = lxp_arena_capacity(mm->arena);
+	size_t base = LXP_PROG_REGION_SIZE;
+	if (!mm->is_dynamic)
+		base = base > cap ? base - cap : 0;
+	*vsz = base + cap;
+	*rss = base + lxp_arena_used(mm->arena);
+	*hwm = base + lxp_arena_high_water(mm->arena);
+}
+
 uint32_t lxp_nice_weight(int nice)
 {
 	if (nice < -20)
