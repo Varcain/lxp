@@ -187,8 +187,35 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		f->r[0] = (uint32_t)sched_call(proc, nr, f);
 		return;
 	}
-	if (nr == LXP_NR_kill || nr == LXP_NR_tkill || nr == LXP_NR_tgkill) {
-		int sig = (nr == LXP_NR_tgkill) ? (int)f->r[2] : (int)f->r[1];
+	if (nr == LXP_NR_tkill || nr == LXP_NR_tgkill) {
+		/* tkill(tid, sig) and tgkill(tgid, tid, sig) signal one task by its tid. */
+		int tg = nr == LXP_NR_tgkill;
+		int tgid = (int)f->r[0], tid = (int)f->r[tg ? 1 : 0], sig = (int)f->r[tg ? 2 : 1];
+		if (tid <= 0 || (tg && tgid <= 0) || sig < 0 || sig >= LXP_NSIG) {
+			f->r[0] = -LXP_EINVAL;
+			return;
+		}
+		lxp_proc_t *t = NULL;
+		for (int s = 0; s < LXP_NSLOT && !t; s++)
+			if (g_lxp_rt.slots[s].proc.alive && g_lxp_rt.slots[s].proc.pid == tid)
+				t = &g_lxp_rt.slots[s].proc;
+		if (!t || (tg && (t->group ? t->group->tgid : t->pid) != tgid)) {
+			f->r[0] = -LXP_ESRCH;
+			return;
+		}
+		if (t != proc) {
+			f->r[0] = lxp_signal_send(proc, tid, 0, sig) ? 0 : -LXP_ESRCH;
+			return;
+		}
+		/* A task signalling itself (LinuxThreads raise()) takes it inline. */
+		if (sig == 0)
+			f->r[0] = 0;
+		else
+			lxp_deliver_signal(f, proc, sig, 0);
+		return;
+	}
+	if (nr == LXP_NR_kill) {
+		int sig = (int)f->r[1];
 		int target = (int)f->r[0];
 		/* Process-group target for a kill(pid<=0): pid==0 = the caller's group,
 		 * pid<-1 = group |pid|. */
@@ -200,14 +227,14 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		}
 		/* init is parked and can't receive its shutdown signal, so honor one sent to
 		 * pid 1 directly as a system halt. */
-		if (nr == LXP_NR_kill && target == 1 && init_shutdown_signal(sig)) {
+		if (target == 1 && init_shutdown_signal(sig)) {
 			lxp_request_halt();
 			f->r[0] = 0; /* kill() succeeds; the run loop stops next iteration */
 			return;
 		}
-		/* Self-signal (tkill/tgkill, or kill to own pid) is delivered inline. Signal 0
-		 * only probes that the target exists, and the caller does. */
-		if (nr != LXP_NR_kill || target == proc->pid) {
+		/* A kill to the caller's own pid is delivered inline. Signal 0 only probes
+		 * that the target exists, and the caller does. */
+		if (target == proc->pid) {
 			if (sig == 0)
 				f->r[0] = 0;
 			else

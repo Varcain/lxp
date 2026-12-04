@@ -16,6 +16,7 @@
 #include "lxp/lxp_async_gate.h"
 #include "lxp_provider.h"
 #include "lxp_run_internal.h"
+#include "lxp_syscall.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
 
@@ -358,6 +359,84 @@ static void test_kill_group_includes_caller(void **state)
 	lxp_trap_dispatch(&f, shell);
 	assert_int_equal(shell->exit_status, 128 + LXP_SIGTERM);
 	assert_false(g_lxp_rt.slots[0].proc.pending_sigs & lxp_sig_bit(LXP_SIGTERM));
+}
+
+static long trap_call(lxp_proc_t *caller, long nr, long a0, long a1, long a2)
+{
+	struct lxp_frame f;
+	memset(&f, 0, sizeof(f));
+	f.r[7] = (uint32_t)nr;
+	f.r[0] = (uint32_t)a0;
+	f.r[1] = (uint32_t)a1;
+	f.r[2] = (uint32_t)a2;
+	lxp_trap_dispatch(&f, caller);
+	return (int32_t)f.r[0];
+}
+
+/* Three running tasks, pids 1..3; returns the caller, pid 2. */
+static lxp_proc_t *three_tasks(void)
+{
+	for (int s = 0; s < 3; s++)
+		make_valid_running_slot(s, s);
+	return &g_lxp_rt.slots[1].proc;
+}
+
+/* tkill signals the task with that tid, not the caller. */
+static void test_tkill_targets_tid(void **state)
+{
+	(void)state;
+	lxp_proc_t *caller = three_tasks(), *target = &g_lxp_rt.slots[2].proc;
+	const uint64_t bit = lxp_sig_bit(LXP_SIGUSR1);
+	assert_int_equal(trap_call(caller, LXP_NR_tkill, 3, LXP_SIGUSR1, 0), 0);
+	assert_true(target->pending_sigs & bit);
+	assert_false(caller->pending_sigs & bit);
+	assert_int_not_equal(caller->intent.kind, LXP_INTENT_EXIT);
+}
+
+static void test_tkill_rejects_bad_tid(void **state)
+{
+	(void)state;
+	lxp_proc_t *caller = three_tasks();
+	assert_int_equal(trap_call(caller, LXP_NR_tgkill, 7, 3, 0), -LXP_ESRCH);
+	assert_int_equal(trap_call(caller, LXP_NR_tkill, 99, 0, 0), -LXP_ESRCH);
+	assert_int_equal(trap_call(caller, LXP_NR_tkill, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(trap_call(caller, LXP_NR_tkill, 3, LXP_NSIG, 0), -LXP_EINVAL);
+	assert_int_equal(trap_call(caller, LXP_NR_tgkill, 0, 3, 0), -LXP_EINVAL);
+}
+
+/* A task signalling itself (LinuxThreads raise()) still takes the signal inline. */
+static void test_tkill_self_is_inline(void **state)
+{
+	(void)state;
+	lxp_proc_t *caller = three_tasks();
+	assert_int_equal(trap_call(caller, LXP_NR_tkill, 2, 0, 0), 0);
+	trap_call(caller, LXP_NR_tkill, 2, LXP_SIGUSR1, 0);
+	assert_int_equal(caller->exit_status, 128 + LXP_SIGUSR1);
+	assert_false(caller->pending_sigs & lxp_sig_bit(LXP_SIGUSR1));
+}
+
+/* tgkill names one thread of a group: the non-leader, not its leader. */
+static void test_tgkill_targets_thread_in_group(void **state)
+{
+	(void)state;
+	for (int s = 0; s < 3; s++)
+		make_valid_running_slot(s, s);
+	lxp_proc_t *caller = &g_lxp_rt.slots[0].proc, *leader = &g_lxp_rt.slots[1].proc;
+	lxp_proc_t *thread = &g_lxp_rt.slots[2].proc;
+	caller->pid = caller->group->tgid = 5;
+	leader->pid = leader->group->tgid = 10;
+	lxp_proc_group_put(thread);
+	assert_int_equal(lxp_proc_group_fork(thread, leader, LXP_CLONE_THREAD, 11), 0);
+	thread->pid = 11;
+	const uint64_t bit = lxp_sig_bit(LXP_SIGUSR1);
+	assert_int_equal(trap_call(caller, LXP_NR_tgkill, 10, 11, LXP_SIGUSR1), 0);
+	assert_true(thread->pending_sigs & bit);
+	assert_false(leader->pending_sigs & bit);
+	assert_false(caller->pending_sigs & bit);
+	/* The thread's own tid is not its group's id. */
+	assert_int_equal(trap_call(caller, LXP_NR_tgkill, 11, 11, LXP_SIGUSR1), -LXP_ESRCH);
+	/* set_tid_address reports the caller's own tid. */
+	assert_int_equal(lxp_syscall(thread, LXP_NR_set_tid_address, 0, 0, 0, 0, 0, 0), 11);
 }
 
 /* setpgid(0,pgid)/getpgrp track a real per-proc group; setsid makes the caller a leader. */
@@ -892,6 +971,10 @@ int test_coord_signal_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_kill_targets_process_group, reset_state),
 		cmocka_unit_test_setup(test_kill_group_includes_caller, reset_state),
+		cmocka_unit_test_setup(test_tkill_targets_tid, reset_state),
+		cmocka_unit_test_setup(test_tkill_rejects_bad_tid, reset_state),
+		cmocka_unit_test_setup(test_tkill_self_is_inline, reset_state),
+		cmocka_unit_test_setup(test_tgkill_targets_thread_in_group, reset_state),
 		cmocka_unit_test_setup(test_setpgid_getpgrp_track_group, reset_state),
 		cmocka_unit_test_setup(test_running_stop_parks_at_boundary_and_continues,
 				       reset_state),

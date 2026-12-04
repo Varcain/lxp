@@ -374,8 +374,7 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 long lxp_sys_set_tid_address(lxp_proc_t *proc, const long a[6])
 {
 	(void)a;
-	(void)proc;
-	return 1; /* our single thread's tid */
+	return proc->pid; /* the caller's tid */
 }
 
 long lxp_sys_set_robust_list(lxp_proc_t *proc, const long a[6])

@@ -108,16 +108,16 @@ Surface: 153 LXP_NR_* — 109 implemented, 27 benign-stub, 1 refused-eopnotsupp,
 | 217 | getdents64 | implemented |  |
 | 221 | fcntl64 | implemented |  |
 | 224 | gettid | implemented | single-threaded: tid == pid |
-| 238 | tkill | run-loop-handled |  |
+| 238 | tkill | run-loop-handled | signals the task with that tid; init: ESRCH |
 | 240 | futex | run-loop-handled | co-running threads: WAIT parks, WAKE resumes (lxp_futex) |
 | 248 | exit_group | implemented |  |
-| 256 | set_tid_address | benign-stub | returns a fixed tid |
+| 256 | set_tid_address | benign-stub | returns the caller's tid |
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
 | 263 | clock_gettime | implemented | 32-bit time_t |
 | 265 | clock_nanosleep | implemented | parks via the run loop |
 | 266 | statfs64 | implemented | provider-backed mounted-volume capacity; synthetic local namespaces |
 | 267 | fstatfs64 | implemented | provider-backed mounted-volume capacity; validates descriptor |
-| 268 | tgkill | run-loop-handled |  |
+| 268 | tgkill | run-loop-handled | signals the task with that tid in thread group tgid; init: ESRCH |
 | 281 | socket | implemented | NET-gated |
 | 282 | bind | implemented | NET-gated |
 | 283 | connect | implemented | NET-gated |

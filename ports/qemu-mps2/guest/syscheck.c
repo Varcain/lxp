@@ -59,8 +59,8 @@ void _start(void)
 	__builtin_memcpy(&stx_size, sx + 40, 4); /* stx_size @ offset 40 */
 	ok &= (sr == 0 && (stx_mode & 0xf000) == 0x8000 /*S_IFREG*/ && stx_size > 0);
 
-	/* 5. kill dispatch validation: an out-of-range signal is rejected with -EINVAL (kill,
-	 *    tkill and tgkill are intercepted in lxp_dispatch, sharing this check). */
+	/* 5. kill dispatch validation: an out-of-range signal is rejected with -EINVAL (tkill
+	 *    and tgkill make the same check in their own branch). */
 	ok &= ((int)sys_kill(1, 999) == -22 /*EINVAL*/);
 
 	/* 6. run-loop-intercepted process + signal delivery: vfork a child that execs /spin (which

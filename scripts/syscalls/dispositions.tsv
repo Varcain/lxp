@@ -156,7 +156,7 @@ getgid32	benign-stub	returns 0 (root)
 getegid32	benign-stub	returns 0 (root)
 prlimit64	benign-stub	reports finite limits; new accepted (inert)
 set_robust_list	benign-stub	returns 0
-set_tid_address	benign-stub	returns a fixed tid
+set_tid_address	benign-stub	returns the caller's tid
 
 # ---- refused-eopnotsupp (explicitly declined) --------------------------------
 socketpair	refused-eopnotsupp	NET-gated; fd-passing (SCM_RIGHTS) unsupported
@@ -166,8 +166,8 @@ fork	run-loop-handled	spawns a child sharing the parent region
 vfork	run-loop-handled	parent parks until the child execs/exits
 clone	run-loop-handled	CLONE_VM treated as a co-running thread
 kill	run-loop-handled	self-signal inline / cross-proc via pending_sig
-tkill	run-loop-handled
-tgkill	run-loop-handled
+tkill	run-loop-handled	signals the task with that tid; init: ESRCH
+tgkill	run-loop-handled	signals the task with that tid in thread group tgid; init: ESRCH
 sigreturn	run-loop-handled	restores the pre-signal frame
 rt_sigreturn	run-loop-handled	restores the pre-signal frame
 futex	run-loop-handled	co-running threads: WAIT parks, WAKE resumes (lxp_futex)
