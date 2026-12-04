@@ -75,7 +75,7 @@ static long efd_read(lxp_proc_t *p, int ei, void *buf, size_t len)
 	if (len < 8)
 		return -LXP_EINVAL;
 	if (g_efd[ei].ctr == 0)
-		return -LXP_EAGAIN; /* counter empty; the poller re-checks on the tick */
+		return -LXP_EAGAIN; /* counter empty; a write posts the poller's re-check */
 	uint64_t v = (g_efd[ei].flags & LXP_EFD_SEMAPHORE) ? 1u : g_efd[ei].ctr;
 	if (lxp_copy_to_guest(p, (uintptr_t)buf, &v, sizeof(v)) != 0)
 		return -LXP_EFAULT;

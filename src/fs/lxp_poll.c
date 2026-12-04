@@ -5,9 +5,10 @@
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
  * Readiness over a descriptor set, through each kind's poll file operation. A call
- * that finds nothing ready parks the task in LXP_WAIT_POLL; the coordinator re-scans
- * it on its socket tick until a descriptor is ready or a signal interrupts the wait,
- * and wakes at the timeout to answer it.
+ * that finds nothing ready parks the task in LXP_WAIT_POLL. Readiness is announced by
+ * a coordinator post (writes run on the coordinator, input kicks it, the net provider
+ * posts), and the scan that follows re-checks the set; the coordinator also wakes at
+ * the timeout to answer it.
  */
 #include "fs/lxp_poll.h"
 

@@ -107,6 +107,38 @@ static void test_console_poll_reports_queued_typeahead(void **state)
 	assert_int_equal(pfd->revents, LXP_POLLIN);
 }
 
+/* A key for a console read is answered in the scan its input brings, even while an
+ * idle poll (inetd in select()) holds the aged socket turn. */
+static void test_console_read_beside_aged_idle_poll(void **state)
+{
+	(void)state;
+	uint8_t *buf;
+	lxp_proc_t *p = make_console_reader(2, &buf);
+	const lxp_run_config_t cfg = {
+		.launch.console = {.read = script_console_read, .poll = script_console_poll},
+	};
+	g_lxp_rt.cfg = &cfg;
+	make_valid_running_slot(1, 1);
+	assert_int_equal(lxp_coordinator_park_slot(1), LXP_OK);
+	assert_int_equal(lxp_wait_begin(&g_lxp_rt.slots[1].proc,
+					&(lxp_wait_t){.kind = LXP_WAIT_POLL,
+						      .data.poll.deadline_us = UINT64_MAX}),
+			 LXP_OK);
+	g_lxp_rt.slots[1].proc.wait.enqueued_us = 1;
+	assert_int_equal(lxp_coordinator_park_slot(2), LXP_OK);
+	assert_int_equal(lxp_wait_begin(p, &(lxp_wait_t){.kind = LXP_WAIT_CONSOLE,
+							 .data.io.buffer = (uintptr_t)buf,
+							 .data.io.length = 1}),
+			 LXP_OK);
+	p->wait.enqueued_us = 29000;
+	console_script("k", 1);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_sidx, 2);
+	assert_int_equal(g_mock.resume_r0, 1);
+	assert_int_equal(buf[0], 'k');
+	assert_int_equal(g_lxp_rt.slots[1].proc.wait.kind, LXP_WAIT_POLL);
+}
+
 static void test_console_readiness_lifecycle_is_run_scoped(void **state)
 {
 	(void)state;
@@ -367,6 +399,7 @@ int test_coord_console_run(void)
 		cmocka_unit_test_setup(test_console_interrupt_poll_keeps_typeahead, reset_state),
 		cmocka_unit_test_setup(test_console_interrupt_poll_backpressure, reset_state),
 		cmocka_unit_test_setup(test_console_poll_reports_queued_typeahead, reset_state),
+		cmocka_unit_test_setup(test_console_read_beside_aged_idle_poll, reset_state),
 		cmocka_unit_test_setup(test_console_readiness_lifecycle_is_run_scoped, reset_state),
 		cmocka_unit_test_setup(test_console_sigint_targets_fg_group, reset_state),
 		cmocka_unit_test_setup(test_console_sigtstp_targets_fg_group, reset_state),

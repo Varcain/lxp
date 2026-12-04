@@ -124,7 +124,7 @@ static uint32_t lxp_blocked_wait_policy(lxp_wait_kind_t kind)
 	case LXP_WAIT_CONSOLE:
 		return LXP_BLOCKED_WAIT_CONSOLE;
 	case LXP_WAIT_SOCKET:
-	case LXP_WAIT_POLL: /* re-scanned on the socket tick; readiness is not evented */
+	case LXP_WAIT_POLL: /* readiness is posted: writes, input and the net provider */
 		return LXP_BLOCKED_WAIT_SOCKET;
 	case LXP_WAIT_NONE:
 	case LXP_WAIT_TIMER:
@@ -533,6 +533,34 @@ static int lxp_blocked_retry_console(int slot, lxp_proc_t *proc, struct lxp_bloc
 	return 0;
 }
 
+/* Socket, poll and console readiness is announced by a coordinator post, not a
+ * short tick, and a post brings one scan. While that scan has no progress, retry
+ * these waits outside the selected class too, one completion at most. The main
+ * pass has already handled every slot's signals; a stopped task stays parked. */
+static void lxp_blocked_retry_evented(int selected, struct lxp_blocked_scan *scan)
+{
+	for (int slot = 0; slot < LXP_NSLOT && !scan->progress; slot++) {
+		lxp_proc_t *proc = lxp_slot_proc(slot);
+		int cls = lxp_wait_service_class(proc->wait.kind);
+		if (!proc->alive || proc->stopped || lxp_slot_runnable_load(slot) ||
+		    cls == selected || (cls != LXP_SERVICE_SOCKET && cls != LXP_SERVICE_CONSOLE))
+			continue;
+		lxp_guest_view_t view;
+		int rc = lxp_coordinator_guest_view_begin(slot, &view);
+		if (rc != LXP_OK) {
+			lxp_guest_view_failure(slot, rc);
+			scan->progress = 1;
+			continue;
+		}
+#if LXP_ENABLE_NET
+		lxp_blocked_retry_socket(slot, proc, scan);
+#endif
+		lxp_blocked_retry_poll(slot, proc, scan);
+		(void)lxp_blocked_retry_console(slot, proc, scan);
+		lxp_guest_view_end(&view);
+	}
+}
+
 struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 {
 	struct lxp_blocked_scan scan = {
@@ -639,6 +667,7 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 	}
 	if (selected >= 0 && !scan.progress)
 		slot_cursor[selected] = (uint8_t)((start_slot + 1) % LXP_NSLOT);
+	lxp_blocked_retry_evented(selected, &scan);
 #if LXP_ENABLE_FS
 	if (took_turn && selected == LXP_SERVICE_FS)
 		lxp_fs_completion_ready(NULL); /* give the filesystem back its turn */

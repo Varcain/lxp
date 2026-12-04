@@ -16,6 +16,9 @@
 
 #include "lxp_syscall.h"
 #include "fs/lxp_tty.h"
+#if LXP_ENABLE_NET
+#include "net/lxp_net.h"
+#endif
 #include "lxp_internal.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
@@ -1108,6 +1111,135 @@ static void test_blocked_scan_reports_wait_policy(void **state)
 	assert_false(scan.progress);
 }
 
+/* Park @p slot in a blocking poll on an eventfd, aged since @p enqueued_us, then make
+ * the eventfd readable the way another task's write does. */
+static void park_ready_poll(int slot, uint64_t enqueued_us)
+{
+	make_valid_running_slot(slot, slot);
+	lxp_proc_t *p = &g_lxp_rt.slots[slot].proc;
+	p->mm->region_lo = (uintptr_t)g_mock_regions[slot];
+	p->mm->region_hi = (uintptr_t)g_mock_regions[slot] + sizeof(g_mock_regions[slot]);
+	long efd = lxp_syscall(p, LXP_NR_eventfd2, 0, 0, 0, 0, 0, 0);
+	assert_true(efd >= 0);
+	lxp_pollfd *pfd = (lxp_pollfd *)(void *)g_mock_regions[slot];
+	pfd->fd = (int)efd;
+	pfd->events = LXP_POLLIN;
+	assert_int_equal(lxp_syscall(p, LXP_NR_poll, (long)(uintptr_t)pfd, 1, -1, 0, 0, 0), 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_POLL);
+	assert_int_equal(lxp_coordinator_park_slot(slot), LXP_OK);
+	p->wait.enqueued_us = enqueued_us;
+	uint64_t *one = (uint64_t *)(void *)(g_mock_regions[slot] + 64);
+	*one = 1;
+	assert_int_equal(lxp_syscall(p, LXP_NR_write, efd, (long)(uintptr_t)one, 8, 0, 0, 0), 8);
+}
+
+static const lxp_wait_t long_sleep = {
+	.kind = LXP_WAIT_TIMER,
+	.data.timer.deadline_us = 10000000,
+};
+
+static void assert_poll_answered(int slot)
+{
+	assert_int_equal(g_mock.resume_sidx, slot);
+	assert_int_equal(g_mock.resume_r0, 1);
+	assert_int_equal(g_lxp_rt.slots[slot].proc.wait.kind, LXP_WAIT_NONE);
+}
+
+/* A ready poll is answered in the scan its readiness post brings, even when an
+ * aged sleep or console read holds the fairness turn. */
+static void test_blocked_scan_answers_ready_poll_beside_aged_wait(void **state)
+{
+	(void)state;
+	const lxp_wait_t aged[] = {long_sleep, {.kind = LXP_WAIT_CONSOLE}};
+	for (size_t i = 0; i < sizeof(aged) / sizeof(aged[0]); i++) {
+		assert_int_equal(reset_state(NULL), 0);
+		g_lxp_rt.cfg = &g_mock_cfg;
+		park_ready_poll(0, 29000);
+		park_slot_in_wait(1, aged[i], 1);
+		g_lxp_rt.slots[1].proc.console_poll = console_not_ready;
+		assert_true(lxp_scan_blocked(30000).progress);
+		assert_int_equal(g_mock.resume_calls, 1);
+		assert_poll_answered(0);
+		assert_int_equal(g_lxp_rt.slots[1].proc.wait.kind, aged[i].kind);
+	}
+}
+
+/* A stopped task's ready poll stays parked until SIGCONT continues it. */
+static void test_blocked_scan_keeps_stopped_poll_parked(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_ready_poll(0, 29000);
+	park_slot_in_wait(1, long_sleep, 1);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->stopped = 1;
+	p->stop_kind = LXP_STOP_PARKED;
+	p->stop_sig = LXP_SIGSTOP;
+	assert_false(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_POLL);
+
+	p->pending_sigs |= lxp_sig_bit(LXP_SIGCONT);
+	assert_true(lxp_scan_blocked(30000).progress); /* continued, still parked */
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_poll_answered(0);
+}
+
+/* A dead slot's stale poll is not retried, even when its set would be ready. */
+static void test_blocked_scan_skips_dead_slot_poll(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_ready_poll(0, 29000);
+	park_slot_in_wait(1, long_sleep, 1);
+	g_lxp_rt.slots[0].proc.alive = 0;
+	assert_false(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 0);
+}
+
+#if LXP_ENABLE_NET
+/* A socket wait with an answer (-EBADF: its socket is no longer open) is answered
+ * in the next scan, even when an aged sleep holds the fairness turn. */
+static void test_blocked_scan_answers_socket_wait_beside_aged_sleep(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(0,
+			  (lxp_wait_t){.kind = LXP_WAIT_SOCKET,
+				       .op = LXP_SOCKW_RECV,
+				       .data.socket.object = -1},
+			  29000);
+	park_slot_in_wait(1, long_sleep, 1);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, -LXP_EBADF);
+	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_NONE);
+}
+#endif
+
+/* Still one completion per scan: an expired sleep is resumed first and the ready
+ * poll in the next scan, while an aged console read holds the turn. */
+static void test_blocked_scan_answers_ready_poll_after_expired_sleep(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_ready_poll(0, 29000);
+	park_slot_in_wait(1, (lxp_wait_t){.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 30000},
+			  29000);
+	park_slot_in_wait(2, (lxp_wait_t){.kind = LXP_WAIT_CONSOLE}, 1);
+	g_lxp_rt.slots[2].proc.console_poll = console_not_ready;
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 1);
+	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_POLL);
+	assert_true(lxp_scan_blocked(30000).progress);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_poll_answered(0);
+}
+
 /* A process outside the slot table, the way a stale record looks to teardown: nothing
  * closes its descriptors, so only the pool reset can free what they hold. */
 static void orphan_proc_init(lxp_proc_t *p, lxp_arena_t *arena)
@@ -1228,6 +1360,16 @@ int test_coord_lifecycle_run(void)
 		cmocka_unit_test_setup(test_generated_protocol_sequences_preserve_world,
 				       reset_state),
 		cmocka_unit_test_setup(test_blocked_scan_reports_wait_policy, reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_answers_ready_poll_beside_aged_wait,
+				       reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_keeps_stopped_poll_parked, reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_skips_dead_slot_poll, reset_state),
+#if LXP_ENABLE_NET
+		cmocka_unit_test_setup(test_blocked_scan_answers_socket_wait_beside_aged_sleep,
+				       reset_state),
+#endif
+		cmocka_unit_test_setup(test_blocked_scan_answers_ready_poll_after_expired_sleep,
+				       reset_state),
 		cmocka_unit_test_setup(test_deferred_blocking_handoff_keeps_parked_task,
 				       reset_state),
 		cmocka_unit_test_setup(test_teardown_releases_every_slot_resource, reset_state),
