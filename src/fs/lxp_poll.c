@@ -6,8 +6,8 @@
  *
  * Readiness over a descriptor set, through each kind's poll file operation. A call
  * that finds nothing ready parks the task in LXP_WAIT_POLL; the coordinator re-scans
- * it on its socket tick until a descriptor is ready, the timeout expires or a
- * signal interrupts the wait.
+ * it on its socket tick until a descriptor is ready or a signal interrupts the wait,
+ * and wakes at the timeout to answer it.
  */
 #include "fs/lxp_poll.h"
 

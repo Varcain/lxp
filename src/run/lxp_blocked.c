@@ -88,7 +88,7 @@ int lxp_blocked_service_select(const uint8_t pending[LXP_SERVICE_CLASSES],
 	 * unlike the generic presence of a parked request. Consume that one-shot
 	 * readiness before weighted pending-class arbitration so the wake cannot
 	 * be spent probing an unrelated, still-blocked socket or console. A scan
-	 * whose turn an expired sleep or futex wait took re-arms the hint. */
+	 * whose turn an expired sleep, futex wait or poll took re-arms the hint. */
 	if (pending[LXP_SERVICE_FS] && lxp_fs_completion_hint_take())
 		return LXP_SERVICE_FS;
 #endif
@@ -443,6 +443,23 @@ static void lxp_blocked_retry_poll(int slot, lxp_proc_t *proc, struct lxp_blocke
 	}
 }
 
+/* A poll timeout is a deadline like a sleep's: note it so the coordinator wakes
+ * on time instead of at its socket tick, and answer an expired one outside the
+ * fairness schedule. */
+static void lxp_blocked_poll_deadline(int slot, lxp_proc_t *proc, uint64_t now,
+				      struct lxp_blocked_scan *scan)
+{
+	if (proc->wait.kind != LXP_WAIT_POLL || lxp_slot_runnable_load(slot))
+		return;
+	uint64_t deadline = proc->wait.data.poll.deadline_us;
+	if (deadline == UINT64_MAX)
+		return;
+	if (now >= deadline)
+		lxp_blocked_retry_poll(slot, proc, scan);
+	else
+		lxp_blocked_note_deadline(scan, deadline);
+}
+
 #if LXP_ENABLE_NETFS
 void lxp_blocked_complete_netfs_retry(int slot, lxp_proc_t *proc, long rc,
 				      struct lxp_blocked_scan *scan)
@@ -583,13 +600,14 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 				lxp_guest_view_end(&view);
 			continue;
 		}
-		/* An expired sleep or a woken/timed-out futex wait is a cheap resume, so it is
-		 * not subject to the fairness schedule. This also notes pending deadlines,
+		/* An expired sleep or poll or a woken/timed-out futex wait is a cheap resume, so
+		 * it is not subject to the fairness schedule. This also notes pending deadlines,
 		 * which are complete only for a scan without progress (the only case the
 		 * coordinator reads them). */
 		if (!scan.progress) {
 			lxp_blocked_retry_timer(slot, proc, now, &scan);
 			lxp_blocked_retry_futex(slot, proc, now, &scan);
+			lxp_blocked_poll_deadline(slot, proc, now, &scan);
 #if LXP_ENABLE_FS
 			took_turn = scan.progress;
 #endif

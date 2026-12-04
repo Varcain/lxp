@@ -483,25 +483,69 @@ static void test_blocked_scan_resumes_expired_waits_outside_fairness(void **stat
 	assert_int_equal(g_lxp_rt.slots[2].proc.wait.kind, LXP_WAIT_NONE);
 }
 
-#if LXP_ENABLE_FS
-/* An expired sleep that takes a filesystem-completion turn must not lose it. */
-static void test_expired_sleep_keeps_fs_completion_turn(void **state)
+/* A poll timeout is a deadline too: the coordinator must wake for it rather than
+ * at its socket tick, and answer it when another class has the fairness turn.
+ * The mock clock reads 1, so only a deadline of 1 has expired for the poll. */
+static void test_blocked_scan_wakes_for_poll_timeout(void **state)
 {
 	(void)state;
 	g_lxp_rt.cfg = &g_mock_cfg;
-	park_slot_in_wait(0, idle_poll, 1);
-	park_slot_in_wait(1, (lxp_wait_t){.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 30000},
-			  1);
-	park_slot_in_wait(2, (lxp_wait_t){.kind = LXP_WAIT_HOSTFS, .data.hostfs.nr = 999}, 30000);
-	lxp_fs_completion_ready(&g_mock_eng);
+	park_slot_in_wait(0, (lxp_wait_t){.kind = LXP_WAIT_POLL, .data.poll.deadline_us = 30000},
+			  29999);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(29999);
+	assert_false(scan.progress);
+	assert_int_equal(scan.next_deadline_us, 30000);
 
+	/* An aged console wait takes the turn; the expired poll still returns 0. */
+	assert_int_equal(reset_state(NULL), 0);
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(0, (lxp_wait_t){.kind = LXP_WAIT_CONSOLE}, 1);
+	park_slot_in_wait(1, (lxp_wait_t){.kind = LXP_WAIT_POLL, .data.poll.deadline_us = 1},
+			  30000);
 	assert_true(lxp_scan_blocked(30000).progress);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_sidx, 1);
-	assert_true(lxp_scan_blocked(30000).progress);
-	assert_int_equal(g_mock.resume_calls, 2);
-	assert_int_equal(g_mock.resume_sidx, 2);
-	assert_int_equal(g_mock.resume_r0, -LXP_ENOSYS);
+	assert_int_equal(g_mock.resume_r0, 0);
+	assert_int_equal(g_lxp_rt.slots[1].proc.wait.kind, LXP_WAIT_NONE);
+
+	/* At the deadline itself, with the console's turn from the schedule. */
+	assert_int_equal(reset_state(NULL), 0);
+	g_lxp_rt.cfg = &g_mock_cfg;
+	park_slot_in_wait(0, (lxp_wait_t){.kind = LXP_WAIT_CONSOLE}, 1);
+	park_slot_in_wait(1, (lxp_wait_t){.kind = LXP_WAIT_POLL, .data.poll.deadline_us = 1}, 1);
+	g_lxp_rt.service.cursor = 7; /* the first console entry */
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(g_mock.resume_sidx, 1);
+	assert_int_equal(g_lxp_rt.slots[1].proc.wait.kind, LXP_WAIT_NONE);
+}
+
+#if LXP_ENABLE_FS
+/* An expired sleep or poll that takes a filesystem-completion turn must not lose it.
+ * The mock clock reads 1, so the poll's deadline is 1. */
+static void test_expired_sleep_keeps_fs_completion_turn(void **state)
+{
+	(void)state;
+	static const lxp_wait_t expiring[] = {
+		{.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 30000},
+		{.kind = LXP_WAIT_POLL, .data.poll.deadline_us = 1},
+	};
+	for (size_t i = 0; i < sizeof(expiring) / sizeof(expiring[0]); i++) {
+		assert_int_equal(reset_state(NULL), 0);
+		g_lxp_rt.cfg = &g_mock_cfg;
+		park_slot_in_wait(0, idle_poll, 1);
+		park_slot_in_wait(1, expiring[i], 1);
+		park_slot_in_wait(2, (lxp_wait_t){.kind = LXP_WAIT_HOSTFS, .data.hostfs.nr = 999},
+				  30000);
+		lxp_fs_completion_ready(&g_mock_eng);
+
+		assert_true(lxp_scan_blocked(30000).progress);
+		assert_int_equal(g_mock.resume_calls, 1);
+		assert_int_equal(g_mock.resume_sidx, 1);
+		assert_true(lxp_scan_blocked(30000).progress);
+		assert_int_equal(g_mock.resume_calls, 2);
+		assert_int_equal(g_mock.resume_sidx, 2);
+		assert_int_equal(g_mock.resume_r0, -LXP_ENOSYS);
+	}
 }
 #endif
 
@@ -1169,6 +1213,7 @@ int test_coord_lifecycle_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_blocked_scan_resumes_expired_waits_outside_fairness,
 				       reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_wakes_for_poll_timeout, reset_state),
 #if LXP_ENABLE_FS
 		cmocka_unit_test_setup(test_expired_sleep_keeps_fs_completion_turn, reset_state),
 #endif
