@@ -13,6 +13,8 @@
 
 #include <cmocka.h>
 
+#include "lxp/lxp_async_gate.h"
+#include "lxp_provider.h"
 #include "lxp_run_internal.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
@@ -197,6 +199,76 @@ static void test_caught_signal_waits_for_hostfs_completion(void **state)
 	assert_int_equal(g_lxp_sig_save[0].frame[0].pc, 0x2221u);
 	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
 }
+
+#if LXP_ENABLE_FS
+/* A /data provider reduced to the one async gate its requests share. */
+static lxp_async_gate_t g_fs_gate;
+static void fs_gate_owner(uint64_t owner)
+{
+	lxp_async_gate_select(&g_fs_gate, owner);
+}
+static void fs_gate_cancel(uint64_t owner)
+{
+	if (lxp_async_gate_cancel(&g_fs_gate, owner) == LXP_ASYNC_GATE_CANCEL_COMPLETE)
+		lxp_async_gate_dropped(&g_fs_gate);
+}
+static const lxp_fs_ops_t g_fs_gate_ops = {.request_owner = fs_gate_owner,
+					   .request_cancel = fs_gate_cancel};
+
+/* Park slot 0 in a /data pread64 whose request completed but is not yet collected. The
+ * fd is not open, as after a sibling thread closed it. */
+static lxp_proc_t *park_uncollected_hostfs_read(void)
+{
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_providers_publish(NULL, NULL, &g_fs_gate_ops, NULL);
+	lxp_async_gate_init(&g_fs_gate);
+	lxp_async_gate_select(&g_fs_gate, 1u);
+	assert_int_equal(lxp_async_gate_enter(&g_fs_gate, 7u), LXP_ASYNC_GATE_SUBMIT);
+	assert_int_equal(lxp_async_gate_complete(&g_fs_gate), LXP_ASYNC_GATE_WAKE);
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	lxp_wait_t wait = {
+		.kind = LXP_WAIT_HOSTFS, .data.hostfs.nr = LXP_NR_pread64, .data.hostfs.owner = 1u};
+	wait.data.hostfs.args[0] = 60;
+	assert_int_equal(lxp_wait_begin(proc, &wait), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	return proc;
+}
+
+/* Another owner's /data call can start: the ended wait released the gate. */
+static void assert_fs_gate_released(void)
+{
+	lxp_async_gate_select(&g_fs_gate, 2u);
+	assert_int_equal(lxp_async_gate_enter(&g_fs_gate, 7u), LXP_ASYNC_GATE_SUBMIT);
+	lxp_providers_clear();
+}
+
+static void test_hostfs_retry_error_releases_request(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = park_uncollected_hostfs_read();
+	lxp_fs_completion_ready(&g_mock_eng);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(g_mock.resume_r0, -LXP_EBADF);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
+	assert_fs_gate_released();
+}
+
+/* SIGKILL to a task stopped in a /data wait (^Z, then kill -9). */
+static void test_hostfs_wait_exit_releases_request(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = park_uncollected_hostfs_read();
+	proc->stopped = 1;
+	proc->stop_kind = LXP_STOP_PARKED;
+	proc->stop_sig = LXP_SIGTSTP;
+	lxp_signal_latch(proc, LXP_SIGKILL);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(proc->intent.kind, LXP_INTENT_EXIT);
+	(void)lxp_handle_exit(0);
+	assert_fs_gate_released();
+}
+#endif
 
 /* kill(-pgid)/kill(0) target a PROCESS GROUP, not every proc — the fix for `kill %job` (and
  * fg's SIGCONT) no longer nuking unrelated daemons like inetd. */
@@ -851,6 +923,10 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_signal_interrupts_blocked_netfs_before_retry,
 				       reset_state),
 		cmocka_unit_test_setup(test_caught_signal_waits_for_hostfs_completion, reset_state),
+#if LXP_ENABLE_FS
+		cmocka_unit_test_setup(test_hostfs_retry_error_releases_request, reset_state),
+		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
+#endif
 		cmocka_unit_test_setup(test_pending_deliverable, reset_state),
 		cmocka_unit_test_setup(test_stopped_wait_completion_is_retained_until_sigcont,
 				       reset_state),

@@ -160,8 +160,10 @@ typedef struct lxp_fs_ops {
 	/** Select the generation-qualified guest owner for the next operation.
 	 * Owner zero denotes host lifecycle work which may execute synchronously. */
 	void (*request_owner)(uint64_t owner);
-	/** Abandon an interrupted owner's outstanding request. Completion may still
-	 * finish in the host, but must never be delivered to a reused guest slot. */
+	/** Abandon an owner's outstanding request when its wait is interrupted or
+	 * ends without collecting it, or the owner exits. Completion may still
+	 * finish in the host, but must never be delivered to a reused guest slot.
+	 * A call for an owner with no outstanding request is a no-op. */
 	void (*request_cancel)(uint64_t owner);
 	/** Explicit /data lifecycle. Unmount must return BUSY while handles remain. */
 	int (*mount)(const lxp_fs_mount_spec_t *spec);

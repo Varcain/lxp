@@ -86,7 +86,7 @@ long lxp_hostfs_rename(lxp_proc_t *proc, const char *old_abspath, const char *ne
  * resume it after the guest has parked. */
 void lxp_hostfs_syscall_enter(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3,
 			      long a4, long a5);
-/** Abandon a generation-qualified request when a parked syscall is interrupted. */
+/** Abandon a generation-qualified request a parked syscall will not collect. */
 void lxp_hostfs_cancel(lxp_proc_t *proc);
 /** Convert an LXP_ERR_* provider result to a negated Linux errno. */
 /** Release any handles left by an interrupted/test run. */

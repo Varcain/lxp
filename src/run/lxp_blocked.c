@@ -405,6 +405,9 @@ static void lxp_blocked_retry_hostfs(int slot, lxp_proc_t *proc, struct lxp_bloc
 			      (long)saved.data.hostfs.args[5]);
 	if (rc == -LXP_EAGAIN && proc->wait.kind == LXP_WAIT_HOSTFS)
 		return;
+	/* An error before the provider (e.g. a sibling closed the fd) leaves its
+	 * request uncollected; release it. No-op once collected. */
+	lxp_hostfs_cancel(proc);
 	(void)lxp_wait_complete(proc, LXP_WAIT_HOSTFS);
 	int sig = lxp_pending_deliverable(proc);
 	if (sig) {
