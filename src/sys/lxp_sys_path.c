@@ -313,9 +313,11 @@ static long sys_readlink(lxp_proc_t *p, int dirfd, const char *path, char *buf, 
 	if (m->readlink) {
 		n = m->readlink(p, abspath, target, cap);
 	} else {
-		/* A mount without symlinks: EINVAL for a name that exists. */
+		/* A mount without symlinks: EINVAL for a name that exists, else the
+		 * stat's own error (a parked hostfs stat stays EAGAIN). */
 		struct lxp_stat st;
-		n = m->stat && m->stat(p, abspath, 0, &st) < 0 ? -LXP_ENOENT : -LXP_EINVAL;
+		long rc = m->stat ? m->stat(p, abspath, 0, &st) : 0;
+		n = rc < 0 ? rc : -LXP_EINVAL;
 	}
 	if (n < 0)
 		return n;

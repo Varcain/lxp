@@ -45,6 +45,7 @@ static uint64_t g_cancelled_owner;
 static int g_async_once;
 static int g_async_pending;
 static int g_async_ready;
+static int g_stat_in_flight;	/* path_stat answers WOULD_BLOCK */
 static size_t g_provider_count; /* the count of the last file_read/file_write */
 static lxp_proc_t *g_fast_call_proc;
 static const lxp_net_ops_t *g_saved_net;
@@ -129,6 +130,8 @@ static void fake_request_cancel(uint64_t owner)
 
 static int fake_path_stat(const char *path, lxp_fs_stat_t *out)
 {
+	if (g_stat_in_flight)
+		return LXP_ERR_WOULD_BLOCK;
 	memset(out, 0, sizeof(*out));
 	if (strcmp(path, "/") == 0 || strcmp(path, "/sub") == 0) {
 		out->type = LXP_FS_TYPE_DIR;
@@ -140,6 +143,8 @@ static int fake_path_stat(const char *path, lxp_fs_stat_t *out)
 		out->mtime_sec = 123;
 		return LXP_OK;
 	}
+	if (strcmp(path, "/hello.txt/x") == 0)
+		return LXP_ERR_NOT_DIR;
 	return LXP_ERR_NOT_FOUND;
 }
 
@@ -450,6 +455,7 @@ static void setup(lxp_proc_t *proc, lxp_arena_t *arena)
 	g_async_once = 0;
 	g_async_pending = 0;
 	g_async_ready = 0;
+	g_stat_in_flight = 0;
 	g_fast_call_proc = NULL;
 }
 
@@ -930,6 +936,35 @@ static void test_hostfs_fast_call_keeps_blocked_snapshot(void **state)
 	assert_int_equal(wait.data.hostfs.args[0], fd);
 }
 
+static long readlink_data(lxp_proc_t *proc, const char *path)
+{
+	char out[16];
+	return lxp_syscall(proc, LXP_NR_readlinkat, LXP_AT_FDCWD, (long)(uintptr_t)path,
+			   (long)(uintptr_t)out, sizeof(out), 0, 0);
+}
+
+/* /data has no symlinks: readlink is EINVAL for a file and otherwise the stat's own
+ * error, so a retry while the stat is still in flight stays parked instead of failing. */
+static void test_hostfs_readlink_keeps_stat_errors(void **state)
+{
+	(void)state;
+	lxp_proc_t proc;
+	lxp_arena_t arena;
+	setup(&proc, &arena);
+	proc.pid = 42;
+	assert_int_equal(readlink_data(&proc, "/data/hello.txt"), -LXP_EINVAL);
+	assert_int_equal(readlink_data(&proc, "/data/missing"), -LXP_ENOENT);
+	assert_int_equal(readlink_data(&proc, "/data/hello.txt/x"), -LXP_ENOTDIR);
+
+	g_stat_in_flight = 1;
+	assert_int_equal(readlink_data(&proc, "/data/hello.txt"), -LXP_EAGAIN);
+	assert_int_equal(proc.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(readlink_data(&proc, "/data/hello.txt"), -LXP_EAGAIN);
+	g_stat_in_flight = 0;
+	assert_int_equal(readlink_data(&proc, "/data/hello.txt"), -LXP_EINVAL);
+	assert_int_equal(lxp_wait_complete(&proc, LXP_WAIT_HOSTFS), LXP_OK);
+}
+
 static void test_mount_semantics_read_only_and_proc_reporting(void **state)
 {
 	(void)state;
@@ -1010,6 +1045,7 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_metrics_proc),
 		cmocka_unit_test(test_hostfs_async_wait_is_generation_owned),
 		cmocka_unit_test(test_hostfs_fast_call_keeps_blocked_snapshot),
+		cmocka_unit_test(test_hostfs_readlink_keeps_stat_errors),
 		cmocka_unit_test(test_mount_semantics_read_only_and_proc_reporting),
 	};
 	return cmocka_run_group_tests(tests, group_setup, group_teardown);
