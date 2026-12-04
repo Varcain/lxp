@@ -787,6 +787,53 @@ static void test_conf_poll_wait(void **state)
 	assert_int_equal(poll_pump(&p), 0);
 	assert_int_equal(pf[0].revents, 0);
 
+	/* A sub-millisecond ppoll or pselect timeout waits; it does not round to 0. */
+	int64_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	ts[0] = 0;
+	ts[1] = 500000;
+	uint64_t before = 0;
+	lxp_time_us(&before);
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)(uintptr_t)pf, 1, (long)(uintptr_t)ts, 0,
+			    0, 0),
+			 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_POLL);
+	assert_true(p.wait.data.poll.deadline_us >= before + 500);
+	assert_int_equal(poll_pump(&p), 0);
+	uint32_t *sel = lxp_conf_alloc(fx, sizeof(uint32_t));
+	*sel = 1u << fds[0];
+	lxp_time_us(&before);
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, fds[0] + 1, (long)(uintptr_t)sel, 0, 0,
+			    (long)(uintptr_t)ts, 0),
+			 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_POLL);
+	assert_true(p.wait.data.poll.deadline_us >= before + 500);
+	assert_int_equal(poll_pump(&p), 0);
+
+	/* A zero timeout polls without parking. */
+	ts[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)(uintptr_t)pf, 1, (long)(uintptr_t)ts, 0,
+			    0, 0),
+			 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+
+	/* A huge timeout is capped at INT32_MAX ms, not wrapped (32-bit) or overflowed. */
+	const int64_t huge[] = {2147484, INT64_MAX};
+	for (size_t i = 0; i < sizeof(huge) / sizeof(huge[0]); i++) {
+		ts[0] = huge[i];
+		lxp_time_us(&before);
+		assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)(uintptr_t)pf, 1,
+				    (long)(uintptr_t)ts, 0, 0, 0),
+				 0);
+		uint64_t after = 0;
+		lxp_time_us(&after);
+		assert_int_equal(p.wait.kind, LXP_WAIT_POLL);
+		assert_true(p.wait.data.poll.deadline_us >= before + INT32_MAX * 1000ull);
+		assert_true(p.wait.data.poll.deadline_us <= after + INT32_MAX * 1000ull);
+		assert_int_equal(SC(&p, LXP_NR_write, fds[1], (long)(uintptr_t)one, 1, 0, 0, 0), 1);
+		assert_int_equal(poll_pump(&p), 1);
+		assert_int_equal(SC(&p, LXP_NR_read, fds[0], (long)(uintptr_t)buf, 4, 0, 0, 0), 1);
+	}
+
 	/* An eventfd becomes readable when its counter is written. */
 	long efd = SC(&p, LXP_NR_eventfd2, 0, 0, 0, 0, 0, 0);
 	pf[0].fd = (int)efd;

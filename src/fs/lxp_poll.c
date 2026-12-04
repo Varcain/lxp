@@ -110,6 +110,17 @@ static int poll_timed_out(const lxp_proc_t *p)
 
 /* ---- poll / ppoll ---------------------------------------------------------- */
 
+/* A guest timespec in ms for poll_park: rounded up, as Linux never ends a timed wait
+ * early, and clamped to the int32 range so a huge tv_sec cannot wrap into a short
+ * timeout. A negative result keeps each caller's meaning. */
+static long ts_to_ms(const int64_t ts[2])
+{
+	const int64_t max_s = INT32_MAX / 1000 + 1;
+	int64_t s = ts[0] > max_s ? max_s : ts[0] < -max_s ? -max_s : ts[0];
+	int64_t ms = s * 1000 + ts[1] / 1000000 + (ts[1] % 1000000 > 0);
+	return ms > INT32_MAX ? INT32_MAX : ms < INT32_MIN ? INT32_MIN : (long)ms;
+}
+
 /* poll (@p nr LXP_NR_poll: @p a2 = timeout ms) or ppoll (@p a2 = struct timespec *,
  * NULL = block) over the pollfd array @p a0 of @p a1 entries. Returns the ready
  * count, 0 at the timeout, a negated errno, or 0 after parking in LXP_WAIT_POLL. */
@@ -126,7 +137,7 @@ static long poll_entry(lxp_proc_t *p, long nr, long a0, long a1, long a2)
 		int64_t ts[2]; /* {tv_sec, tv_nsec} */
 		if (lxp_copy_from_guest(p, ts, (uintptr_t)a2, sizeof(ts)) != 0)
 			return -LXP_EFAULT;
-		tmo_ms = (long)(ts[0] * 1000 + ts[1] / 1000000);
+		tmo_ms = ts_to_ms(ts);
 	}
 	lxp_pollfd pf[LXP_MAX_FDS];
 	size_t bytes = (size_t)nfds * sizeof(pf[0]);
@@ -272,8 +283,8 @@ static long pselect6_entry(lxp_proc_t *p, int nfds, uintptr_t urfds, uintptr_t u
 		int64_t ts[2]; /* time64: {tv_sec, tv_nsec} */
 		if (lxp_copy_from_guest(p, ts, utimeout, sizeof(ts)) != 0)
 			return -LXP_EFAULT;
-		int64_t ms = ts[0] * 1000 + ts[1] / 1000000;
-		tmo_ms = ms < 0 ? 0 : (long)ms;
+		long ms = ts_to_ms(ts);
+		tmo_ms = ms < 0 ? 0 : ms;
 	}
 	lxp_wait_t wait = {
 		.flags = 1, /* select: re-derive the set from the fd_sets on each scan */
