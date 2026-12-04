@@ -64,8 +64,12 @@ static void arena_lay_first(lxp_arena_t *arena)
 
 /* Validate the complete physical tiling before trusting any header field.
  * `used` is privileged metadata; matching it also catches ordinary single-
- * header free/allocated flag corruption. */
-static bool arena_layout_valid(const lxp_arena_t *arena)
+ * header free/allocated flag corruption.  The same walk finds the first free
+ * block of at least `need` bytes, or (need == 0) the block whose payload
+ * starts at `target` and its physical predecessor.  It still validates every
+ * block to the end and reports a block only for a valid layout. */
+static bool arena_walk(const lxp_arena_t *arena, size_t need, uintptr_t target,
+		       struct lxp_arena_blk **found, struct lxp_arena_blk **prev_out)
 {
 	if (!arena || !arena->base || arena->first != arena->base ||
 	    arena->size < ARENA_HDR + LXP_ARENA_ALIGN ||
@@ -79,12 +83,13 @@ static bool arena_layout_valid(const lxp_arena_t *arena)
 	uintptr_t end = base + arena->size;
 	uintptr_t cur = base;
 	size_t used = 0;
+	struct lxp_arena_blk *hit = NULL, *hit_prev = NULL, *prev = NULL;
 	while (cur < end) {
 		size_t remain = (size_t)(end - cur);
 		if (remain < ARENA_HDR)
 			return false;
 
-		const struct lxp_arena_blk *b = (const struct lxp_arena_blk *)cur;
+		struct lxp_arena_blk *b = (struct lxp_arena_blk *)cur;
 		if (b->magic != ARENA_MAGIC || b->is_free > 1 ||
 		    b->payload < LXP_ARENA_ALIGN ||
 		    (b->payload & (LXP_ARENA_ALIGN - 1)) != 0 ||
@@ -97,33 +102,26 @@ static bool arena_layout_valid(const lxp_arena_t *arena)
 				return false;
 			used += footprint;
 		}
+		if (!hit && (need ? b->is_free && b->payload >= need : cur + ARENA_HDR == target)) {
+			hit = b;
+			hit_prev = prev;
+		}
+		prev = b;
 		cur += footprint;
 	}
 
-	return cur == end && used == arena->used;
+	if (cur != end || used != arena->used)
+		return false;
+	if (found)
+		*found = hit;
+	if (prev_out)
+		*prev_out = hit_prev;
+	return true;
 }
 
-/* Find only an exact payload start.  The caller must have validated the
- * layout, so each computed successor is aligned, forward-moving and in-range. */
-static struct lxp_arena_blk *arena_find_payload(lxp_arena_t *arena, const void *ptr,
-						struct lxp_arena_blk **prev_out)
+static bool arena_layout_valid(const lxp_arena_t *arena)
 {
-	uintptr_t cur = (uintptr_t)arena->base;
-	uintptr_t end = cur + arena->size;
-	uintptr_t target = (uintptr_t)ptr;
-	struct lxp_arena_blk *prev = NULL;
-
-	while (cur < end) {
-		struct lxp_arena_blk *b = (struct lxp_arena_blk *)cur;
-		if ((uintptr_t)blk_payload(b) == target) {
-			if (prev_out)
-				*prev_out = prev;
-			return b;
-		}
-		cur += ARENA_HDR + b->payload;
-		prev = b;
-	}
-	return NULL;
+	return arena_walk(arena, 0, 0, NULL, NULL);
 }
 
 int lxp_arena_init(lxp_arena_t *arena, void *buf, size_t size)
@@ -153,25 +151,12 @@ int lxp_arena_init(lxp_arena_t *arena, void *buf, size_t size)
 
 void *lxp_arena_alloc(lxp_arena_t *arena, size_t size)
 {
-	if (!arena || !arena->first || !arena_layout_valid(arena))
-		return NULL;
-
 	size_t need = arena_align(size == 0 ? 1 : size);
 	if (need == 0)
 		return NULL; /* the size request overflowed the alignment rounding */
 
-	uintptr_t cur = (uintptr_t)arena->base;
-	uintptr_t end = cur + arena->size;
 	struct lxp_arena_blk *b = NULL;
-	while (cur < end) {
-		struct lxp_arena_blk *candidate = (struct lxp_arena_blk *)cur;
-		if (candidate->is_free && candidate->payload >= need) {
-			b = candidate;
-			break;
-		}
-		cur += ARENA_HDR + candidate->payload;
-	}
-	if (!b)
+	if (!arena_walk(arena, need, 0, &b, NULL) || !b)
 		return NULL;
 
 	/* Split when the tail can host another header plus a minimum slot. */
@@ -211,15 +196,13 @@ void *lxp_arena_realloc(lxp_arena_t *arena, void *ptr, size_t size)
 {
 	if (ptr == NULL)
 		return lxp_arena_alloc(arena, size);
-	if (!arena || !arena_layout_valid(arena))
-		return NULL;
 
 	size_t need = arena_align(size == 0 ? 1 : size);
 	if (need == 0)
 		return NULL;
 
-	struct lxp_arena_blk *b = arena_find_payload(arena, ptr, NULL);
-	if (!b || b->is_free)
+	struct lxp_arena_blk *b = NULL;
+	if (!arena_walk(arena, 0, (uintptr_t)ptr, &b, NULL) || !b || b->is_free)
 		return NULL;
 	size_t old_payload = b->payload;
 	if (need <= old_payload)
@@ -280,13 +263,12 @@ void *lxp_arena_realloc(lxp_arena_t *arena, void *ptr, size_t size)
 
 static bool arena_free_block(lxp_arena_t *arena, void *ptr)
 {
-	if (!arena || !ptr || !arena_layout_valid(arena))
+	if (!ptr)
 		return false;
 
-	struct lxp_arena_blk *prev = NULL;
-	struct lxp_arena_blk *b = arena_find_payload(arena, ptr, &prev);
-	if (!b || b->is_free)
-		return false; /* interior pointer, foreign pointer or double free */
+	struct lxp_arena_blk *b = NULL, *prev = NULL;
+	if (!arena_walk(arena, 0, (uintptr_t)ptr, &b, &prev) || !b || b->is_free)
+		return false; /* corrupt layout, interior or foreign pointer, double free */
 
 	size_t footprint = ARENA_HDR + b->payload;
 	if (arena->used < footprint)

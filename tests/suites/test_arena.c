@@ -230,6 +230,47 @@ static void test_arena_corruption_fails_closed(void **s)
 	assert_non_null(lxp_arena_alloc(&a, 64));
 }
 
+/* Live block header as laid out by the allocator (16 bytes with padding). */
+struct arena_hdr_mirror {
+	size_t payload;
+	uint32_t is_free;
+	uint32_t magic;
+};
+
+/* The walk that picks the block keeps validating past it: a corrupt header
+ * after the chosen hole or the freed/resized block still fails the call, and
+ * free coalesces with the right physical neighbours. */
+static void test_arena_corruption_after_match_fails_closed(void **s)
+{
+	(void)s;
+	for (int kind = 0; kind < 2; kind++) {
+		lxp_arena_t a;
+		assert_int_equal(lxp_arena_init(&a, g_buf, sizeof(g_buf)), LXP_OK);
+		uint8_t *p = lxp_arena_alloc(&a, 64);
+		uint8_t *q = lxp_arena_alloc(&a, 64);
+		uint8_t *r = lxp_arena_alloc(&a, 64);
+		assert_non_null(r);
+		lxp_arena_free(&a, p); /* first-fit hole before r */
+		size_t used = lxp_arena_used(&a);
+
+		struct arena_hdr_mirror *h = (struct arena_hdr_mirror *)(r - 16);
+		struct arena_hdr_mirror saved = *h;
+		if (kind == 0)
+			h->magic ^= 1u; /* caught only by the magic check */
+		else
+			h->is_free = 1; /* caught only by the used tally */
+
+		assert_null(lxp_arena_alloc(&a, 64));
+		assert_null(lxp_arena_realloc(&a, q, 32));
+		lxp_arena_free(&a, q);
+		assert_int_equal(lxp_arena_used(&a), used);
+
+		*h = saved;
+		lxp_arena_free(&a, q); /* merges back into p's hole */
+		assert_ptr_equal(lxp_arena_alloc(&a, 64 + 16 + 64), p);
+	}
+}
+
 /* The span ends at the trailing free block's header, wherever free holes sit. */
 static void test_arena_span(void **s)
 {
@@ -344,6 +385,7 @@ int test_arena_run(void)
 		cmocka_unit_test(test_arena_reset),
 		cmocka_unit_test(test_arena_rejects_forged_links),
 		cmocka_unit_test(test_arena_corruption_fails_closed),
+		cmocka_unit_test(test_arena_corruption_after_match_fails_closed),
 		cmocka_unit_test(test_arena_span),
 		cmocka_unit_test(test_arena_tracked_extent),
 		cmocka_unit_test(test_arena_realloc_tracked_extent),
