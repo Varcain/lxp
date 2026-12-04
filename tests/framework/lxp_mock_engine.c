@@ -20,7 +20,7 @@ const lxp_net_ops_t *g_test_net_ops;
 struct lxp_mock_state g_mock;
 
 uint8_t g_mock_regions[LXP_NREG][256] __attribute__((aligned(256)));
-uint8_t g_mock_dyn_pools[LXP_NREG][64];
+uint8_t g_mock_dyn_pools[LXP_NREG][256] __attribute__((aligned(16)));
 lxp_exec_capture_t g_mock_exec_captures[LXP_NSLOT];
 lxp_arena_t g_mock_arenas[LXP_NSLOT];
 static uint8_t g_mock_exec_stage[128];
@@ -51,6 +51,11 @@ static void mock_cache_clean(const void *base, size_t len)
 	if (i < 8) {
 		g_mock.cache_clean_base[i] = base;
 		g_mock.cache_clean_len[i] = len;
+	}
+	const uint8_t *b = base, *d = g_mock.dirty_dst;
+	if (g_mock.dirty_len && d >= b && d + g_mock.dirty_len <= b + len) {
+		memcpy(g_mock.dirty_dst, g_mock.dirty_src, g_mock.dirty_len);
+		g_mock.dirty_len = 0;
 	}
 }
 static void mock_cache_invalidate(const void *base, size_t len)

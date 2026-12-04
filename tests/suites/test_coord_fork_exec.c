@@ -1311,6 +1311,7 @@ static void test_vfork_restore_publishes_cacheable_parent(void **state)
 	g_lxp_rt.vfork_guard[1].parent = lxp_slot_ref_at(0);
 	g_lxp_rt.vfork_guard[1].parent_region = p->mm->region;
 	g_lxp_rt.vfork_guard[1].snapshot = snapshot;
+	g_lxp_rt.vfork_guard[1].pool_len = sizeof(g_mock_dyn_pools[0]);
 	assert_int_equal(lxp_vfork_restore(p, snapshot, child, sp), 0);
 
 	assert_memory_equal(g_mock_regions[0], g_mock_regions[1], 128u);
@@ -1327,6 +1328,105 @@ static void test_vfork_restore_publishes_cacheable_parent(void **state)
 	assert_ptr_equal(g_mock.cache_invalidate_base[3], &g_mock_regions[0][192]);
 	assert_ptr_equal(g_mock.cache_invalidate_base[4], g_mock_dyn_pools[0]);
 	assert_ptr_equal(g_mock.cache_invalidate_base[5], g_mock_dyn_pools[0]);
+}
+
+/* vfork saves and restores only the parent arena's blocks and headers. The
+ * child's allocations past them land in the parent's free tail and vanish. */
+static void test_vfork_copies_only_the_parent_arena_span(void **state)
+{
+	(void)state;
+	lxp_deferred_slot_reassign(0);
+	lxp_deferred_slot_reassign(1);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->alive = 1;
+	p->mm->region = make_address_space_region(0, 0);
+	p->stack_lo = (uintptr_t)g_mock_regions[0] + 128u;
+	p->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
+	p->mm->is_dynamic = 1;
+	uintptr_t sp = (uintptr_t)g_mock_regions[0] + 192u;
+	lxp_arena_t *arena = &g_lxp_rt.arenas[0];
+	assert_int_equal(lxp_arena_init(arena, g_mock_dyn_pools[0], sizeof(g_mock_dyn_pools[0])),
+			 LXP_OK);
+	uint8_t *hole = lxp_arena_alloc(arena, 16);
+	uint8_t *kept = lxp_arena_alloc(arena, 32);
+	assert_non_null(hole);
+	assert_non_null(kept);
+	lxp_arena_free(arena, hole); /* a free hole inside the span */
+	memset(kept, 0x11, 32);
+	size_t used = lxp_arena_used(arena);
+	size_t span = (size_t)(kept + 32 - g_mock_dyn_pools[0]) + 16u; /* + trailing header */
+	assert_true(span < sizeof(g_mock_dyn_pools[0]));
+	memset(g_mock_dyn_pools[1], 0xee, sizeof(g_mock_dyn_pools[1]));
+
+	lxp_slot_ref_t child = lxp_slot_ref_at(1);
+	g_lxp_rt.slots[1].proc.alive = 1;
+	lxp_region_ref_t snapshot = lxp_vfork_snapshot(p, child, sp);
+	assert_int_equal(snapshot.index, 1);
+	assert_memory_equal(g_mock_dyn_pools[1], g_mock_dyn_pools[0], span);
+	for (size_t i = span; i < sizeof(g_mock_dyn_pools[1]); i++)
+		assert_int_equal(g_mock_dyn_pools[1][i], 0xee);
+	/* The whole pool is cleaned before its headers are walked, then the span is copied. */
+	assert_int_equal(g_mock.cache_clean_calls, 7);
+	assert_ptr_equal(g_mock.cache_clean_base[4], g_mock_dyn_pools[0]);
+	assert_int_equal(g_mock.cache_clean_len[4], sizeof(g_mock_dyn_pools[0]));
+	assert_ptr_equal(g_mock.cache_clean_base[5], g_mock_dyn_pools[0]);
+	assert_int_equal(g_mock.cache_clean_len[5], span);
+
+	/* The child fills the hole, splits the free tail and scribbles everywhere. */
+	uint8_t *c1 = lxp_arena_alloc(arena, 16);
+	uint8_t *c2 = lxp_arena_alloc(arena, 64);
+	assert_ptr_equal(c1, hole);
+	assert_non_null(c2);
+	memset(c1, 0x22, 16);
+	memset(kept, 0x33, 32);
+	memset(c2, 0x44, 64);
+	g_mock.cache_clean_calls = 0;
+	assert_int_equal(lxp_vfork_restore(p, snapshot, child, sp), 0);
+
+	assert_int_equal(g_mock.cache_clean_len[2], span);
+	for (size_t i = 0; i < 32u; i++)
+		assert_int_equal(kept[i], 0x11);
+	assert_int_equal(c2[0], 0x44); /* past the span: left as the child wrote it */
+	assert_int_equal(lxp_arena_used(arena), used);
+	assert_ptr_equal(lxp_arena_alloc(arena, 16), hole);
+	assert_ptr_equal(lxp_arena_alloc(arena, 64), c2);
+}
+
+/* The coordinator may write arena headers through a cacheable view that its walk does not
+ * see. The pool is cleaned before the walk, so a stale trailing header cannot cut the span
+ * short of live heap. */
+static void test_vfork_cleans_the_pool_before_walking_it(void **state)
+{
+	(void)state;
+	lxp_deferred_slot_reassign(0);
+	lxp_deferred_slot_reassign(1);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->alive = 1;
+	p->mm->region = make_address_space_region(0, 0);
+	p->stack_lo = (uintptr_t)g_mock_regions[0] + 128u;
+	p->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
+	p->mm->is_dynamic = 1;
+	lxp_arena_t *arena = &g_lxp_rt.arenas[0];
+	assert_int_equal(lxp_arena_init(arena, g_mock_dyn_pools[0], sizeof(g_mock_dyn_pools[0])),
+			 LXP_OK);
+	uint8_t *old = lxp_arena_alloc(arena, 32);
+	static uint8_t stale[sizeof(g_mock_dyn_pools[0])], live[sizeof(g_mock_dyn_pools[0])];
+	memcpy(stale, g_mock_dyn_pools[0], sizeof(stale)); /* [old][free tail] */
+	uint8_t *kept = lxp_arena_alloc(arena, 32);
+	lxp_arena_free(arena, old); /* same used count: the stale layout still validates */
+	memset(kept, 0x11, 32);
+	memcpy(live, g_mock_dyn_pools[0], sizeof(live));
+	memcpy(g_mock_dyn_pools[0], stale, sizeof(stale));
+	g_mock.dirty_dst = g_mock_dyn_pools[0];
+	g_mock.dirty_src = live;
+	g_mock.dirty_len = sizeof(live);
+
+	lxp_region_ref_t snapshot =
+		lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[0] + 192u);
+	assert_int_equal(snapshot.index, 1);
+	size_t span = (size_t)(kept + 32 - g_mock_dyn_pools[0]) + 16u;
+	assert_int_equal(g_lxp_rt.vfork_guard[1].pool_len, span);
+	assert_memory_equal(&g_mock_dyn_pools[1][kept - g_mock_dyn_pools[0]], kept, 32);
 }
 
 static void test_vfork_snapshot_refuses_no_spare_region(void **state)
@@ -1737,6 +1837,8 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_vfork_snapshot_publishes_cacheable_destination,
 				       reset_state),
 		cmocka_unit_test_setup(test_vfork_restore_publishes_cacheable_parent, reset_state),
+		cmocka_unit_test_setup(test_vfork_copies_only_the_parent_arena_span, reset_state),
+		cmocka_unit_test_setup(test_vfork_cleans_the_pool_before_walking_it, reset_state),
 		cmocka_unit_test_setup(test_vfork_snapshot_refuses_no_spare_region, reset_state),
 		cmocka_unit_test_setup(test_vfork_restore_rejects_recycled_snapshot, reset_state),
 		cmocka_unit_test_setup(test_vfork_restore_rejects_recycled_parent, reset_state),

@@ -164,6 +164,13 @@ size_t lxp_arena_capacity(const lxp_arena_t *arena);
 size_t lxp_arena_high_water(const lxp_arena_t *arena);
 
 /**
+ * @brief Bytes from the arena base holding every block header and allocated
+ * payload: up to the header of a trailing free block, or the whole capacity
+ * when the last block is allocated or the layout is invalid.
+ */
+size_t lxp_arena_span(const lxp_arena_t *arena);
+
+/**
  * @brief Declare a static buffer + control block for an arena.
  *
  * Pairs with @c lxp_arena_init(&name, name##_storage, sizeof(name##_storage)).

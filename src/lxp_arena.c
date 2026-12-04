@@ -404,3 +404,18 @@ size_t lxp_arena_high_water(const lxp_arena_t *arena)
 {
 	return arena ? arena->high_water : 0;
 }
+
+size_t lxp_arena_span(const lxp_arena_t *arena)
+{
+	if (!arena_layout_valid(arena))
+		return arena ? arena->size : 0;
+	uintptr_t cur = (uintptr_t)arena->base;
+	uintptr_t end = cur + arena->size;
+	const struct lxp_arena_blk *last = NULL;
+	while (cur < end) {
+		last = (const struct lxp_arena_blk *)cur;
+		cur += ARENA_HDR + last->payload;
+	}
+	return last->is_free ? (size_t)((uintptr_t)last - (uintptr_t)arena->base) + ARENA_HDR
+			     : arena->size;
+}

@@ -198,11 +198,12 @@ static void restore_copy_span(void *dst, const void *src, size_t len)
  * writable data into a SPARE region at fork and restore it before the parent resumes. Storage is
  * free: the spare region's own region+dyn_pool exactly mirror the parent's (both LXP_PROG_*), and
  * the child needs that region for its eventual exec anyway. The writable image data [region,
- * stack_lo), active stack [captured_sp, region_hi), and dyn_pool are copied; g_lxp_rt.arenas[]
- * allocator metadata is saved separately. Copying only the active stack bounds the work to live
- * state rather than the full reserved stack, while preserving NOMMU shell re-exec paths that
- * modify vfork caller frames. Returns the reserved scratch-region capability, or an invalid
- * reference if the parent cannot be isolated. */
+ * stack_lo), active stack [captured_sp, region_hi), and the dyn_pool up to the end of the
+ * arena's used span are copied; g_lxp_rt.arenas[] allocator metadata is saved separately.
+ * Copying only the active stack and arena span bounds the work to live state rather than the
+ * full reserved stack and pool, while preserving NOMMU shell re-exec paths that modify vfork
+ * caller frames. Returns the reserved scratch-region capability, or an invalid reference if the
+ * parent cannot be isolated. */
 lxp_region_ref_t lxp_vfork_snapshot(lxp_proc_t *par, lxp_slot_ref_t child, uintptr_t sp)
 {
 	int parent_slot = lxp_slot_of(par);
@@ -229,11 +230,24 @@ lxp_region_ref_t lxp_vfork_snapshot(lxp_proc_t *par, lxp_slot_ref_t child, uintp
 	snapshot_copy_span(sr, pr, dlen);
 	size_t slen = par->mm->region_hi - sp;
 	snapshot_copy_span(sr + (sp - (uintptr_t)pr), (const void *)sp, slen);
+	size_t pool_len = 0;
 	if (par->mm->is_dynamic && g_lxp_os_ops->memory.dyn_pool) {
 		size_t ds = 0;
 		uint8_t *pdp = g_lxp_os_ops->memory.dyn_pool(par->mm->region.index, &ds);
 		uint8_t *sdp = g_lxp_os_ops->memory.dyn_pool(rsnap, NULL);
+		/* Save the parent's blocks and headers only; its free tail need not survive. */
+		const lxp_arena_t *a = &g_lxp_rt.arenas[par->mm->region.index];
+		uintptr_t off = (uintptr_t)a->base - (uintptr_t)pdp;
+		if ((uintptr_t)a->base >= (uintptr_t)pdp && off <= ds) {
+			/* The coordinator may hold dirty header lines from a cacheable view; publish
+			 * them so the walk reads the current layout, not a stale one. */
+			lxp_cache_clean(pdp, ds);
+			size_t live = off + lxp_arena_span(a);
+			if (live < ds)
+				ds = live;
+		}
 		snapshot_copy_span(sdp, pdp, ds);
+		pool_len = ds;
 	}
 	g_lxp_rt.arenas[rsnap] =
 		g_lxp_rt.arenas[par->mm->region.index]; /* allocator metadata (coordinator memory) */
@@ -241,13 +255,14 @@ lxp_region_ref_t lxp_vfork_snapshot(lxp_proc_t *par, lxp_slot_ref_t child, uintp
 	guard->parent = lxp_slot_ref_at(parent_slot);
 	guard->parent_region = par->mm->region;
 	guard->snapshot = snapshot;
+	guard->pool_len = pool_len;
 	return snapshot;
 }
 
 /* Undo a vfork child's writes to the shared region before the parent resumes: copy the snapshot
- * back over the parent's region + dyn_pool and restore its arena metadata. Every identity is
- * checked before the first write; failure leaves memory untouched so the caller can contain both
- * processes. */
+ * back over the parent's region + saved dyn_pool span and restore its arena metadata. Every
+ * identity is checked before the first write; failure leaves memory untouched so the caller can
+ * contain both processes. */
 int lxp_vfork_restore(lxp_proc_t *par, lxp_region_ref_t snapshot, lxp_slot_ref_t child,
 		      uintptr_t sp)
 {
@@ -275,7 +290,8 @@ int lxp_vfork_restore(lxp_proc_t *par, lxp_region_ref_t snapshot, lxp_slot_ref_t
 	if (par->mm->is_dynamic && g_lxp_os_ops->memory.dyn_pool) {
 		size_t ds = 0;
 		uint8_t *pdp = g_lxp_os_ops->memory.dyn_pool(par->mm->region.index, &ds);
-		restore_copy_span(pdp, g_lxp_os_ops->memory.dyn_pool(rsnap, NULL), ds);
+		restore_copy_span(pdp, g_lxp_os_ops->memory.dyn_pool(rsnap, NULL),
+				  guard->pool_len < ds ? guard->pool_len : ds);
 	}
 	g_lxp_rt.arenas[par->mm->region.index] = g_lxp_rt.arenas[rsnap];
 	lxp_vfork_guard_reset(child.index);

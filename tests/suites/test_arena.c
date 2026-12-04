@@ -230,6 +230,27 @@ static void test_arena_corruption_fails_closed(void **s)
 	assert_non_null(lxp_arena_alloc(&a, 64));
 }
 
+/* The span ends at the trailing free block's header, wherever free holes sit. */
+static void test_arena_span(void **s)
+{
+	(void)s;
+	lxp_arena_t a;
+	assert_int_equal(lxp_arena_init(&a, g_buf, sizeof(g_buf)), LXP_OK);
+	assert_int_equal(lxp_arena_span(&a), 16u); /* the free block's header */
+	uint8_t *p = lxp_arena_alloc(&a, 1000);
+	uint8_t *q = lxp_arena_alloc(&a, 32);
+	assert_int_equal(lxp_arena_span(&a), (size_t)(q + 32 - g_buf) + 16u);
+	lxp_arena_free(&a, p); /* a hole below q does not shrink the span */
+	assert_int_equal(lxp_arena_span(&a), (size_t)(q + 32 - g_buf) + 16u);
+	assert_true(lxp_arena_high_water(&a) < lxp_arena_span(&a));
+	lxp_arena_free(&a, q);
+	assert_int_equal(lxp_arena_span(&a), 16u);
+	assert_non_null(lxp_arena_alloc(&a, lxp_arena_capacity(&a) - 16u));
+	assert_int_equal(lxp_arena_span(&a), lxp_arena_capacity(&a)); /* last block in use */
+	memset(a.first, 0, LXP_ARENA_ALIGN);
+	assert_int_equal(lxp_arena_span(&a), lxp_arena_capacity(&a)); /* corrupt: everything */
+}
+
 /* Tracked extents require an exact live address/length pair. */
 static void test_arena_tracked_extent(void **s)
 {
@@ -323,6 +344,7 @@ int test_arena_run(void)
 		cmocka_unit_test(test_arena_reset),
 		cmocka_unit_test(test_arena_rejects_forged_links),
 		cmocka_unit_test(test_arena_corruption_fails_closed),
+		cmocka_unit_test(test_arena_span),
 		cmocka_unit_test(test_arena_tracked_extent),
 		cmocka_unit_test(test_arena_realloc_tracked_extent),
 		cmocka_unit_test(test_arena_tracked_extent_limit),

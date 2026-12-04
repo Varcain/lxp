@@ -70,6 +70,11 @@ struct lxp_mock_state {
 	int cache_clean_calls;
 	const void *cache_clean_base[8];
 	size_t cache_clean_len[8];
+	/* Dirty lines an uncached view cannot see yet: a clean covering dirty_dst writes
+	 * dirty_len bytes back from dirty_src. */
+	void *dirty_dst;
+	const void *dirty_src;
+	size_t dirty_len;
 	int cache_invalidate_calls;
 	const void *cache_invalidate_base[8];
 	size_t cache_invalidate_len[8];
@@ -118,7 +123,7 @@ extern const lxp_cpu_memory_contract_t g_mock_memory_contract;
 
 /* The program regions, dynamic pools, exec captures and arenas it hands out, in host memory. */
 extern uint8_t g_mock_regions[LXP_NREG][256];
-extern uint8_t g_mock_dyn_pools[LXP_NREG][64];
+extern uint8_t g_mock_dyn_pools[LXP_NREG][256];
 extern lxp_exec_capture_t g_mock_exec_captures[LXP_NSLOT];
 extern lxp_arena_t g_mock_arenas[LXP_NSLOT];
 

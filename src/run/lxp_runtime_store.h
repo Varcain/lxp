@@ -54,13 +54,15 @@ struct lxp_region_runtime {
 };
 
 /* vfork data isolation: a snapshot of the shared arena's allocator metadata, taken when a
- * vfork child is spawned and restored when it execs/exits. The region+dyn_pool bytes and
- * the coordinator-owned allocator metadata all use the same reserved snapshot region: its
- * arenas[] entry is otherwise idle until the child either execs into or releases it. */
+ * vfork child is spawned and restored when it execs/exits. The region bytes, the first
+ * pool_len bytes of the dyn_pool and the coordinator-owned allocator metadata all use the
+ * same reserved snapshot region: its arenas[] entry is otherwise idle until the child either
+ * execs into or releases it. */
 struct vfork_snapshot_guard {
 	lxp_slot_ref_t parent;
 	lxp_region_ref_t parent_region;
 	lxp_region_ref_t snapshot;
+	size_t pool_len; /* dyn_pool bytes saved; the rest is the arena's free tail */
 };
 
 /* Per-slot primary-event hints, one bit per slot (src/run/lxp_guest_event.c). */
