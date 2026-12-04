@@ -29,7 +29,7 @@
 #include <string.h>
 
 static lxp_fb_info_t g_fbinfo;
-static uint64_t g_fb_last_present_us;
+static uint64_t g_fb_present_due_us; /* 0: no present scheduled */
 static int g_fb_dirty;
 static int g_fb_dirty_x0, g_fb_dirty_y0, g_fb_dirty_x1, g_fb_dirty_y1;
 
@@ -271,19 +271,27 @@ static const struct lxp_dev_ops fb_ops = {
 	.mmap = fb_mmap,
 };
 
-/* Present the framebuffer to the display at ~30 Hz (coalesces a per-scanline
- * write burst into one push). Runs on the coordinator thread. */
-static void fb_tick(uint64_t now_us)
+/* Present 16 ms after the first write since the last present, like Linux fbdev
+ * deferred I/O: a redraw's writes land in one present, and every frame of a
+ * program drawing up to 60 times a second is shown. Runs on the coordinator. */
+#define FB_PRESENT_DELAY_US 16000ull
+
+static uint64_t fb_tick(uint64_t now_us)
 {
-	if (!g_fb_dirty || now_us - g_fb_last_present_us < 33000ull)
-		return;
-	g_fb_last_present_us = now_us;
+	if (!g_fb_dirty)
+		return UINT64_MAX;
+	if (!g_fb_present_due_us)
+		g_fb_present_due_us = now_us + FB_PRESENT_DELAY_US;
+	if (now_us < g_fb_present_due_us)
+		return g_fb_present_due_us;
+	g_fb_present_due_us = 0;
 	int x = g_fb_dirty_x0;
 	int y = g_fb_dirty_y0;
 	int w = g_fb_dirty_x1 - x;
 	int h = g_fb_dirty_y1 - y;
 	g_fb_dirty = 0;
 	g_lxp_display_ops->fb->present(x, y, w, h);
+	return UINT64_MAX;
 }
 
 int lxp_dev_fb_extent(int *width, int *height)
@@ -298,7 +306,7 @@ int lxp_dev_fb_extent(int *width, int *height)
 void lxp_dev_autoreg_fb(void)
 {
 	memset(&g_fbinfo, 0, sizeof(g_fbinfo));
-	g_fb_last_present_us = 0;
+	g_fb_present_due_us = 0;
 	g_fb_dirty = 0;
 	if (!g_lxp_display_ops || !g_lxp_display_ops->fb || g_lxp_display_ops->fb->init() != 0)
 		return; /* no display on this board (e.g. an521) → /dev/fb0 absent */

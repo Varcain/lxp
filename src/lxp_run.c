@@ -1079,8 +1079,12 @@ static int lxp_run_common(const lxp_os_ops_t *eng, const lxp_run_config_t *cfg,
 			lxp_diag_refresh();
 			lxp_diag_checkpoint();
 		}
+		uint64_t wake_us = blocked.next_deadline_us;
 #if LXP_ENABLE_DEV
-		lxp_dev_tick(now); /* coordinator-thread periodic work (fb flush, touch poll) */
+		/* coordinator-thread periodic work (fb present, touch poll) */
+		uint64_t dev_wake_us = lxp_dev_tick(now);
+		if (dev_wake_us < wake_us)
+			wake_us = dev_wake_us;
 #endif
 #if LXP_ENABLE_NETFS
 		lxp_netfs_tick(now); /* pump the 9P transport: background clunks + lazy reconnect */
@@ -1104,9 +1108,9 @@ static int lxp_run_common(const lxp_os_ops_t *eng, const lxp_run_config_t *cfg,
 #endif
 		unsigned to = lxp_coordinator_wait_timeout(blocked.wait_policy, socket_ready_events,
 						       console_ready_events);
-		if (blocked.next_deadline_us != UINT64_MAX && blocked.next_deadline_us > now) {
-			uint64_t d_ms = (blocked.next_deadline_us - now + 999u) /
-					1000u; /* round up, don't wake early */
+		if (wake_us != UINT64_MAX && wake_us > now) {
+			/* round up, don't wake early */
+			uint64_t d_ms = (wake_us - now + 999u) / 1000u;
 			if (d_ms < 1u)
 				d_ms = 1u;
 			if (d_ms < (uint64_t)to)

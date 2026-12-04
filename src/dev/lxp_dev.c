@@ -42,7 +42,7 @@
 static struct lxp_dev g_lnx_devs[LXP_NDEV];
 static int g_lnx_ndev;
 static struct lxp_dev_open g_lnx_devopen[LXP_NDEVOPEN];
-static void (*g_lnx_devtick[LXP_NDEVTICK])(uint64_t now_us);
+static uint64_t (*g_lnx_devtick[LXP_NDEVTICK])(uint64_t now_us);
 static int g_lnx_ndevtick;
 
 #if LXP_ENABLE_DEV_INPUT
@@ -81,9 +81,9 @@ int lxp_dev_register(const struct lxp_dev *dev)
 	return 0;
 }
 
-/* Register a coordinator-tick callback (fb flush @ ~30 Hz, touch poll @ ~60 Hz).
- * Called from a class driver's autoreg. */
-void lxp_dev_tick_register(void (*fn)(uint64_t now_us))
+/* Register a coordinator-tick callback (fb present, touch poll). Called from a
+ * class driver's autoreg. */
+void lxp_dev_tick_register(uint64_t (*fn)(uint64_t now_us))
 {
 	if (!fn)
 		return;
@@ -445,10 +445,15 @@ long lxp_dev_retry(lxp_proc_t *p)
 	return rc;
 }
 
-void lxp_dev_tick(uint64_t now_us)
+uint64_t lxp_dev_tick(uint64_t now_us)
 {
-	for (int i = 0; i < g_lnx_ndevtick; i++)
-		g_lnx_devtick[i](now_us);
+	uint64_t next = UINT64_MAX;
+	for (int i = 0; i < g_lnx_ndevtick; i++) {
+		uint64_t due = g_lnx_devtick[i](now_us);
+		if (due < next)
+			next = due;
+	}
+	return next;
 }
 
 void lxp_dev_run_begin(void)

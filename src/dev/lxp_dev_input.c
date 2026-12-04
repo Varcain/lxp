@@ -273,28 +273,30 @@ static const struct lxp_dev_ops in_ops = {
 
 /* ---- QEMU synthetic testpad: replay a canned gesture from the tick ---------- */
 #if LXP_ENABLE_DEV_INPUT_TESTPAD
-static void testpad_tick(uint64_t now_us)
+static uint64_t testpad_tick(uint64_t now_us)
 {
 	/* A slow diagonal drag across the panel, then release, looping — deterministic
 	 * input with no host channel (proves the evdev path + drives LVGL's pointer). */
 	if (g_testpad_t0 == 0)
 		g_testpad_t0 = now_us;
 	if (now_us - g_testpad_last_us < 100000u)
-		return; /* one report per 100 ms step */
+		return UINT64_MAX; /* one report per 100 ms step */
 	g_testpad_last_us = now_us;
 	uint64_t phase = ((now_us - g_testpad_t0) / 100000u) % 12u; /* 100 ms steps, 1.2 s cycle */
 	int x = (int)(phase * g_disp_w / 12u);
 	int y = (int)(phase * g_disp_h / 12u);
 	lxp_input_report_touch(x, y, phase != 11);
+	return UINT64_MAX;
 }
 #endif
 
 #if LXP_ENABLE_TOUCH
-/* Poll the touch provider (~60 Hz) and report the primary touch. */
-static void touch_provider_tick(uint64_t now_us)
+/* Poll the touch provider (~60 Hz) and report the primary touch. While it is
+ * pressed, ask to run again on time so a drag is sampled at 60 Hz when idle. */
+static uint64_t touch_provider_tick(uint64_t now_us)
 {
 	if (now_us - g_touch_last_us < 16000u)
-		return;
+		return g_touch_last_pressed ? g_touch_last_us + 16000u : UINT64_MAX;
 	g_touch_last_us = now_us;
 	int x, y, pressed;
 	if (g_lxp_display_ops->touch->read(&x, &y, &pressed) == 0) {
@@ -302,6 +304,7 @@ static void touch_provider_tick(uint64_t now_us)
 			lxp_input_report_touch(x, y, pressed);
 		g_touch_last_pressed = pressed;
 	}
+	return g_touch_last_pressed ? now_us + 16000u : UINT64_MAX;
 }
 #endif
 

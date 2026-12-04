@@ -583,13 +583,99 @@ static void test_dev_fb_present_spans_crossed_rows(void **state)
 	long w = lxp_syscall(&p, LXP_NR_pwrite64, fd, (long)(uintptr_t)px, 50, 0, 100, 0);
 	assert_int_equal(w, 50);
 	assert_int_equal(g_mock_fb_present_calls, 0); /* coalesced until the display tick */
-	lxp_dev_tick(33000);
+	/* The first tick schedules the present; a tick at that time runs it. */
+	lxp_dev_tick(lxp_dev_tick(33000));
 	assert_int_equal(g_mock_fb_present_calls, 1);
 	assert_int_equal(g_mock_fb_present_y, 0); /* first touched row */
 	assert_int_equal(g_mock_fb_present_h, 2); /* rows 0 and 1 (pre-fix: only 1) */
 
 	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
 }
+
+/* A redraw is presented once, 16 ms after its first write, and the tick asks the
+ * coordinator to wake for it. A program drawing every 31 ms gets every frame shown. */
+static void test_dev_fb_presents_each_redraw_once(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	lxp_dev_autoreg_fb();
+	long fd = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/dev/fb0",
+			      LXP_O_RDWR, 0, 0, 0);
+	assert_true(fd >= 3);
+	static uint8_t row[128];
+	g_mock_fb_present_calls = 0;
+	assert_true(lxp_dev_tick(1000) == UINT64_MAX); /* nothing drawn: no wake */
+
+	for (uint64_t t = 1000; t < 1000 + 4 * 31000; t += 31000) {
+		int presented = g_mock_fb_present_calls;
+		for (long y = 0; y < 4; y++) { /* a burst of row writes */
+			assert_int_equal(lxp_syscall(&p, LXP_NR_pwrite64, fd, (long)(uintptr_t)row,
+						     sizeof(row), 0, y * 128, 0),
+					 (long)sizeof(row));
+			assert_true(lxp_dev_tick(t + (uint64_t)y * 100) == t + 16000);
+		}
+		assert_true(lxp_dev_tick(t + 15999) == t + 16000);
+		assert_int_equal(g_mock_fb_present_calls, presented);
+		assert_true(lxp_dev_tick(t + 16000) == UINT64_MAX);
+		assert_int_equal(g_mock_fb_present_calls, presented + 1);
+		assert_int_equal(g_mock_fb_present_h, 4);
+	}
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+#if LXP_ENABLE_TOUCH
+static int g_touch_pressed;
+static int touch_init(void)
+{
+	return 0;
+}
+static int touch_read(int *x, int *y, int *pressed)
+{
+	*x = 10;
+	*y = 20;
+	*pressed = g_touch_pressed;
+	return 0;
+}
+static void touch_deinit(void)
+{
+}
+
+static const lxp_display_ops_t *g_saved_display;
+
+static int touch_teardown(void **state)
+{
+	(void)state;
+	lxp_dev_run_end();
+	lxp_providers_publish(g_lxp_net_ops, g_saved_display, g_lxp_fs_ops, g_lxp_block_ops);
+	lxp_dev_run_begin();
+	return 0;
+}
+
+/* A held touch is sampled every 16 ms even when nothing else wakes the
+ * coordinator; a released panel asks for no wakeups. */
+static void test_dev_touch_held_is_sampled_on_time(void **state)
+{
+	(void)state;
+	static const lxp_touch_ops_t touch = {touch_init, touch_read, touch_deinit};
+	static lxp_display_ops_t with_touch = {.touch = &touch};
+	g_saved_display = g_lxp_display_ops;
+	with_touch.fb = g_saved_display->fb;
+	lxp_providers_publish(g_lxp_net_ops, &with_touch, g_lxp_fs_ops, g_lxp_block_ops);
+	lxp_dev_run_begin();
+	lxp_dev_autoreg_fb();
+	lxp_dev_autoreg_input();
+
+	g_touch_pressed = 0;
+	assert_true(lxp_dev_tick(100000) == UINT64_MAX);
+	g_touch_pressed = 1;
+	assert_true(lxp_dev_tick(200000) == 216000);
+	assert_true(lxp_dev_tick(210000) == 216000);
+	g_touch_pressed = 0;
+	assert_true(lxp_dev_tick(216000) == UINT64_MAX); /* the release is the last sample */
+}
+#endif
 
 /* The DMA2D fb-blit ioctl offloads a rectangular framebuffer update: the coordinator
  * validates the guest source rect + fb bounds, then issues one M2M DMA2D copy to the
@@ -629,7 +715,7 @@ static void test_dev_fb_dma2d_blit(void **state)
 	assert_int_equal(g_mock_dma2d_op.fg_offset, 0);	       /* 32/2 - 16 */
 	assert_int_equal(g_mock_dma2d_op.out_offset, 64 - 16); /* fb stride 128/2 - 16 */
 	assert_int_equal(g_mock_fb_present_calls, 0);
-	lxp_dev_tick(33000);
+	lxp_dev_tick(lxp_dev_tick(33000));
 	assert_int_equal(g_mock_fb_present_calls, 1);
 	assert_int_equal(g_mock_fb_present_w, 16);
 
@@ -725,7 +811,7 @@ static void test_dev_fb_blit_fallback(void **state)
 		long rc = lxp_syscall(&p, LXP_NR_ioctl, cases[i].fd, TEST_FBIO_DMA2D_BLIT,
 				      (long)&b, 0, 0, 0);
 		int before_tick = g_mock_fb_present_calls;
-		lxp_dev_tick(33000);
+		lxp_dev_tick(lxp_dev_tick(33000));
 		lxp_providers_publish(g_lxp_net_ops, display, g_lxp_fs_ops, g_lxp_block_ops);
 		g_mock_fb_buffer = saved_fb;
 		g_mock_dma2d_result = 0;
@@ -1125,10 +1211,11 @@ static void test_dev_dma2d_rejects_bad_descriptor(void **state)
 
 static int g_tick_dedup_calls;
 
-static void dedup_tick(uint64_t now_us)
+static uint64_t dedup_tick(uint64_t now_us)
 {
 	(void)now_us;
 	g_tick_dedup_calls++;
+	return UINT64_MAX;
 }
 
 static void test_dev_tick_registration_is_idempotent(void **state)
@@ -1497,6 +1584,10 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_getdents),
 		cmocka_unit_test(test_dev_dma2d_submit_ok),
 		cmocka_unit_test(test_dev_dma2d_rejects_bad_descriptor),
+		cmocka_unit_test(test_dev_fb_presents_each_redraw_once),
+#if LXP_ENABLE_TOUCH
+		cmocka_unit_test_teardown(test_dev_touch_held_is_sampled_on_time, touch_teardown),
+#endif
 		cmocka_unit_test(test_dev_tick_registration_is_idempotent),
 		cmocka_unit_test(test_dev_block_geometry_partitions_and_64bit_io),
 		cmocka_unit_test(test_dev_block_wait_releases_request),

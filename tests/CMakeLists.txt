@@ -61,7 +61,8 @@ target_include_directories(lxp_test_stub PRIVATE
 # Feature gates for the TUs under test (value-based, matching the module's #if LXP_ENABLE_X).
 target_compile_definitions(lxp_test_stub PRIVATE LXP_RESOURCE_POOL_COUNT=64)
 lxp_feature_definitions(lxp_test_stub PRIVATE
-  DEV BLOCK PTY NET NETFS NETFS_EXEC FS DEV_FB DEV_DMA2D DEV_INPUT FPU_CONTEXT RT_METRICS)
+  DEV BLOCK PTY NET NETFS NETFS_EXEC FS DEV_FB DEV_DMA2D DEV_INPUT TOUCH FPU_CONTEXT
+  RT_METRICS)
 # A small dynamic pool and a program arena above the 512 KiB default pool, so
 # test_arena checks that the mapping table follows the larger arena. Only
 # test_arena reads these sizes in this binary.
