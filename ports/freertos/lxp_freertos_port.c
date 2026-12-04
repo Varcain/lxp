@@ -1057,8 +1057,12 @@ static void LXP_FAULT_GPR_ONLY freertos_event_post(void)
 }
 static void freertos_event_wait(unsigned ms)
 {
+	/* Round up like the NuttX and Zephyr ports: pdMS_TO_TICKS rounds down, so
+	 * below 1000 Hz a sub-tick deadline became a 0-tick take and the
+	 * higher-priority coordinator spun, starving every guest. */
+	TickType_t ticks = (TickType_t)(((uint64_t)ms * configTICK_RATE_HZ + 999u) / 1000u);
 	if (g_ev)
-		xSemaphoreTake(g_ev, pdMS_TO_TICKS(ms));
+		xSemaphoreTake(g_ev, ticks);
 }
 
 static int32_t slot_for_thread(uintptr_t identity)

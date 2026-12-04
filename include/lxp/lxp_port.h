@@ -151,7 +151,10 @@ typedef struct lxp_os_core_ops {
 	lxp_critical_token_t (*crit_enter)(void);
 	void (*crit_exit)(lxp_critical_token_t token);
 	/* Run-loop wakeup: dispatch posts when a program parks; the coordinator
-	 * blocks in event_wait (ms timeout for sleeper deadlines / snapshot). */
+	 * blocks in event_wait (ms timeout for sleeper deadlines / snapshot).
+	 * Round ms up to whole ticks: ms > 0 must block (never a zero-tick poll),
+	 * or the coordinator spins. A wake up to one tick early is fine; the loop
+	 * re-reads the clock. */
 	void (*event_post)(void);
 	void (*event_wait)(unsigned ms);
 } lxp_os_core_ops_t;
