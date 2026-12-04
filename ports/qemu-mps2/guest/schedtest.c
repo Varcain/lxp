@@ -89,8 +89,8 @@ void _start(void)
 
 	int high_status = 0;
 	int low_status = 0;
-	long high_wait = sys_wait4((int)high_tid, &high_status, 0, 0);
-	long low_wait = sys_wait4((int)low_tid, &low_status, 0, 0);
+	long high_wait = sys_wait4((int)high_tid, &high_status, __WCLONE, 0);
+	long low_wait = sys_wait4((int)low_tid, &low_status, __WCLONE, 0);
 	uint32_t ratio = low.blocks ? high.blocks / low.blocks : 0u;
 	int ok = high_wait == high_tid && low_wait == low_tid &&
 		 ((high_status >> 8) & 0xff) == 0 && ((low_status >> 8) & 0xff) == 0 &&

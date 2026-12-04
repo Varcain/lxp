@@ -168,6 +168,14 @@ int lxp_signal_process_group(int pgid, int sig)
 	return 1;
 }
 
+/* No process table: live_children stands for the caller's live children. */
+int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
+{
+	(void)pid;
+	(void)options;
+	return parent->group->live_children > 0;
+}
+
 /* No shared executable rootfs window: user pointers must fall in the guest's own
  * regions. */
 void lxp_rootfs_bounds(uintptr_t *lo, uintptr_t *hi)

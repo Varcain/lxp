@@ -74,7 +74,7 @@ void _start(void)
 	long woke = sys_futex(&word, FUTEX_WAKE, 1, (void *)0); /* ...and wake it */
 
 	int status = 0;
-	long w = sys_wait4((int)tid, &status, 0, 0);
+	long w = sys_wait4((int)tid, &status, __WCLONE, 0);
 	/* Pass iff the timed wait timed out, the child reaped as tid having exited 42 (real
 	 * block+wake), and the wake reported one waiter. */
 	int ok = (t == -ETIMEDOUT) && (w == tid) && (((status >> 8) & 0xff) == 42) && (woke == 1);

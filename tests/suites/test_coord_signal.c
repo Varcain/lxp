@@ -37,7 +37,7 @@ static void test_stopped_wait_completion_is_retained_until_sigcont(void **state)
 	parent->stop_kind = LXP_STOP_PARKED;
 	parent->stop_sig = LXP_SIGSTOP;
 
-	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42 << 8, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42 << 8, LXP_SIGCHLD, 0, 0);
 
 	assert_true(parent->stopped);
 	assert_int_equal(parent->stop_kind, LXP_STOP_READY);
@@ -974,7 +974,7 @@ static void test_stop_notify_wakes_wuntraced_waiter(void **state)
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, LXP_WUNTRACED, &status);
 	g_lxp_rt.slots[0].host_state = SLOT_PARKED;
 
-	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0);
+	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, 7);
@@ -996,7 +996,7 @@ static void test_stop_notify_queues_without_wuntraced(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, 0, NULL);
 
-	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0);
+	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0); /* the waiter is not woken */
 	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_CHILD);

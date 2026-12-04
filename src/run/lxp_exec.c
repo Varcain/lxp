@@ -223,7 +223,7 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	if (lxp_thread_group_live_count(tx->group) == 0)
 		lxp_reap_to_parent(tx->ppid, tx->tgid, lxp_encode_wstatus(127, 0),
 				   lxp_slot_ref_is_current(tx->parent_ref) ? 0 : LXP_SIGCHLD,
-				   tx->adopted);
+				   tx->adopted, 0); /* the commit reset the exit signal */
 }
 
 /*

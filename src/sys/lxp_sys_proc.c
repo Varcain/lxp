@@ -349,16 +349,18 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 	uintptr_t status = (uintptr_t)a[1];
 	/* Report the first queued child state-change this call is allowed to see (FIFO):
 	 * an exited zombie always; a STOPPED notification only with WUNTRACED (job control).
-	 * A pid filter (wpid > 0) must match. A STOPPED entry leaves live_children intact —
-	 * the child is alive, only the notice is consumed. Else, if children are still live,
-	 * block in a CHILD wait until the coordinator observes a change. None → -ECHILD. */
+	 * A pid filter (wpid > 0) must match, and __WCLONE/__WALL select clone children.
+	 * A STOPPED entry leaves live_children intact — the child is alive, only the notice
+	 * is consumed. Else, if a child this call can wait for is still live, block in a CHILD
+	 * wait until the coordinator observes a change. None → -ECHILD. */
 	lxp_thread_group_t *group = proc->group;
 	if (!group)
 		return -LXP_ECHILD;
 	for (int i = 0; i < group->child_count; i++) {
 		if (wpid > 0 && group->child_pid[i] != wpid)
 			continue;
-		if (group->child_kind[i] == LXP_CHILD_STOPPED && !(options & LXP_WUNTRACED))
+		if ((group->child_kind[i] == LXP_CHILD_STOPPED && !(options & LXP_WUNTRACED)) ||
+		    !lxp_wait_sees((unsigned)options, group->child_clone[i]))
 			continue;
 		int pid = group->child_pid[i];
 		int code = group->child_status[i];
@@ -367,6 +369,7 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 			group->child_pid[j - 1] = group->child_pid[j];
 			group->child_status[j - 1] = group->child_status[j];
 			group->child_kind[j - 1] = group->child_kind[j];
+			group->child_clone[j - 1] = group->child_clone[j];
 		}
 		group->child_count--;
 		if (status)
@@ -376,7 +379,7 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 								   : code));
 		return pid;
 	}
-	if (group->live_children == 0)
+	if (!lxp_child_waitable(proc, wpid, (unsigned)options))
 		return -LXP_ECHILD;
 	if (options & LXP_WNOHANG) /* children live but none ready */
 		return 0;

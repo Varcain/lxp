@@ -42,6 +42,13 @@ extern "C" {
 #define LXP_CHILD_EXITED 0
 #define LXP_CHILD_STOPPED 1
 
+/* Whether wait4 with @p options sees a child: one whose exit signal is not SIGCHLD (a
+ * clone child) only with __WCLONE, any other only without it; __WALL sees both. */
+static inline int lxp_wait_sees(unsigned options, int clone)
+{
+	return (options & LXP_WALL) || !(options & LXP_WCLONE) == !clone;
+}
+
 /* How a process entered the `stopped` state, for the SIGCONT resume path. */
 #define LXP_STOP_NONE 0
 #define LXP_STOP_PARKED \
@@ -156,6 +163,7 @@ typedef struct lxp_thread_group {
 	int child_pid[LXP_MAX_CHILD];
 	int child_status[LXP_MAX_CHILD]; /* exits: wait(2) status word; stops: the stop signal */
 	uint8_t child_kind[LXP_MAX_CHILD];
+	uint8_t child_clone[LXP_MAX_CHILD]; /* exit signal was not SIGCHLD */
 	int child_count;
 	int live_children;
 } lxp_thread_group_t;

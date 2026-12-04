@@ -35,7 +35,8 @@ struct lxp_primary_result lxp_handle_primary_event(int slot, int event, int *nex
 		}
 		if (lxp_coordinator_park_slot(slot) == LXP_OK)
 			lxp_notify_parent_stopped(proc->group->ppid, proc->pid, proc->stop_sig,
-						  proc->group->adopted);
+						  proc->group->adopted,
+						  proc->group->exit_signal != LXP_SIGCHLD);
 		return result;
 	}
 

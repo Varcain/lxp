@@ -17,12 +17,14 @@ struct lxp_child_event {
 	uint8_t kind;
 	uint8_t notify;
 	uint8_t adopted;
+	uint8_t clone;
 };
 
 static int child_wait_accepts(const lxp_proc_t *proc, const struct lxp_child_event *event)
 {
 	return proc->wait.kind == LXP_WAIT_CHILD &&
 	       (proc->wait.data.child.pid <= 0 || proc->wait.data.child.pid == event->pid) &&
+	       lxp_wait_sees((unsigned)proc->wait.data.child.options, event->clone) &&
 	       (event->kind != LXP_CHILD_STOPPED ||
 		(proc->wait.data.child.options & LXP_WUNTRACED));
 }
@@ -78,12 +80,13 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 		parent->group->child_pid[index] = event->pid;
 		parent->group->child_status[index] = event->value;
 		parent->group->child_kind[index] = event->kind;
+		parent->group->child_clone[index] = event->clone;
 	}
 	if (event->notify)
 		lxp_signal_latch(parent, event->notify);
 }
 
-void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int adopted)
+void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int adopted, int clone)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
@@ -91,6 +94,7 @@ void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int ado
 		.kind = LXP_CHILD_EXITED,
 		.notify = (uint8_t)exit_signal,
 		.adopted = adopted != 0,
+		.clone = clone != 0,
 	};
 	child_event_publish(ppid, &event);
 }
@@ -111,7 +115,7 @@ void lxp_reparent_children(int ppid)
 	}
 }
 
-void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted)
+void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int clone)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
@@ -119,6 +123,19 @@ void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted)
 		.kind = LXP_CHILD_STOPPED,
 		.notify = LXP_SIGCHLD,
 		.adopted = adopted != 0,
+		.clone = clone != 0,
 	};
 	child_event_publish(ppid, &event);
+}
+
+int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
+{
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		const lxp_proc_t *p = lxp_slot_proc(slot);
+		if (p && p->alive && p->group && p->group->ppid == parent->group->tgid &&
+		    !p->group->adopted && (pid <= 0 || p->group->tgid == pid) &&
+		    lxp_wait_sees(options, p->group->exit_signal != LXP_SIGCHLD))
+			return 1;
+	}
+	return 0;
 }

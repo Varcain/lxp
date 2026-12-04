@@ -66,7 +66,8 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
 		proc->stop_sig = (uint8_t)sig;
 		proc->stop_r0 = 0;
 		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), ret);
-		lxp_notify_parent_stopped(proc->group->ppid, proc->pid, sig, proc->group->adopted);
+		lxp_notify_parent_stopped(proc->group->ppid, proc->pid, sig, proc->group->adopted,
+					  proc->group->exit_signal != LXP_SIGCHLD);
 		return;
 	}
 	if (action == LXP_SIGNAL_TERMINATE) {

@@ -1092,7 +1092,7 @@ static void test_reap_wakes_blocking_parent(void **state)
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, 0, &status);
 	g_lxp_rt.slots[0].host_state = SLOT_PARKED;
 
-	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42 << 8, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42 << 8, LXP_SIGCHLD, 0, 0);
 
 	/* Resumed once, returning the reaped pid; *status = WIFEXITED(42); child accounted. */
 	assert_int_equal(g_mock.resume_calls, 1);
@@ -1124,7 +1124,7 @@ static void test_reap_wakes_waiter_in_parent_thread_group(void **state)
 	set_child_wait(&g_lxp_rt.slots[1].proc, -1, 0, &status);
 	g_lxp_rt.slots[1].host_state = SLOT_PARKED;
 
-	lxp_reap_to_parent(10, 17, 9 << 8, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(10, 17, 9 << 8, LXP_SIGCHLD, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_sidx, 1);
@@ -1147,7 +1147,7 @@ static void test_reap_signaled_child_status(void **state)
 	g_lxp_rt.slots[0].runnable = 1; /* coordinator has not yet suspended the parked waiter */
 	g_lxp_rt.slots[0].host_state = SLOT_RUNNING;
 
-	lxp_reap_to_parent(1, 7, LXP_SIGTERM, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(1, 7, LXP_SIGTERM, LXP_SIGCHLD, 0, 0);
 
 	assert_int_equal(status, 15); /* low 7 bits = the signal */
 	assert_int_equal(g_mock.park_calls, 1);
@@ -1219,7 +1219,7 @@ static void test_reap_specific_pid_not_woken(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 2;
 	set_child_wait(&g_lxp_rt.slots[0].proc, 9, 0, &status);
 
-	lxp_reap_to_parent(1, 7, 0, LXP_SIGCHLD, 0); /* pid 7 exits, not 9 */
+	lxp_reap_to_parent(1, 7, 0, LXP_SIGCHLD, 0, 0); /* pid 7 exits, not 9 */
 
 	/* Not resumed; the zombie is queued and SIGCHLD raised; still one live child left. */
 	assert_int_equal(g_mock.resume_calls, 0);
@@ -1307,11 +1307,11 @@ static void test_adopted_children_keep_init_child_budget(void **state)
 
 	for (int s = 1; s <= LXP_MAX_CHILD + 1; s++) {
 		lxp_proc_t *orphan = &g_lxp_rt.slots[s].proc;
-		lxp_reap_to_parent(1, orphan->pid, 0, LXP_SIGCHLD, orphan->group->adopted);
+		lxp_reap_to_parent(1, orphan->pid, 0, LXP_SIGCHLD, orphan->group->adopted, 0);
 	}
 	assert_int_equal(init->group->child_count, 0);
 	assert_int_equal(init->group->live_children, 1);
-	lxp_reap_to_parent(1, 5, 0, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(1, 5, 0, LXP_SIGCHLD, 0, 0);
 	assert_int_equal(init->group->child_count, 1);
 	assert_int_equal(init->group->child_pid[0], 5);
 	assert_int_equal(init->group->live_children, 0);
@@ -1434,6 +1434,88 @@ static void test_clone_exit_signal_reaches_parent(void **state)
 	assert_int_equal(main_thread->pending_sigs, 0);
 }
 
+static long wait_nohang(lxp_proc_t *proc, int pid, unsigned options)
+{
+	return lxp_syscall(proc, LXP_NR_wait4, pid, 0, (long)(options | LXP_WNOHANG), 0, 0, 0);
+}
+
+static void exit_slot(int slot, int code)
+{
+	(void)lxp_syscall(&g_lxp_rt.slots[slot].proc, LXP_NR_exit_group, code, 0, 0, 0, 0, 0);
+	lxp_primary_slot_clear(slot);
+	(void)lxp_handle_exit(slot);
+}
+
+/* wait4 sees a child cloned with an exit signal other than SIGCHLD (LinuxThreads' manager)
+ * only with __WCLONE, any other child only without it, and both with __WALL. With no such
+ * child, or for a pid that is not one, it fails with ECHILD instead of waiting. */
+static void test_wait_selects_clone_children(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *main_thread = &g_lxp_rt.slots[0].proc;
+	int m = clone_thread_like(0, 0, 20);
+	(void)clone_thread_like(m, 33, 21); /* the manager's child */
+
+	assert_int_equal(wait_nohang(main_thread, -1, 0), -LXP_ECHILD);
+	assert_int_equal(lxp_syscall(main_thread, LXP_NR_wait4, -1, 0, 0, 0, 0, 0), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(main_thread, 20, 0), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(main_thread, -1, LXP_WCLONE), 0);
+	assert_int_equal(wait_nohang(main_thread, 20, LXP_WCLONE), 0);
+	assert_int_equal(wait_nohang(main_thread, -1, LXP_WALL), 0);
+	assert_int_equal(wait_nohang(main_thread, 21, LXP_WALL), -LXP_ECHILD);
+
+	(void)clone_thread_like(0, LXP_SIGCHLD, 22);
+	assert_int_equal(wait_nohang(main_thread, -1, 0), 0);
+	assert_int_equal(wait_nohang(main_thread, 22, LXP_WCLONE), -LXP_ECHILD);
+
+	/* A stop notice follows the same rule. */
+	lxp_deliver_signal_parked(m, &g_lxp_rt.slots[m].proc, LXP_SIGSTOP, 0);
+	assert_int_equal(main_thread->group->child_count, 1);
+	assert_int_equal(wait_nohang(main_thread, -1, LXP_WUNTRACED), 0);
+	assert_int_equal(wait_nohang(main_thread, -1, LXP_WUNTRACED | LXP_WCLONE), 20);
+}
+
+/* An exited clone child stays queued past a wait4 without __WCLONE, which reaps the
+ * other children around it. */
+static void test_wait_reaps_clone_zombie_only_with_wclone(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *main_thread = &g_lxp_rt.slots[0].proc;
+	exit_slot(clone_thread_like(0, LXP_SIGCHLD, 21), 1);
+	exit_slot(clone_thread_like(0, 0, 20), 2);
+	exit_slot(clone_thread_like(0, LXP_SIGCHLD, 22), 3);
+	assert_int_equal(main_thread->group->child_count, 3);
+
+	assert_int_equal(wait_nohang(main_thread, -1, 0), 21);
+	assert_int_equal(wait_nohang(main_thread, -1, 0), 22);
+	assert_int_equal(wait_nohang(main_thread, -1, 0), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(main_thread, 20, 0), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(main_thread, -1, LXP_WALL), 20);
+	assert_int_equal(main_thread->group->child_count, 0);
+}
+
+/* A parent blocked in wait4 is woken only by the exit of a child its options select. */
+static void test_blocked_wait_ignores_clone_child_exit(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *main_thread = &g_lxp_rt.slots[0].proc;
+	int m = clone_thread_like(0, 0, 20);
+	int c = clone_thread_like(0, LXP_SIGCHLD, 21);
+	int status = -1;
+	set_child_wait(main_thread, -1, 0, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+
+	exit_slot(m, 1);
+	assert_int_equal(main_thread->wait.kind, LXP_WAIT_CHILD);
+	assert_int_equal(main_thread->group->child_count, 1);
+	exit_slot(c, 2);
+	assert_int_equal(main_thread->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(status, 2 << 8);
+}
+
 /* Init adopts a child whatever its exit signal and gets SIGCHLD for it. */
 static void test_adopted_clone_child_raises_sigchld_in_init(void **state)
 {
@@ -1446,11 +1528,14 @@ static void test_adopted_clone_child_raises_sigchld_in_init(void **state)
 	init->group->live_children = 1;
 	int m = clone_thread_like(1, 0, 20);
 	lxp_proc_t *manager = &g_lxp_rt.slots[m].proc;
+	int main_pid = main_thread->pid;
 
 	assert_int_equal(lxp_intent_exit(main_thread, 0), LXP_OK);
 	lxp_primary_slot_clear(1);
 	(void)lxp_handle_exit(1);
 	assert_true(manager->group->adopted);
+	assert_int_equal(wait_nohang(init, -1, LXP_WALL), main_pid);
+	assert_int_equal(wait_nohang(init, -1, LXP_WALL), -LXP_ECHILD); /* not the orphan */
 
 	init->pending_sigs = 0;
 	assert_int_equal(lxp_intent_exit(manager, 0), LXP_OK);
@@ -1487,6 +1572,8 @@ static void test_exec_resets_exit_signal(void **state)
 	assert_false(parent->pending_sigs & lxp_sig_bit(33));
 	assert_int_equal(parent->group->child_count, 1);
 	assert_int_equal(parent->group->child_status[0], 127 << 8);
+	int pid = parent->group->child_pid[0];
+	assert_int_equal(wait_nohang(parent, -1, 0), pid); /* no longer a clone child */
 }
 
 /* fork() and vfork() are clone(SIGCHLD). */
@@ -1516,7 +1603,7 @@ static void test_reap_queues_zombie(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	/* No CHILD wait: the parent is off in select()/poll(), not blocking in wait4. */
 
-	lxp_reap_to_parent(1, 7, 3 << 8, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(1, 7, 3 << 8, LXP_SIGCHLD, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 1);
@@ -1540,7 +1627,7 @@ static void test_reap_vfork_parent_suppresses_sigchld(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	/* No CHILD wait: just resumed from vfork, about to wait4() the child. */
 
-	lxp_reap_to_parent(1, 7, 127 << 8, /*exit_signal=*/0, 0);
+	lxp_reap_to_parent(1, 7, 127 << 8, /*exit_signal=*/0, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count,
@@ -1562,7 +1649,7 @@ static void test_reap_zombie_queue_full(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = LXP_MAX_CHILD + 1;
 	g_lxp_rt.slots[0].proc.group->child_count = LXP_MAX_CHILD; /* already full */
 
-	lxp_reap_to_parent(1, 99, 0, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(1, 99, 0, LXP_SIGCHLD, 0, 0);
 
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count,
 			 LXP_MAX_CHILD); /* clamped, no overrun */
@@ -1577,7 +1664,7 @@ static void test_reap_unknown_parent(void **state)
 	g_lxp_rt.slots[0].proc.alive = 1;
 	g_lxp_rt.slots[0].proc.pid = 1;
 
-	lxp_reap_to_parent(/*ppid*/ 42, 7, 0, LXP_SIGCHLD, 0); /* no proc has pid 42 */
+	lxp_reap_to_parent(/*ppid*/ 42, 7, 0, LXP_SIGCHLD, 0, 0); /* no proc has pid 42 */
 
 	assert_int_equal(g_mock.resume_calls, 0);
 	assert_int_equal(g_mock.abort_calls, 0);
@@ -2205,6 +2292,9 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_process_death_hands_children_to_init, reset_state),
 		cmocka_unit_test_setup(test_adopted_children_keep_init_child_budget, reset_state),
 		cmocka_unit_test_setup(test_clone_exit_signal_reaches_parent, reset_state),
+		cmocka_unit_test_setup(test_wait_selects_clone_children, reset_state),
+		cmocka_unit_test_setup(test_wait_reaps_clone_zombie_only_with_wclone, reset_state),
+		cmocka_unit_test_setup(test_blocked_wait_ignores_clone_child_exit, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_pids, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_overflow_pid, reset_state),
 		cmocka_unit_test_setup(test_vfork_skips_kernel_pids, reset_state),

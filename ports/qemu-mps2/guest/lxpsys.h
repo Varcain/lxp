@@ -97,6 +97,8 @@ static inline long sys_execve(const char *path, char *const argv[], char *const 
 {
 	return lxp_svc3(11, (long)path, (long)argv, (long)envp);
 }
+/* wait4 option for a child cloned with an exit signal other than SIGCHLD. */
+#define __WCLONE ((int)0x80000000u)
 static inline long sys_wait4(int pid, int *status, int opts, void *rusage)
 {
 	return lxp_svc4(114, pid, (long)status, opts, (long)rusage);

@@ -30,6 +30,8 @@ long lxp_random_fill_guest(void *buf, size_t count, int unavailable_errno);
  * The process table remains owned by the run core; tty subsystems use this
  * narrow operation instead of enumerating tasks. Returns recipients signalled. */
 int lxp_signal_process_group(int pgid, int sig);
+/* Whether @p parent has a live child that wait4(@p pid, ..., @p options) could wait for. */
+int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options);
 
 /* Console input discipline (src/run/lxp_console_input.c), driven by the console tty's
  * termios. The coordinator's ^C/^Z check reads input while no guest is reading the
