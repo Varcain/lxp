@@ -642,6 +642,88 @@ static void test_exec_commit_failure_contains_only_transitioning_guest(void **st
 	assert_int_equal(lxp_validate_world(&error), LXP_OK);
 }
 
+/* Process 10, a child of process 5 (slot 0) that has another live child, runs its
+ * leader in slot 1 and thread 11 in slot 2. */
+static void make_threaded_child(void)
+{
+	for (int s = 0; s < 3; s++)
+		make_valid_running_slot(s, s);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc, *leader = &g_lxp_rt.slots[1].proc;
+	lxp_proc_t *thread = &g_lxp_rt.slots[2].proc;
+	parent->pid = parent->group->tgid = 5;
+	parent->group->live_children = 2;
+	leader->pid = leader->group->tgid = 10;
+	leader->group->ppid = 5;
+	lxp_proc_group_put(thread);
+	assert_int_equal(lxp_proc_group_fork(thread, leader, LXP_CLONE_THREAD, 11), 0);
+	thread->pid = 11;
+}
+
+static void exec_fails_after_commit(int slot)
+{
+	uint8_t image[128];
+	assert_int_equal(lxp_coordinator_park_slot(slot), LXP_OK);
+	struct exec_txn tx;
+	lxp_exec_txn_init(&tx, slot);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	g_lxp_lifecycle_failpoint = LXP_FAIL_EXEC_COMMITTED;
+	assert_true(lxp_exec_txn_commit(&tx) < 0);
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
+}
+
+/* Process 5 gets one SIGCHLD and one 127 record, for process 10. */
+static void assert_threaded_child_reaped_127(void)
+{
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(parent->group->child_count, 1);
+	assert_int_equal(parent->group->child_pid[0], 10);
+	assert_int_equal(parent->group->child_status[0], 127 << 8);
+	assert_int_equal(parent->group->live_children, 1);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+}
+
+/* An exec that fails after its commit stopped a peer thread: the process ends, and is
+ * reported, only when that peer's exit is reaped too. */
+static void check_threaded_exec_failure(int exec_slot, int peer_slot)
+{
+	make_threaded_child();
+	exec_fails_after_commit(exec_slot);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	assert_false(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(parent->group->child_count, 0);
+	assert_int_equal(g_lxp_rt.slots[peer_slot].proc.intent.kind, LXP_INTENT_EXIT);
+	lxp_primary_slot_clear(peer_slot);
+	(void)lxp_handle_exit(peer_slot);
+	assert_threaded_child_reaped_127();
+}
+
+static void test_thread_exec_failure_reports_process_once(void **state)
+{
+	(void)state;
+	check_threaded_exec_failure(2, 1);
+}
+
+static void test_leader_exec_failure_reports_process_once(void **state)
+{
+	(void)state;
+	check_threaded_exec_failure(1, 2);
+}
+
+/* The leader is gone (a thread exit); the last thread's failed exec ends process 10. */
+static void test_last_thread_exec_failure_reports_tgid(void **state)
+{
+	(void)state;
+	make_threaded_child();
+	assert_int_equal(lxp_intent_exit(&g_lxp_rt.slots[1].proc, 0), LXP_OK);
+	lxp_primary_slot_clear(1);
+	(void)lxp_handle_exit(1);
+	exec_fails_after_commit(2);
+	assert_threaded_child_reaped_127();
+}
+
 static void test_image_publish_failpoints_release_every_owner(void **state)
 {
 	(void)state;
@@ -1936,6 +2018,9 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_exec_commit_failure_contains_only_transitioning_guest,
 				       reset_state),
+		cmocka_unit_test_setup(test_thread_exec_failure_reports_process_once, reset_state),
+		cmocka_unit_test_setup(test_leader_exec_failure_reports_process_once, reset_state),
+		cmocka_unit_test_setup(test_last_thread_exec_failure_reports_tgid, reset_state),
 		cmocka_unit_test_setup(test_image_publish_failpoints_release_every_owner,
 				       reset_state),
 		cmocka_unit_test_setup(

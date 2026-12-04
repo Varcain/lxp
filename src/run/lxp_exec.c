@@ -23,6 +23,7 @@ void lxp_exec_txn_init(struct exec_txn *tx, int slot)
 	tx->parent_ref = tx->old->vfork_parent;
 	tx->pid = tx->old->pid;
 	tx->tgid = tx->old->group->tgid;
+	tx->group = tx->old->group;
 	tx->ppid = tx->old->group->ppid;
 	tx->adopted = tx->old->group->adopted;
 	tx->image_index = tx->old->exec_file_idx;
@@ -216,8 +217,11 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	memcpy(report.comm, tx->comm, sizeof(report.comm));
 	exec_txn_resume_parent(tx);
 	lxp_notify_guest_exit(tx->slot, &report);
-	lxp_reap_to_parent(tx->ppid, tx->pid, lxp_encode_wstatus(127, 0),
-			   lxp_slot_ref_is_current(tx->parent_ref) ? 0 : LXP_SIGCHLD, tx->adopted);
+	/* Peers stopped at the commit report the process exit as the last one goes. */
+	if (lxp_thread_group_live_count(tx->group) == 0)
+		lxp_reap_to_parent(tx->ppid, tx->tgid, lxp_encode_wstatus(127, 0),
+				   lxp_slot_ref_is_current(tx->parent_ref) ? 0 : LXP_SIGCHLD,
+				   tx->adopted);
 }
 
 /*

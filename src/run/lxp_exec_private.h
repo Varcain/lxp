@@ -33,6 +33,7 @@ struct exec_txn {
 	lxp_fs_context_t *saved_fs;
 	lxp_sighand_t *old_sighand;
 	lxp_thread_group_t *saved_group;
+	lxp_thread_group_t *group; /* identity only: may be back in the pool by the failure report */
 	enum exec_txn_phase phase;
 	int slot;
 	int pid;
