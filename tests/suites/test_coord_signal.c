@@ -1101,6 +1101,52 @@ static void test_armed_alarm_keeps_a_paused_run_busy(void **state)
 	assert_int_equal(scan.next_deadline_us, 10000000);
 }
 
+/* SIGKILL and SIGSTOP cannot be caught or ignored: rt_sigaction refuses a new action for
+ * them without touching the table, but still reports their default one. */
+static void test_sigaction_refuses_sigkill_and_sigstop(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	p->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
+	uint32_t *act = (uint32_t *)(void *)g_mock_regions[0];
+	uint32_t *oact = act + 4;
+	p->sighand->restorer = 0x9999u;
+
+	const int sigs[] = {LXP_SIGKILL, LXP_SIGSTOP, LXP_SIGKILL};
+	const uint32_t handlers[] = {0x1234u, LXP_SIG_IGN, LXP_SIG_DFL};
+	for (int i = 0; i < 3; i++) {
+		act[0] = handlers[i];
+		act[1] = LXP_SA_RESTART;
+		act[2] = 0x5678u;
+		oact[0] = 0xffu;
+		assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, sigs[i], (long)(uintptr_t)act,
+					     (long)(uintptr_t)oact, 0, 0, 0),
+				 -LXP_EINVAL);
+		assert_int_equal(p->sighand->handler[sigs[i]], LXP_SIG_DFL);
+		assert_int_equal(p->sighand->restorer, 0x9999u);
+		assert_false(p->sighand->restart & lxp_sig_bit(sigs[i]));
+		assert_int_equal(oact[0], 0xffu); /* not written on failure */
+		assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, sigs[i], 0,
+					     (long)(uintptr_t)oact, 0, 0, 0),
+				 0);
+		assert_int_equal(oact[0], LXP_SIG_DFL);
+	}
+
+	/* As on Linux: a bad act faults first, and the refusal precedes a bad oact. */
+	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGKILL, 0x10, 0, 0, 0, 0),
+			 -LXP_EFAULT);
+	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGKILL, (long)(uintptr_t)act,
+				     0x10, 0, 0, 0),
+			 -LXP_EINVAL);
+	act[0] = 0x1234u; /* an ordinary signal still installs */
+	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGTERM, (long)(uintptr_t)act, 0,
+				     0, 0, 0),
+			 0);
+	assert_int_equal(p->sighand->handler[LXP_SIGTERM], 0x1234u);
+}
+
 int test_coord_signal_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1153,6 +1199,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
 #endif
 		cmocka_unit_test_setup(test_pending_deliverable, reset_state),
+		cmocka_unit_test_setup(test_sigaction_refuses_sigkill_and_sigstop, reset_state),
 		cmocka_unit_test_setup(test_stopped_wait_completion_is_retained_until_sigcont,
 				       reset_state),
 	};

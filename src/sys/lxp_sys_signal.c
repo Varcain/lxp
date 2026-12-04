@@ -25,6 +25,9 @@ long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 	uint32_t act[3];
 	if (uact && lxp_copy_from_guest(proc, act, uact, sizeof(act)) != 0)
 		return -LXP_EFAULT;
+	/* As on Linux, SIGKILL and SIGSTOP keep their default action; only reading it is allowed. */
+	if (uact && (sig == LXP_SIGKILL || sig == LXP_SIGSTOP))
+		return -LXP_EINVAL;
 	if (uoact && !lxp_guest_access_ok(proc, (void *)uoact, sizeof(act), 1))
 		return -LXP_EFAULT;
 	uint32_t oflags = (lxp_sig_restarts(proc, sig) ? LXP_SA_RESTART : 0u) |
