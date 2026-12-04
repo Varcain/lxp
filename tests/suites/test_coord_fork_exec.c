@@ -521,6 +521,83 @@ static void test_exec_stale_snapshot_contains_vfork_pair(void **state)
 	assert_int_equal(lxp_validate_world(&error), LXP_OK);
 }
 
+/* Parent slot 0 suspended in vfork() with one other live child; the vfork child,
+ * pid 2, runs in slot 1 and has overwritten a byte of the parent's data. */
+static void make_vfork_pair(void)
+{
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	parent->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
+	parent->stack_lo = (uintptr_t)g_mock_regions[0] + 128u;
+	lxp_proc_child_discard(&g_lxp_rt.slots[1].proc);
+	g_mock_regions[0][5] = 0x11;
+	struct fork_txn fork;
+	assert_int_equal(lxp_fork_txn_prepare(&fork, 0, 1, LXP_SIGCHLD, 2), LXP_OK);
+	assert_int_equal(lxp_fork_txn_count_child(&fork), LXP_OK);
+	fork.child->vfork_parent = fork.parent_ref;
+	assert_int_equal(lxp_fork_txn_snapshot(&fork, (uintptr_t)g_mock_regions[0] + 192u), LXP_OK);
+	assert_int_equal(lxp_fork_txn_publish(&fork), LXP_OK);
+	assert_int_equal(lxp_fork_txn_commit(&fork), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	g_lxp_rt.slots[1].host_state = SLOT_RUNNING;
+	g_lxp_rt.slots[1].runnable = 1;
+	g_mock_regions[0][5] = 0xee;
+	parent->group->live_children++;
+	assert_int_equal(parent->group->live_children, 2);
+	g_mock.resume_calls = 0;
+}
+
+/* The parent's data is restored and it returns from vfork() once with the child's
+ * pid, with one 127 record (LXP's status for a failed exec). LXP raises no SIGCHLD
+ * for a parent resumed from vfork (Linux queues it and delivers it as vfork
+ * returns) so the wait4 the parent issues next is not interrupted. */
+static void assert_vfork_parent_reaped_127(void)
+{
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, 2);
+	assert_false(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(parent->group->child_count, 1);
+	assert_int_equal(parent->group->child_pid[0], 2);
+	assert_int_equal(parent->group->child_status[0], 127 << 8);
+	assert_int_equal(parent->group->live_children, 1);
+	assert_int_equal(g_mock_regions[0][5], 0x11);
+	assert_false(g_lxp_rt.slots[1].proc.alive);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+}
+
+static void test_vfork_child_exec_failure_after_commit_resumes_parent(void **state)
+{
+	(void)state;
+	make_vfork_pair();
+	uint8_t image[128];
+	struct exec_txn tx;
+	lxp_exec_txn_init(&tx, 1);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	g_lxp_lifecycle_failpoint = LXP_FAIL_EXEC_COMMITTED;
+	assert_true(lxp_exec_txn_commit(&tx) < 0);
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
+	assert_vfork_parent_reaped_127();
+}
+
+/* A shell's "command not found": the vfork child calls _exit(127) before exec. */
+static void test_vfork_child_exit_before_exec_resumes_parent(void **state)
+{
+	(void)state;
+	make_vfork_pair();
+	lxp_proc_t *child = &g_lxp_rt.slots[1].proc;
+	assert_int_equal(lxp_intent_exit(child, 1), LXP_OK);
+	child->exit_status = 127;
+	lxp_primary_slot_clear(1);
+	(void)lxp_handle_exit(1);
+	assert_vfork_parent_reaped_127();
+}
+
 /* An exec that fails after its commit point ends only the transitioning process; its
  * child (slot 2) keeps running and goes to init. The exec runs in a non-leader thread of
  * a process init (slot 1) adopted, so init gets SIGCHLD but no exit record. */
@@ -1853,6 +1930,10 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_exec_rejects_unloadable_image_without_free_region,
 				       reset_state),
 		cmocka_unit_test_setup(test_exec_stale_snapshot_contains_vfork_pair, reset_state),
+		cmocka_unit_test_setup(test_vfork_child_exec_failure_after_commit_resumes_parent,
+				       reset_state),
+		cmocka_unit_test_setup(test_vfork_child_exit_before_exec_resumes_parent,
+				       reset_state),
 		cmocka_unit_test_setup(test_exec_commit_failure_contains_only_transitioning_guest,
 				       reset_state),
 		cmocka_unit_test_setup(test_image_publish_failpoints_release_every_owner,
