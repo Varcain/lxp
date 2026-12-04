@@ -15,7 +15,9 @@
 #include <stdint.h>
 #include <string.h>
 
-static uint8_t g_buf[8192] __attribute__((aligned(16)));
+/* Room for every tracked 1-byte block (header + payload) with bytes to spare. */
+static uint8_t g_buf[8192 + LXP_ARENA_MAX_MAPPINGS * 2 * LXP_ARENA_ALIGN]
+	__attribute__((aligned(16)));
 
 static int aligned16(const void *p)
 {
@@ -286,6 +288,29 @@ static void test_arena_tracked_extent_limit(void **s)
 	assert_int_equal(lxp_arena_used(&a), 0);
 }
 
+/* uClibc's NOMMU malloc grows its heap one 4 KiB mmap at a time, so both the
+ * dynamic pool and the static-program arena must run out of bytes before they
+ * run out of mapping records. */
+static void fill_with_pages(size_t size)
+{
+	static uint8_t pool[LXP_DYN_POOL_SIZE > LXP_PROG_ARENA_SIZE ? LXP_DYN_POOL_SIZE
+								    : LXP_PROG_ARENA_SIZE]
+		__attribute__((aligned(16)));
+	static lxp_arena_t a;
+	assert_int_equal(lxp_arena_init(&a, pool, size), LXP_OK);
+	while (lxp_arena_alloc_tracked(&a, 4096))
+		;
+	/* Less than one more 4 KiB block and its 16-byte header remains. */
+	assert_true(lxp_arena_capacity(&a) - lxp_arena_used(&a) < 4096 + LXP_ARENA_ALIGN);
+}
+
+static void test_arena_pool_pages_fit_mapping_table(void **s)
+{
+	(void)s;
+	fill_with_pages(LXP_DYN_POOL_SIZE);
+	fill_with_pages(LXP_PROG_ARENA_SIZE);
+}
+
 int test_arena_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -301,6 +326,7 @@ int test_arena_run(void)
 		cmocka_unit_test(test_arena_tracked_extent),
 		cmocka_unit_test(test_arena_realloc_tracked_extent),
 		cmocka_unit_test(test_arena_tracked_extent_limit),
+		cmocka_unit_test(test_arena_pool_pages_fit_mapping_table),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }

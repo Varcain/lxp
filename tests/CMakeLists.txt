@@ -62,6 +62,11 @@ target_include_directories(lxp_test_stub PRIVATE
 target_compile_definitions(lxp_test_stub PRIVATE LXP_RESOURCE_POOL_COUNT=64)
 lxp_feature_definitions(lxp_test_stub PRIVATE
   DEV BLOCK PTY NET NETFS NETFS_EXEC FS DEV_FB DEV_DMA2D DEV_INPUT FPU_CONTEXT RT_METRICS)
+# A small dynamic pool and a program arena above the 512 KiB default pool, so
+# test_arena checks that the mapping table follows the larger arena. Only
+# test_arena reads these sizes in this binary.
+target_compile_definitions(lxp_test_stub PRIVATE
+  LXP_DYN_POOL_SIZE=0x10000u LXP_PROG_ARENA_SIZE=0x200000u)
 
 target_link_libraries(lxp_test_stub PRIVATE cmocka-static pthread rt m)
 
