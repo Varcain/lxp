@@ -803,6 +803,7 @@ struct fdpic_layout {
 	uint32_t dyn_size;
 	uint32_t interp_off;	/* PT_INTERP path offset in the image */
 	uint32_t interp_size;	/* its size including the NUL; 0 without PT_INTERP */
+	int needed;		/* the dynamic table lists a DT_NEEDED */
 };
 
 static int fdpic_layout_parse(const void *image, size_t image_size, size_t region_size,
@@ -887,6 +888,7 @@ static int fdpic_layout_parse(const void *image, size_t image_size, size_t regio
 		return LXP_ERR_NO_MEMORY;
 
 	uint32_t rel_sz = 0, rel_ent = 8;
+	int needed = 0;
 	if (dyn_vaddr != 0u) {
 		if (rw_lo == UINT32_MAX || dyn_vaddr < rw_lo ||
 		    (uint64_t)dyn_vaddr + dyn_sz > rw_hi)
@@ -904,6 +906,8 @@ static int fdpic_layout_parse(const void *image, size_t image_size, size_t regio
 				rel_sz = val;
 			else if (tag == ELF_DT_RELENT)
 				rel_ent = val;
+			else if (tag == ELF_DT_NEEDED)
+				needed = 1;
 		}
 	}
 	if (rel_sz != 0u && rel_ent < 8u)
@@ -929,6 +933,7 @@ static int fdpic_layout_parse(const void *image, size_t image_size, size_t regio
 	out->dyn_size = dyn_sz;
 	out->interp_off = interp_off;
 	out->interp_size = interp_sz;
+	out->needed = needed;
 	return LXP_OK;
 }
 
@@ -937,6 +942,15 @@ int lxp_loader_validate_fdpic(const void *image, size_t image_size, size_t regio
 {
 	struct fdpic_layout layout;
 	return fdpic_layout_parse(image, image_size, region_size, copy_text, &layout);
+}
+
+const char *lxp_loader_fdpic_interp(const void *image, size_t image_size)
+{
+	struct fdpic_layout layout;
+	if (fdpic_layout_parse(image, image_size, SIZE_MAX, 0, &layout) != LXP_OK || !layout.needed)
+		return NULL;
+	return layout.interp_size ? (const char *)image + layout.interp_off
+				  : LXP_FDPIC_DEFAULT_INTERP;
 }
 
 int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size, void *region,

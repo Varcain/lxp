@@ -34,6 +34,7 @@
 #include "lxp_loader.h"
 #include "lxp/lxp_net_ops.h"
 #include "proc/lxp_proc.h"
+#include "sys/lxp_sys.h"
 #include "lxp/lxp_types.h"
 #include "lxp_provider.h"
 
@@ -1519,6 +1520,9 @@ long lxp_netfs_retry(lxp_proc_t *p)
 		if (lxp_loader_validate_fdpic(g_exec_buf, g_exec_size, LXP_PROG_REGION_SIZE, 1) !=
 		    LXP_OK)
 			return -LXP_ENOEXEC;
+		long ir = lxp_sys_exec_interp_check(p, g_exec_buf, g_exec_size);
+		if (ir < 0)
+			return ir;
 		/* The ELF is staged and validated: complete this wait before publishing
 		 * the EXEC intent. Returning 0 with that intent tells the run loop not
 		 * to resume the old image. */

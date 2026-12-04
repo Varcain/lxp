@@ -157,6 +157,27 @@ static long exec_stage_copy(lxp_proc_t *p, const uint8_t *image, size_t size)
 	return 0;
 }
 
+/* Linux opens a dynamic program's interpreter before the exec's point of no return, so a
+ * missing or unusable one fails execve with the caller intact. The commit loads it from the
+ * rootfs, so look it up there. */
+long lxp_sys_exec_interp_check(const lxp_proc_t *p, const uint8_t *image, size_t size)
+{
+	const char *interp = lxp_loader_fdpic_interp(image, size);
+	if (!interp)
+		return 0;
+	int idx = lxp_fs_follow(p, lxp_fs_lookup(p, interp));
+	if (idx < 0)
+		return -LXP_ENOENT;
+	const lxp_file_t *ld = &p->fs[idx];
+	if ((lxp_file_mode(ld) & LXP_S_IFMT) == LXP_S_IFLNK) /* out of symlink hops */
+		return -LXP_ELOOP;
+	if (!ld->data || (lxp_file_mode(ld) & LXP_S_IFMT) == LXP_S_IFDIR)
+		return -LXP_EACCES;
+	if (lxp_loader_validate_fdpic(ld->data, ld->size, LXP_PROG_REGION_SIZE, 0) != LXP_OK)
+		return -LXP_ELIBBAD;
+	return 0;
+}
+
 static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char *const envp[])
 {
 	if (!path)
@@ -245,6 +266,9 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 	 * script); a fetched remote image is checked when its fetch completes. */
 	if (lxp_loader_abi_incompatible(image, image_size))
 		return -LXP_ENOEXEC;
+	long ir = lxp_sys_exec_interp_check(p, image, image_size);
+	if (ir < 0)
+		return ir;
 	if (idx < 0) {
 		long sr = exec_stage_copy(p, image, image_size);
 		if (sr < 0)

@@ -86,10 +86,12 @@ struct mnode {
 	int parent;
 };
 static uint8_t g_prog[LXP_MOCK_FDPIC_SIZE];
+static uint8_t g_dynprog[LXP_MOCK_FDPIC_DYN_SIZE];
 
 static void build_mock_fdpic(void)
 {
 	lxp_mock_fdpic(g_prog);
+	lxp_mock_fdpic_dynamic(g_dynprog, "/lib/ld-missing.so", 1);
 }
 
 static const struct mnode g_tree[] = {
@@ -104,7 +106,8 @@ static const struct mnode g_tree[] = {
 	 sizeof("\x7f"
 		"ELFbad") -
 		 1,
-	 0}, /* 5 */
+	 0},						 /* 5 */
+	{"dynprog", 0, g_dynprog, sizeof(g_dynprog), 0}, /* 6 */
 };
 #define NTREE ((int)(sizeof(g_tree) / sizeof(g_tree[0])))
 
@@ -705,6 +708,11 @@ static void test_netfs_browse(void **state)
 				 -LXP_ENOEXEC);
 		assert_int_equal(lxp_syscall(&xp, LXP_NR_fcntl64, pfds[0], LXP_F_GETFD, 0, 0, 0, 0),
 				 LXP_FD_CLOEXEC);
+		/* A dynamic program needs its interpreter in the rootfs. */
+		assert_int_equal(call_pump(&xp, LXP_NR_execve, (long)(uintptr_t) "/mnt/pi/dynprog",
+					   (long)(uintptr_t)xargv, 0, 0, 0, 0),
+				 -LXP_ENOENT);
+		assert_int_equal(xp.intent.kind, LXP_INTENT_NONE);
 		assert_int_equal(call_pump(&xp, LXP_NR_execve, (long)(uintptr_t)"/mnt/pi/prog",
 					   (long)(uintptr_t)xargv, 0, 0, 0, 0),
 				 0);

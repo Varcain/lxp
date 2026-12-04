@@ -16,6 +16,7 @@
 #include "lxp_guest.h"
 #include "lxp_syscall.h"
 #include "fs/lxp_tty.h"
+#include "../framework/lxp_mock_fdpic.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1151,6 +1152,77 @@ static void test_lnx_execve(void **state)
 			 -LXP_EACCES);
 }
 
+/* Linux opens a dynamic program's interpreter before the exec's point of no return,
+ * so a missing one fails execve with the caller's close-on-exec fds still open. */
+static void test_lnx_exec_checks_interpreter(void **state)
+{
+	(void)state;
+	static uint8_t dyn[LXP_MOCK_FDPIC_DYN_SIZE], dflt[LXP_MOCK_FDPIC_DYN_SIZE];
+	static uint8_t stat[LXP_MOCK_FDPIC_DYN_SIZE], ld[LXP_MOCK_FDPIC_SIZE];
+	lxp_mock_fdpic_dynamic(dyn, "/lib/ld-x.so", 1);
+	lxp_mock_fdpic_dynamic(dflt, NULL, 1);
+	lxp_mock_fdpic_dynamic(stat, "/lib/ld-x.so", 0);
+	lxp_mock_fdpic(ld);
+	static const uint8_t to_bad[] = "ld-bad.so", to_real[] = "ld-real.so";
+	static const uint8_t to_loop[] = "loop", to_ldx[] = "ld-x.so", script[] = "#!/bin/dyn\n";
+	/* Each case renames one of fs[6..9] to /lib/ld-x.so. */
+	lxp_file_t fs[] = {
+		{.path = "/bin/dyn", .data = dyn, .size = sizeof(dyn)},
+		{.path = "/bin/dflt", .data = dflt, .size = sizeof(dflt)},
+		{.path = "/bin/stat", .data = stat, .size = sizeof(stat)},
+		{.path = "/lib/ld-real.so", .data = ld, .size = sizeof(ld)},
+		{.path = "/lib/ld-bad.so", .data = k_elf, .size = sizeof(k_elf)},
+		{.path = "/lib", .mode = LXP_S_IFDIR},
+		{.path = "/lib/ld-x.so", .mode = LXP_S_IFDIR},
+		{.path = "/lib/unused", .data = to_bad, .size = 9, .mode = LXP_S_IFLNK},
+		{.path = "/lib/unused", .data = to_real, .size = 10, .mode = LXP_S_IFLNK},
+		{.path = "/lib/unused", .data = to_loop, .size = 4, .mode = LXP_S_IFLNK},
+		{.path = "/lib/loop", .data = to_ldx, .size = 7, .mode = LXP_S_IFLNK},
+		{.path = "/bin/script", .data = script, .size = sizeof(script) - 1},
+	};
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, fs, (int)(sizeof(fs) / sizeof(fs[0])));
+	int pfd[2];
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_pipe2, (long)(uintptr_t)pfd, LXP_O_CLOEXEC, 0, 0, 0, 0), 0);
+	char *const argv[] = {"dyn", NULL};
+	const long vec = (long)(uintptr_t)argv;
+	const long dyn_path = (long)(uintptr_t) "/bin/dyn",
+		   dflt_path = (long)(uintptr_t) "/bin/dflt";
+
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_EACCES);
+	fs[6].path = "/lib/unused";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_ENOENT);
+	assert_int_equal(p.intent.kind, LXP_INTENT_NONE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, pfd[1], LXP_F_GETFD, 0, 0, 0, 0),
+			 LXP_FD_CLOEXEC);
+	/* Naming no interpreter means the default one, which is missing too. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), -LXP_ENOENT);
+	/* A #! script is checked against the program it runs. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t) "/bin/script", vec, 0, 0,
+				     0, 0),
+			 -LXP_ENOENT);
+	fs[9].path = "/lib/ld-x.so"; /* a two-link loop through /lib/loop */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_ELOOP);
+	fs[9].path = "/lib/unused";
+	fs[7].path = "/lib/ld-x.so";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_ELIBBAD);
+	/* A static program never loads the interpreter it names. */
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t) "/bin/stat", vec, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+	/* Symlinks to a loadable interpreter, as on target. */
+	fs[7].path = "/lib/unused";
+	fs[8].path = "/lib/ld-x.so";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+	fs[8].path = "/lib/ld-uClibc.so.0";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+}
+
 static void test_lnx_exit_and_unknown(void **state)
 {
 	(void)state;
@@ -1578,6 +1650,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_tmpfs_unlink_open),
 		cmocka_unit_test(test_lnx_getdents),
 		cmocka_unit_test(test_lnx_execve),
+		cmocka_unit_test(test_lnx_exec_checks_interpreter),
 		cmocka_unit_test(test_lnx_exit_and_unknown),
 		cmocka_unit_test(test_lnx_cpio),
 		cmocka_unit_test(test_lnx_user_ok),

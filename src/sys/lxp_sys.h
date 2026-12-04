@@ -131,6 +131,7 @@ long lxp_sys_rt_sigtimedwait_time64(lxp_proc_t *proc, const long a[6]);
 
 /* ---- exec (src/sys/lxp_sys_exec.c) ---- */
 long lxp_sys_execve(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_exec_interp_check(const lxp_proc_t *p, const uint8_t *image, size_t size);
 
 /* ---- sockets (src/net/lxp_net_sys.c) ---- */
 long lxp_sys_socket(lxp_proc_t *proc, const long a[6]);

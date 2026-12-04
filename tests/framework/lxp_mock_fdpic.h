@@ -47,4 +47,33 @@ static inline void lxp_mock_fdpic(uint8_t image[LXP_MOCK_FDPIC_SIZE])
 	lxp_mock_fdpic_put(image, 108, 6, 4);  /* PF_R | PF_W */
 }
 
+/* The executable grown into a dynamic one: a PT_DYNAMIC whose table lists DT_NEEDED
+ * (unless @p needed is 0) and, unless @p interp is NULL, a PT_INTERP naming @p interp
+ * (at most 35 bytes). */
+#define LXP_MOCK_FDPIC_DYN_SIZE 256u
+
+static inline void lxp_mock_fdpic_dynamic(uint8_t image[LXP_MOCK_FDPIC_DYN_SIZE],
+					  const char *interp, int needed)
+{
+	memset(image, 0, LXP_MOCK_FDPIC_DYN_SIZE);
+	lxp_mock_fdpic(image);
+	lxp_mock_fdpic_put(image, 44, interp ? 4 : 3, 2); /* phnum */
+	lxp_mock_fdpic_put(image, 88, 216, 4);		  /* data: the dynamic table */
+	lxp_mock_fdpic_put(image, 100, 16, 4);
+	lxp_mock_fdpic_put(image, 104, 32, 4);
+	lxp_mock_fdpic_put(image, 116, 2, 4); /* PT_DYNAMIC */
+	lxp_mock_fdpic_put(image, 120, 216, 4);
+	lxp_mock_fdpic_put(image, 124, 0x1000, 4);
+	lxp_mock_fdpic_put(image, 132, 16, 4);
+	lxp_mock_fdpic_put(image, 136, 16, 4);
+	if (interp) {
+		size_t len = strlen(interp) + 1u;
+		lxp_mock_fdpic_put(image, 148, 3, 4); /* PT_INTERP */
+		lxp_mock_fdpic_put(image, 152, 180, 4);
+		lxp_mock_fdpic_put(image, 164, (uint32_t)len, 4);
+		memcpy(image + 180, interp, len);
+	}
+	lxp_mock_fdpic_put(image, 216, needed ? 1u : 0u, 4); /* DT_NEEDED, then DT_NULL */
+}
+
 #endif /* LXP_MOCK_FDPIC_H */
