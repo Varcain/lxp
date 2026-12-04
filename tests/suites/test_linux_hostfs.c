@@ -521,6 +521,10 @@ static void test_hostfs_write_stat_and_chdir(void **state)
 	assert_true((g_open_flags & (LXP_FS_O_READ | LXP_FS_O_WRITE | LXP_FS_O_APPEND)) ==
 		    (LXP_FS_O_READ | LXP_FS_O_WRITE | LXP_FS_O_APPEND));
 	assert_int_equal(lxp_syscall(&proc, LXP_NR_write, fd, (long)(uintptr_t)"!", 1, 0, 0, 0), 1);
+	/* The provider fixed O_APPEND at open, so F_SETFL cannot clear it. */
+	assert_int_equal(lxp_syscall(&proc, LXP_NR_fcntl64, fd, LXP_F_SETFL, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&proc, LXP_NR_fcntl64, fd, LXP_F_GETFL, 0, 0, 0, 0),
+			 LXP_O_RDWR | LXP_O_APPEND);
 
 	uint8_t statbuf[104] = {0};
 	assert_int_equal(

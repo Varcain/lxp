@@ -827,6 +827,80 @@ static void test_maximum_descriptor_aliases_keep_last_reference_live(void **stat
 	lxp_fd_close_all(&children[LXP_NSLOT - 2]);
 }
 
+static long ap_open(lxp_proc_t *p, long flags)
+{
+	return lxp_syscall(p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/tmp/ap.txt", flags,
+			   0644, 0, 0);
+}
+
+static long ap_write(lxp_proc_t *p, long fd, const char *s)
+{
+	return lxp_syscall(p, LXP_NR_write, fd, (long)(uintptr_t)s, (long)strlen(s), 0, 0, 0);
+}
+
+static void ap_expect(lxp_proc_t *p, const char *want)
+{
+	char buf[32] = {0};
+	long fd = ap_open(p, LXP_O_RDONLY);
+	assert_true(fd >= 3);
+	lxp_syscall(p, LXP_NR_read, fd, (long)(uintptr_t)buf, sizeof(buf) - 1, 0, 0, 0);
+	lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	assert_string_equal(buf, want);
+}
+
+/* O_APPEND is a status flag: F_GETFL reports it, F_SETFL sets and clears it, and
+ * every write on it (after a seek, and a positioned one) lands at end of file. */
+static void tmpfs_append_flag(lxp_proc_t *p)
+{
+	long fd = ap_open(p, LXP_O_WRONLY | LXP_O_CREAT | LXP_O_TRUNC);
+	assert_int_equal(ap_write(p, fd, "hello"), 5);
+	lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+
+	/* uClibc's fdopen(fd, "a") sets O_APPEND on a descriptor opened without it. */
+	fd = ap_open(p, LXP_O_WRONLY);
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, fd, LXP_F_SETFL, LXP_O_APPEND, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, fd, LXP_F_GETFL, 0, 0, 0, 0),
+			 LXP_O_WRONLY | LXP_O_APPEND);
+	assert_int_equal(ap_write(p, fd, "!"), 1);
+	ap_expect(p, "hello!");
+	assert_int_equal(lxp_syscall(p, LXP_NR_lseek, fd, 0, LXP_SEEK_SET, 0, 0, 0), 0);
+	assert_int_equal(ap_write(p, fd, "?"), 1);
+	assert_int_equal(lxp_syscall(p, LXP_NR_lseek, fd, 0, LXP_SEEK_CUR, 0, 0, 0), 7);
+	assert_int_equal(lxp_syscall(p, LXP_NR_pwrite64, fd, (long)(uintptr_t) "#", 1, 0, 0, 0), 1);
+	ap_expect(p, "hello!?#");
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, fd, LXP_F_SETFL, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(p, LXP_NR_lseek, fd, 0, LXP_SEEK_SET, 0, 0, 0), 0);
+	assert_int_equal(ap_write(p, fd, "H"), 1);
+	ap_expect(p, "Hello!?#");
+	lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+
+	/* fopen("a+"): O_APPEND reported, reads start at offset 0. */
+	char head[4] = {0};
+	fd = ap_open(p, LXP_O_RDWR | LXP_O_APPEND);
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, fd, LXP_F_GETFL, 0, 0, 0, 0),
+			 LXP_O_RDWR | LXP_O_APPEND);
+	assert_int_equal(lxp_syscall(p, LXP_NR_read, fd, (long)(uintptr_t)head, 3, 0, 0, 0), 3);
+	assert_string_equal(head, "Hel");
+	assert_int_equal(ap_write(p, fd, ""), 0); /* an empty write moves no offset */
+	assert_int_equal(lxp_syscall(p, LXP_NR_lseek, fd, 0, LXP_SEEK_CUR, 0, 0, 0), 3);
+	lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+/* Two `>> log` writers (two O_APPEND descriptions) must not overwrite each other. */
+static void tmpfs_two_appenders(lxp_proc_t *p)
+{
+	long fd = ap_open(p, LXP_O_WRONLY | LXP_O_CREAT | LXP_O_TRUNC);
+	assert_int_equal(ap_write(p, fd, "hello"), 5);
+	lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	long a = ap_open(p, LXP_O_WRONLY | LXP_O_APPEND);
+	long b = ap_open(p, LXP_O_WRONLY | LXP_O_APPEND);
+	assert_int_equal(ap_write(p, a, "A"), 1);
+	assert_int_equal(ap_write(p, b, "B"), 1);
+	ap_expect(p, "helloAB");
+	lxp_syscall(p, LXP_NR_close, a, 0, 0, 0, 0, 0);
+	lxp_syscall(p, LXP_NR_close, b, 0, 0, 0, 0, 0);
+}
+
 /* Writable tmpfs overlay: O_CREAT makes a file, O_APPEND extends it, reads see it. */
 static void test_lnx_tmpfs(void **state)
 {
@@ -844,7 +918,7 @@ static void test_lnx_tmpfs(void **state)
 			 5);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
 
-	/* Re-open O_APPEND: the offset starts at end-of-file, so "!" extends it. */
+	/* Re-open O_APPEND: the write lands at end-of-file, so "!" extends it. */
 	fd = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)"/tmp/t.txt",
 			 LXP_O_WRONLY | LXP_O_APPEND, 0, 0, 0);
 	assert_true(fd >= 3);
@@ -871,6 +945,10 @@ static void test_lnx_tmpfs(void **state)
 	assert_int_equal(lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD,
 				     (long)(uintptr_t)"/tmp/missing", LXP_O_RDONLY, 0, 0, 0),
 			 -LXP_ENOENT);
+
+	/* Sharing this proc: the host test helper has a fixed number of proc slots. */
+	tmpfs_two_appenders(&p);
+	tmpfs_append_flag(&p);
 }
 
 /* Unlinking a closed file returns its bytes to the pool: `cp` of a large file into /tmp

@@ -264,22 +264,26 @@ static long sys_fcntl(lxp_proc_t *proc, long a0, long a1, long a2)
 			from = 0;
 		return lxp_fd_dup_min(proc, (int)a0, from, (int)a1 == LXP_F_DUPFD_CLOEXEC);
 	}
-	/* F_SETFL changes only O_NONBLOCK here (the access mode is fixed at open); kinds
-	 * that park on their own copy of the flag mirror it (LVGL's evdev opens blocking,
-	 * then sets O_NONBLOCK; dropbear drives its pty master and SIGCHLD self-pipe
-	 * non-blocking). */
+	/* F_SETFL changes O_NONBLOCK and O_APPEND (the access mode is fixed at open, as is
+	 * O_APPEND for the /data provider); kinds that park on their own copy of
+	 * O_NONBLOCK mirror it (LVGL's evdev opens blocking, then sets O_NONBLOCK;
+	 * dropbear drives its pty master and SIGCHLD self-pipe non-blocking). */
 	if ((int)a1 == LXP_F_SETFL) {
 		s->nonblock = ((int)a2 & LXP_O_NONBLOCK) ? 1 : 0;
+		if (s->kind != LXP_FD_HOSTFS)
+			s->append = ((int)a2 & LXP_O_APPEND) ? 1 : 0;
 		const lxp_file_ops_t *ops = lxp_vfs_ops(s);
 		if (ops && ops->setfl)
 			ops->setfl(proc, s);
 		return 0;
 	}
-	/* F_GETFL reports the access mode recorded at open. uClibc's fdopen() validates the
-	 * FILE* mode against it, so a writable fd reported read-only fails fdopen(fd, "w")
-	 * (dropbearkey's .pub write) and a socket must report O_RDWR (wget's fdopen). */
+	/* F_GETFL reports the access mode recorded at open and the status flags. uClibc's
+	 * fdopen() validates the FILE* mode against it, so a writable fd reported
+	 * read-only fails fdopen(fd, "w") (dropbearkey's .pub write) and a socket must
+	 * report O_RDWR (wget's fdopen); fdopen(fd, "a") sets O_APPEND unless reported. */
 	if ((int)a1 == LXP_F_GETFL)
-		return s->accmode | (s->nonblock ? LXP_O_NONBLOCK : 0);
+		return s->accmode | (s->nonblock ? LXP_O_NONBLOCK : 0) |
+		       (s->append ? LXP_O_APPEND : 0);
 	/* F_SETFD/F_GETFD track close-on-exec (dropbear sets FD_CLOEXEC on its exec-status
 		 * pipe and detects a successful shell exec by that fd closing on execve). */
 	if ((int)a1 == LXP_F_SETFD) {

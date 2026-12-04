@@ -46,8 +46,7 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 			if (flags & LXP_O_TRUNC)
 				lxp_wnode_at(wi)->size = 0;
 		}
-		return lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi,
-					(flags & LXP_O_APPEND) ? lxp_wnode_at(wi)->size : 0, flags);
+		return lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);
 	}
 	if (wi >= 0)
 		return lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);

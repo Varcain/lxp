@@ -520,7 +520,7 @@ static void test_conf_open_flags(void **state)
 }
 
 /* The access mode recorded at open gates every read and write path, and F_GETFL
- * reports it; F_SETFL changes only O_NONBLOCK. */
+ * reports it; F_SETFL changes only the status flags. */
 static void test_conf_access_mode(void **state)
 {
 	(void)state;

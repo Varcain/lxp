@@ -225,6 +225,8 @@ static long fop_pwrite_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, const void *buf, size_
 	lxp_wnode_t *t = lxp_wnode_at(s->file_idx);
 	if ((t->mode & LXP_S_IFMT) == LXP_S_IFDIR)
 		return -LXP_EBADF;
+	if (s->append) /* Linux appends even a positioned write on an O_APPEND fd */
+		local_off = t->size;
 	if (local_off + len < len) /* off+len wrapped a 32-bit size_t → tiny reserve, OOB write */
 		return -LXP_EINVAL;
 	if (lxp_wfs_reserve(s->file_idx, local_off + len) != 0)
@@ -241,8 +243,8 @@ static long fop_pwrite_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, const void *buf, size_
 static long fop_write_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, const void *buf, size_t len)
 {
 	long n = fop_pwrite_tmpfs(p, s, buf, len, s->offset);
-	if (n > 0)
-		s->offset += (size_t)n;
+	if (n > 0) /* an O_APPEND write landed at the end of file */
+		s->offset = s->append ? lxp_wnode_at(s->file_idx)->size : s->offset + (size_t)n;
 	return n;
 }
 

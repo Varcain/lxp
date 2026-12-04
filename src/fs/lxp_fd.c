@@ -70,6 +70,7 @@ int lxp_fd_open(lxp_proc_t *proc, uint8_t kind, int backing, size_t offset, int 
 		g_ofd[oi].rw = 0;
 		g_ofd[oi].nonblock = (flags & LXP_O_NONBLOCK) ? 1 : 0;
 		g_ofd[oi].accmode = (uint8_t)(flags & LXP_O_ACCMODE);
+		g_ofd[oi].append = (flags & LXP_O_APPEND) ? 1 : 0;
 		g_ofd[oi].file_idx = backing;
 		g_ofd[oi].offset = offset;
 		proc->files->fd[fd].ofd = (uint16_t)(oi + 1);

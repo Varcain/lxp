@@ -57,6 +57,7 @@ typedef struct lxp_ofd {
 			   *   (dropbear's SIGCHLD self-pipe is drained with a non-blocking read
 			   *   loop; without this the final empty read parks forever). */
 	uint8_t accmode; /**< O_RDONLY/O_WRONLY/O_RDWR for regular provider-backed files. */
+	uint8_t append;	 /**< O_APPEND: every tmpfs write lands at the current end of file. */
 	int file_idx;  /**< Backing object in the pool of its kind (see LXP_FD_*). */
 	size_t offset; /**< File position of a seekable kind. */
 } lxp_ofd_t;
