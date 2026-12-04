@@ -910,6 +910,18 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 						   ? diag->bfar
 						   : 0u,
 			};
+			/* CFSR is already cleared here, so only the reason code can say the
+			 * frame was never stacked. */
+			if (esf && reason != K_ERR_ARM_MEM_STACKING &&
+			    reason != K_ERR_ARM_MEM_UNSTACKING &&
+			    reason != K_ERR_ARM_MEM_FP_LAZY_STATE_PRESERVATION &&
+			    reason != K_ERR_ARM_BUS_STACKING &&
+			    reason != K_ERR_ARM_BUS_UNSTACKING &&
+			    reason != K_ERR_ARM_BUS_FP_LAZY_STATE_PRESERVATION &&
+			    reason != K_ERR_STACK_CHK_FAIL) {
+				fault.pc = esf->basic.pc;
+				fault.lr = esf->basic.lr;
+			}
 			(void)lxp_slot_report_memory_fault(task_slot_ref(sidx), &fault);
 			return;
 		}

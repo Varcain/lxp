@@ -224,6 +224,8 @@ static inline int lxp_memory_policy_key_equal(const lxp_memory_policy_key_t *a,
 typedef struct lxp_guest_fault {
 	uint32_t detail;
 	uintptr_t address;
+	uintptr_t pc; /**< Faulting PC from a valid stacked frame, or 0. */
+	uintptr_t lr; /**< Stacked LR, or 0. */
 } lxp_guest_fault_t;
 
 /* The slot operations below return LXP_OK, LXP_ERR_NOT_FOUND when the slot or its

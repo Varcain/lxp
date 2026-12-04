@@ -363,6 +363,61 @@ static void test_notify_guest_exit_preserves_attribution(void **state)
 	assert_string_equal(g_mock.exit_info.comm, "sigctx");
 }
 
+/* Guest text executes in place from the rootfs, so a fault PC or LR inside a file's data
+ * names that file and the offset addr2line needs; anything else gets no path. */
+static void test_notify_guest_exit_locates_fault_pc_in_rootfs(void **state)
+{
+	(void)state;
+	static uint8_t img[64];
+	const lxp_file_t files[] = {
+		{.path = "/lib", .mode = 040755},
+		{.path = "/lib/libc.so", .data = img, .size = 32, .mode = 0100755},
+		{.path = "/bin/prog", .data = img + 32, .size = 32, .mode = 0100755},
+	};
+	lxp_run_config_t cfg = g_mock_cfg;
+	cfg.rootfs = files;
+	cfg.rootfs_count = 3;
+	g_lxp_rt.cfg = &cfg;
+	lxp_proc_t *p = &g_lxp_rt.slots[3].proc;
+	p->exit_pc = (uintptr_t)&img[0x10];
+	p->exit_lr = (uintptr_t)&img[64];
+
+	lxp_notify_guest_exit(3, p);
+	assert_int_equal(g_mock.exit_info.pc, (uintptr_t)&img[0x10]);
+	assert_string_equal(g_mock.exit_info.pc_path, "/lib/libc.so");
+	assert_int_equal(g_mock.exit_info.pc_offset, 0x10);
+	assert_int_equal(g_mock.exit_info.lr, (uintptr_t)&img[64]);
+	assert_null(g_mock.exit_info.lr_path);
+
+	p->exit_pc = 0;
+	p->exit_lr = (uintptr_t)&img[32] | 1u;
+	lxp_notify_guest_exit(3, p);
+	assert_null(g_mock.exit_info.pc_path);
+	assert_string_equal(g_mock.exit_info.lr_path, "/bin/prog");
+	assert_int_equal(g_mock.exit_info.lr_offset, 1);
+}
+
+/* A port's stacked PC/LR reach the exit record, and a later exit or kill clears them. */
+static void test_fault_report_publishes_pc_until_next_exit(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	const lxp_guest_fault_t fault = {.detail = 0x82u, .pc = 0x1235u, .lr = 0x2001u};
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+
+	assert_int_equal(lxp_slot_report_memory_fault(lxp_slot_ref_at(0), &fault), LXP_OK);
+	assert_int_equal(p->exit_pc, 0x1235u);
+	assert_int_equal(p->exit_lr, 0x2001u);
+	lxp_coordinator_exit_slot(0, 0, 127, LXP_EXIT_REASON_STATE_CORRUPTION, 0);
+	assert_int_equal(p->exit_pc, 0);
+	assert_int_equal(p->exit_lr, 0);
+
+	assert_int_equal(lxp_slot_report_memory_fault(lxp_slot_ref_at(0), &fault), LXP_OK);
+	lxp_signal_terminate(p, LXP_SIGKILL, LXP_EXIT_REASON_SIGNAL, 0, 0);
+	assert_int_equal(p->exit_pc, 0);
+	assert_int_equal(p->exit_lr, 0);
+}
+
 /* ps reads another process's stat through the snapshot lxp_diag_refresh() builds, so
  * its memory must be recorded there; a stale entry reused for a kernel thread must
  * drop it, and a kernel thread's status has no memory lines. */
@@ -421,6 +476,9 @@ int test_coord_diag_run(void)
 		cmocka_unit_test_setup(test_resource_stats_track_slots_and_reserved_regions,
 				       reset_state),
 		cmocka_unit_test_setup(test_notify_guest_exit_preserves_attribution, reset_state),
+		cmocka_unit_test_setup(test_notify_guest_exit_locates_fault_pc_in_rootfs,
+				       reset_state),
+		cmocka_unit_test_setup(test_fault_report_publishes_pc_until_next_exit, reset_state),
 		cmocka_unit_test_setup(test_refresh_records_process_memory, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: diagnostics", tests, NULL, NULL);

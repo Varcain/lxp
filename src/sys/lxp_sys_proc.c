@@ -45,6 +45,8 @@ static long sys_exit(lxp_proc_t *p, int status, int group)
 	p->exit_signal = 0;
 	p->exit_detail = 0;
 	p->exit_address = 0;
+	p->exit_pc = 0;
+	p->exit_lr = 0;
 	return 0;
 }
 

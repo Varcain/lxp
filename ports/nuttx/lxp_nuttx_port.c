@@ -922,6 +922,9 @@ static int lxp_memfault_handler(int irq, void *context, void *arg)
 	lxp_guest_fault_t fault = {
 		.detail = cfsr,
 		.address = fault_address,
+		/* A stacking error leaves stale words where the frame should be. */
+		.pc = (cfsr & LXP_CORTEX_M_SCB_CFSR_STKERR) ? 0u : regs[REG_PC],
+		.lr = (cfsr & LXP_CORTEX_M_SCB_CFSR_STKERR) ? 0u : regs[REG_LR],
 	};
 	(void)lxp_slot_report_memory_fault(task_slot_ref(sidx), &fault);
 	regs[REG_PC] = (uint32_t)(uintptr_t)&nuttx_park_entry & ~1u;

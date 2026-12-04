@@ -36,6 +36,14 @@ typedef struct lxp_guest_exit_info {
 	uint16_t _pad;
 	uint32_t detail;   /**< Port-defined status, e.g. Cortex-M CFSR. */
 	uintptr_t address; /**< Port-defined fault address, or 0 when unavailable. */
+	uintptr_t pc;	   /**< Faulting PC, or 0 when unavailable. */
+	uintptr_t lr;	   /**< Faulting LR, or 0 when unavailable. */
+	/** Rootfs file whose data holds @c pc / @c lr (text executes in place), or NULL.
+	 * Valid for the whole run. */
+	const char *pc_path;
+	const char *lr_path;
+	uintptr_t pc_offset; /**< Byte offset of @c pc in @c pc_path. */
+	uintptr_t lr_offset; /**< Byte offset of @c lr in @c lr_path. */
 } lxp_guest_exit_info_t;
 
 /** Run-scoped process-exit notification. @p ctx is copied from the launch

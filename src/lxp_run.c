@@ -581,8 +581,11 @@ int lxp_slot_report_memory_fault(lxp_slot_ref_t ref, const lxp_guest_fault_t *fa
 {
 	if (!fault || !lxp_slot_ref_is_current(ref))
 		return LXP_ERR_NOT_FOUND;
-	lxp_signal_terminate(&g_lxp_rt.slots[ref.index].proc, LXP_SIGSEGV,
-			     LXP_EXIT_REASON_MEMORY_FAULT, fault->detail, fault->address);
+	lxp_proc_t *proc = &g_lxp_rt.slots[ref.index].proc;
+	lxp_signal_terminate(proc, LXP_SIGSEGV, LXP_EXIT_REASON_MEMORY_FAULT, fault->detail,
+			     fault->address);
+	proc->exit_pc = fault->pc;
+	proc->exit_lr = fault->lr;
 	lxp_event_post_slot(ref.index);
 	return LXP_OK;
 }
@@ -656,6 +659,21 @@ int lxp_coordinator_map_mm_range(lxp_mm_t *mm, uintptr_t addr, size_t len, unsig
 }
 #endif
 
+/* Name the rootfs file whose data holds @p addr. Library, ld.so and program text
+ * execute in place from the rootfs, so the offset is what addr2line wants. */
+static const char *rootfs_locate(uintptr_t addr, uintptr_t *offset)
+{
+	const lxp_run_config_t *cfg = g_lxp_rt.cfg;
+	for (int i = 0; addr && cfg->rootfs && i < cfg->rootfs_count; i++) {
+		uintptr_t lo = (uintptr_t)cfg->rootfs[i].data;
+		if (lo && addr - lo < cfg->rootfs[i].size) {
+			*offset = addr - lo;
+			return cfg->rootfs[i].path;
+		}
+	}
+	return NULL;
+}
+
 /* Report a stable snapshot before LXP_EV_EXIT clears/reuses the process slot. The
  * callback is deliberately outside exception context; an embedded host may log
  * it, increment retained counters, or leave it unset for zero runtime cost. */
@@ -663,7 +681,7 @@ void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc)
 {
 	if (!g_lxp_rt.cfg || !g_lxp_rt.cfg->launch.on_guest_exit)
 		return;
-	const lxp_guest_exit_info_t info = {
+	lxp_guest_exit_info_t info = {
 		.slot = slot,
 		.pid = proc->pid,
 		.ppid = proc->group->ppid,
@@ -673,7 +691,11 @@ void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc)
 		.signal = proc->exit_signal,
 		.detail = proc->exit_detail,
 		.address = proc->exit_address,
+		.pc = proc->exit_pc,
+		.lr = proc->exit_lr,
 	};
+	info.pc_path = rootfs_locate(info.pc, &info.pc_offset);
+	info.lr_path = rootfs_locate(info.lr, &info.lr_offset);
 	g_lxp_rt.cfg->launch.on_guest_exit(g_lxp_rt.cfg->launch.guest_exit_ctx, &info);
 }
 

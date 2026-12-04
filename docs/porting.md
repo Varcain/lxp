@@ -105,7 +105,10 @@ A guest's MemManage, BusFault or UsageFault must not take the system down.
 2. In the handler, if the fault came from a guest, read the fault status
    (`lxp_cortex_m_fault_status_read()`, `lxp_cortex_m_fault_address()`), report it with
    `lxp_slot_report_memory_fault()`, clear the status, and return to the park entry. The
-   coordinator reaps the guest with status 139 (SIGSEGV).
+   coordinator reaps the guest with status 139 (SIGSEGV). Pass the stacked PC and LR when
+   the frame is valid (no stacking error in CFSR) so the host can name the faulting file.
+   On Zephyr this is best effort: it reports a single reason code, so a stacking error that
+   comes with an access violation is reported as the violation and its frame is passed.
 3. A fault from privileged code is a host bug: pass it to the RTOS's fatal path.
 
 The handler must not execute a VFP instruction before it has dealt with a pending lazy FP

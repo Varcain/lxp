@@ -105,4 +105,6 @@ void lxp_signal_terminate(lxp_proc_t *proc, int sig, uint8_t reason, uint32_t de
 	proc->exit_signal = (uint8_t)sig;
 	proc->exit_detail = detail;
 	proc->exit_address = address;
+	proc->exit_pc = 0;
+	proc->exit_lr = 0;
 }

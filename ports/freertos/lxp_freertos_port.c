@@ -476,6 +476,12 @@ uint32_t *LXP_FAULT_GPR_ONLY lxp_freertos_memfault_c(uint32_t exc_return, uint32
 				   : (diag->cfsr & LXP_CORTEX_M_SCB_CFSR_BFARVALID) ? diag->bfar
 										    : 0u,
 		};
+		/* The frame exists only when stacking succeeded; reading a missing one
+		 * here would nest a privileged fault. */
+		if (!(diag->cfsr & LXP_CORTEX_M_SCB_CFSR_STKERR)) {
+			fault.pc = ((volatile uint32_t *)psp)[6];
+			fault.lr = ((volatile uint32_t *)psp)[5];
+		}
 		(void)lxp_slot_report_memory_fault(task_slot_ref(sidx), &fault);
 
 		/* Never trust the faulting PSP frame: MSTKERR/MLSPERR means it may not

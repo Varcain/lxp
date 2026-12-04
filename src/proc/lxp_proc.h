@@ -286,6 +286,8 @@ typedef struct lxp_proc {
 	uint16_t _exit_pad;
 	uint32_t exit_detail;	/**< Port-defined fault status (0 for core-originated exits). */
 	uintptr_t exit_address; /**< Port-defined fault address, when one is valid. */
+	uintptr_t exit_pc;	/**< Faulting PC reported by the port, or 0. */
+	uintptr_t exit_lr;	/**< Faulting LR reported by the port, or 0. */
 	/* Job control: a stopped process stays alive with its host task parked until
 	 * it takes SIGCONT. stop_kind records whether another park owner is still
 	 * active or the saved context has a result ready to resume. */

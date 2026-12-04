@@ -31,6 +31,9 @@
 #define LXP_CORTEX_M_SCB_BFAR (*(volatile uint32_t *)0xe000ed38u)
 #define LXP_CORTEX_M_SCB_CFSR_MMARVALID (1u << 7)
 #define LXP_CORTEX_M_SCB_CFSR_BFARVALID (1u << 15)
+/* Exception entry/return stacking or lazy FP save failed: the stacked frame may not exist. */
+#define LXP_CORTEX_M_SCB_CFSR_STKERR \
+	((1u << 3) | (1u << 4) | (1u << 5) | (1u << 11) | (1u << 12) | (1u << 13))
 
 /* Floating-point context control. The address has no suffix so that assembly can load
  * it: "ldr r3, =" LXP_CORTEX_M_STR(LXP_CORTEX_M_FPCCR_ADDR). */

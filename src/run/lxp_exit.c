@@ -20,6 +20,8 @@ void lxp_coordinator_exit_slot(int slot, int group, int status, uint8_t reason, 
 	proc->exit_signal = 0;
 	proc->exit_detail = detail;
 	proc->exit_address = 0;
+	proc->exit_pc = 0;
+	proc->exit_lr = 0;
 	(void)lxp_intent_exit(proc, group);
 	lxp_primary_slot_mark(slot);
 }
