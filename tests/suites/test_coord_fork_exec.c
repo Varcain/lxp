@@ -15,6 +15,7 @@
 #include <cmocka.h>
 
 #include "lxp_internal.h"
+#include "lxp_syscall.h"
 #include "run/lxp_fork_private.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
@@ -762,17 +763,14 @@ static void test_region_references_reject_reuse_and_skip_zero(void **state)
 static void test_encode_wstatus(void **state)
 {
 	(void)state;
-	/* Normal exit: WIFEXITED, code in bits 8-15. */
-	assert_int_equal(lxp_encode_wstatus(0), 0);
-	assert_int_equal(lxp_encode_wstatus(42), 42 << 8);
-	assert_int_equal(lxp_encode_wstatus(255), 255 << 8);
-	/* Our "128 + signal" kill convention: WIFSIGNALED, signal in the low 7 bits. */
-	assert_int_equal(lxp_encode_wstatus(128 + 9), 9);   /* SIGKILL */
-	assert_int_equal(lxp_encode_wstatus(128 + 15), 15); /* SIGTERM */
-	assert_int_equal(lxp_encode_wstatus(128 + 31), 31); /* highest signal delivered */
-	/* Boundaries: 128 itself and >128+31 are ordinary exit codes, not signals. */
-	assert_int_equal(lxp_encode_wstatus(128), 128 << 8);
-	assert_int_equal(lxp_encode_wstatus(160), 160 << 8);
+	/* Normal exit: WIFEXITED, code in bits 8-15, whatever the code. */
+	assert_int_equal(lxp_encode_wstatus(0, 0), 0);
+	assert_int_equal(lxp_encode_wstatus(42, 0), 42 << 8);
+	assert_int_equal(lxp_encode_wstatus(143, 0), 143 << 8);
+	assert_int_equal(lxp_encode_wstatus(255, 0), 255 << 8);
+	/* Signal death: WIFSIGNALED, signal in the low 7 bits. */
+	assert_int_equal(lxp_encode_wstatus(128 + 9, LXP_SIGKILL), LXP_SIGKILL);
+	assert_int_equal(lxp_encode_wstatus(128 + 33, 33), 33);
 }
 
 /* ---- lxp_reap_to_parent: parent blocked in wait4 -------------------------------- */
@@ -788,7 +786,7 @@ static void test_reap_wakes_blocking_parent(void **state)
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, 0, &status);
 	g_lxp_rt.slots[0].host_state = SLOT_PARKED;
 
-	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, /*status*/ 42 << 8, LXP_SIGCHLD, 0);
 
 	/* Resumed once, returning the reaped pid; *status = WIFEXITED(42); child accounted. */
 	assert_int_equal(g_mock.resume_calls, 1);
@@ -820,7 +818,7 @@ static void test_reap_wakes_waiter_in_parent_thread_group(void **state)
 	set_child_wait(&g_lxp_rt.slots[1].proc, -1, 0, &status);
 	g_lxp_rt.slots[1].host_state = SLOT_PARKED;
 
-	lxp_reap_to_parent(10, 17, 9, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(10, 17, 9 << 8, LXP_SIGCHLD, 0);
 
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_sidx, 1);
@@ -830,7 +828,7 @@ static void test_reap_wakes_waiter_in_parent_thread_group(void **state)
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 0);
 }
 
-/* A signal-killed child (128 + signo) wakes the waiter as WIFSIGNALED. */
+/* A signal-killed child wakes the waiter with its WIFSIGNALED status word. */
 static void test_reap_signaled_child_status(void **state)
 {
 	(void)state;
@@ -843,13 +841,65 @@ static void test_reap_signaled_child_status(void **state)
 	g_lxp_rt.slots[0].runnable = 1; /* coordinator has not yet suspended the parked waiter */
 	g_lxp_rt.slots[0].host_state = SLOT_RUNNING;
 
-	lxp_reap_to_parent(1, 7, 128 + 15 /* SIGTERM */, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(1, 7, LXP_SIGTERM, LXP_SIGCHLD, 0);
 
 	assert_int_equal(status, 15); /* low 7 bits = the signal */
 	assert_int_equal(g_mock.park_calls, 1);
 	assert_int_equal(g_mock.park_sidx, 0);
 	assert_int_equal(g_mock.abort_calls, 0);
 	assert_int_equal(g_mock.resume_calls, 1);
+}
+
+/* Park pid 1 in wait4 for its child pid 2 (slot 1); return the child. */
+static lxp_proc_t *park_parent_on_child(int *status)
+{
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc, *child = &g_lxp_rt.slots[1].proc;
+	child->group->ppid = parent->group->tgid;
+	child->group->exit_signal = LXP_SIGCHLD;
+	parent->group->live_children = 1;
+	set_child_wait(parent, -1, 0, status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	return child;
+}
+
+static void reap_child(void)
+{
+	lxp_primary_slot_clear(1);
+	(void)lxp_handle_exit(1);
+}
+
+/* exit(143) is a normal exit whose code happens to be 128 + SIGTERM. */
+static void test_exit_code_above_128_is_wifexited(void **state)
+{
+	(void)state;
+	int status = -1;
+	lxp_proc_t *child = park_parent_on_child(&status);
+	(void)lxp_syscall(child, LXP_NR_exit_group, 143, 0, 0, 0, 0, 0);
+	reap_child();
+	assert_int_equal(status, 143 << 8);
+}
+
+/* A signal death reports the signal, real-time ones included. */
+static void test_signal_death_is_wifsignaled(void **state)
+{
+	(void)state;
+	int status = -1;
+	lxp_proc_t *child = park_parent_on_child(&status);
+	lxp_signal_terminate(child, LXP_SIGTERM, LXP_EXIT_REASON_SIGNAL, 0, 0);
+	reap_child();
+	assert_int_equal(status, LXP_SIGTERM);
+}
+
+static void test_realtime_signal_death_is_wifsignaled(void **state)
+{
+	(void)state;
+	int status = -1;
+	lxp_proc_t *child = park_parent_on_child(&status);
+	lxp_signal_terminate(child, 33, LXP_EXIT_REASON_SIGNAL, 0, 0);
+	reap_child();
+	assert_int_equal(status, 33);
 }
 
 /* A wait4 targeting a specific other pid is NOT woken by an unrelated child. */
@@ -1007,7 +1057,7 @@ static void test_clone_exit_signal_reaches_parent(void **state)
 	lxp_primary_slot_clear(t);
 	(void)lxp_handle_exit(t);
 	assert_int_equal(manager->group->child_count, 1);
-	assert_int_equal(manager->group->child_status[0], 128 + LXP_SIGABRT);
+	assert_int_equal(manager->group->child_status[0], LXP_SIGABRT);
 	assert_true(manager->pending_sigs & lxp_sig_bit(33));
 	assert_false(manager->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
 
@@ -1071,7 +1121,7 @@ static void test_exec_resets_exit_signal(void **state)
 	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
 	assert_false(parent->pending_sigs & lxp_sig_bit(33));
 	assert_int_equal(parent->group->child_count, 1);
-	assert_int_equal(parent->group->child_status[0], 127);
+	assert_int_equal(parent->group->child_status[0], 127 << 8);
 }
 
 /* fork() and vfork() are clone(SIGCHLD). */
@@ -1101,13 +1151,12 @@ static void test_reap_queues_zombie(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	/* No CHILD wait: the parent is off in select()/poll(), not blocking in wait4. */
 
-	lxp_reap_to_parent(1, 7, 3, LXP_SIGCHLD, 0);
+	lxp_reap_to_parent(1, 7, 3 << 8, LXP_SIGCHLD, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 1);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_pid[0], 7);
-	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_status[0],
-			 3); /* raw code; wait4 encodes on reap */
+	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_status[0], 3 << 8);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->live_children, 0);
 	assert_true((g_lxp_rt.slots[0].proc.pending_sigs & lxp_sig_bit(LXP_SIGCHLD)) != 0);
 }
@@ -1126,14 +1175,14 @@ static void test_reap_vfork_parent_suppresses_sigchld(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	/* No CHILD wait: just resumed from vfork, about to wait4() the child. */
 
-	lxp_reap_to_parent(1, 7, 127, /*exit_signal=*/0, 0);
+	lxp_reap_to_parent(1, 7, 127 << 8, /*exit_signal=*/0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count,
 			 1); /* queued for the imminent wait4 */
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_pid[0], 7);
 	/* the exit code is preserved */
-	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_status[0], 127);
+	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_status[0], 127 << 8);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->live_children, 0);
 	assert_true((g_lxp_rt.slots[0].proc.pending_sigs & lxp_sig_bit(LXP_SIGCHLD)) ==
 		    0); /* NOT signalled */
@@ -1668,6 +1717,9 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_reap_wakes_blocking_parent, reset_state),
 		cmocka_unit_test_setup(test_reap_wakes_waiter_in_parent_thread_group, reset_state),
 		cmocka_unit_test_setup(test_reap_signaled_child_status, reset_state),
+		cmocka_unit_test_setup(test_exit_code_above_128_is_wifexited, reset_state),
+		cmocka_unit_test_setup(test_signal_death_is_wifsignaled, reset_state),
+		cmocka_unit_test_setup(test_realtime_signal_death_is_wifsignaled, reset_state),
 		cmocka_unit_test_setup(test_reap_specific_pid_not_woken, reset_state),
 		cmocka_unit_test_setup(test_process_death_hands_children_to_init, reset_state),
 		cmocka_unit_test_setup(test_adopted_children_keep_init_child_budget, reset_state),

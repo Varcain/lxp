@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "fs/lxp_fd_private.h"
+#include "lxp_internal.h"
 #include "proc/lxp_exec_stage.h"
 #include "run/lxp_exec_private.h"
 #include "run/lxp_runtime_store.h"
@@ -215,7 +216,7 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	memcpy(report.comm, tx->comm, sizeof(report.comm));
 	exec_txn_resume_parent(tx);
 	lxp_notify_guest_exit(tx->slot, &report);
-	lxp_reap_to_parent(tx->ppid, tx->pid, 127,
+	lxp_reap_to_parent(tx->ppid, tx->pid, lxp_encode_wstatus(127, 0),
 			   lxp_slot_ref_is_current(tx->parent_ref) ? 0 : LXP_SIGCHLD, tx->adopted);
 }
 

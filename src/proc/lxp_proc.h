@@ -153,7 +153,7 @@ typedef struct lxp_thread_group {
 	int exiting;
 	int exit_status;
 	int child_pid[LXP_MAX_CHILD];
-	int child_status[LXP_MAX_CHILD];
+	int child_status[LXP_MAX_CHILD]; /* exits: wait(2) status word; stops: the stop signal */
 	uint8_t child_kind[LXP_MAX_CHILD];
 	int child_count;
 	int live_children;

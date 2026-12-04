@@ -178,7 +178,8 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret);
 /* @p adopted: the child's group was handed to init (lxp_thread_group_t.adopted). */
 void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted);
 void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc);
-/* @p exit_signal: the signal the parent gets (clone's low byte; 0 = none). */
+/* @p status: the wait(2) status word (lxp_encode_wstatus).
+ * @p exit_signal: the signal the parent gets (clone's low byte; 0 = none). */
 void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int adopted);
 /* Hand the live children of the dead process @p ppid to init (pid 1). */
 void lxp_reparent_children(int ppid);

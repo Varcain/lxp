@@ -89,13 +89,11 @@ void lxp_request_halt(void);
 void lxp_reset_halt_request(void);
 int lxp_halt_requested(void);
 
-/* Encode a child's exit code (our convention: 128 + signal for a signal-killed child) as
- * a Linux wait(2) status word: WIFSIGNALED with the signal in the low 7 bits for 129..159,
- * else WIFEXITED with the code in bits 8-15. Shared by sys_wait4 + the coordinator's
- * lxp_reap_to_parent (1..31 covers every signal the personality delivers). */
-static inline int lxp_encode_wstatus(int code)
+/* A Linux wait(2) status word: WIFSIGNALED with @p sig in the low 7 bits when a signal
+ * ended the child, else WIFEXITED with @p code in bits 8-15. No core-dump bit. */
+static inline int lxp_encode_wstatus(int code, int sig)
 {
-	return (code > 128 && code <= 128 + 31) ? (code - 128) : ((code & 0xff) << 8);
+	return sig ? (sig & 0x7f) : ((code & 0xff) << 8);
 }
 
 /* Encode a WIFSTOPPED wait status for a job-control stop: the stop signal in bits 8-15

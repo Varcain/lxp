@@ -6,6 +6,7 @@
  */
 
 #include "run/lxp_coordinator.h"
+#include "lxp_internal.h"
 #include "lxp_run_internal.h"
 #if LXP_ENABLE_FS
 #include "fs/lxp_hostfs.h"
@@ -46,6 +47,7 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 	int pid = proc->pid;
 	int tgid = group->tgid;
 	int status = proc->exit_status;
+	int term_sig = proc->exit_signal;
 	int ppid = group->ppid;
 	int adopted = group->adopted;
 	int exit_signal = group->exit_signal;
@@ -64,6 +66,7 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 			lxp_vfork_contain_stale(exiting_ref, proc);
 			parent_slot = -1;
 			status = proc->exit_status;
+			term_sig = proc->exit_signal;
 		} else {
 			(void)lxp_region_release_if_owned(proc->snapshot, exiting_ref);
 		}
@@ -86,7 +89,7 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 	if (parent_slot >= 0 && lxp_slot_ref_is_current(parent_ref))
 		(void)lxp_coordinator_complete_slot(parent_ref, pid);
 	if (group_is_dead) {
-		lxp_reap_to_parent(ppid, tgid, status,
+		lxp_reap_to_parent(ppid, tgid, lxp_encode_wstatus(status, term_sig),
 				   lxp_slot_ref_is_current(parent_ref) ? 0 : exit_signal, adopted);
 		lxp_reparent_children(tgid);
 	}

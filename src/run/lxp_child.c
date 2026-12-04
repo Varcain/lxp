@@ -44,8 +44,7 @@ static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event 
 
 static int child_wait_status(const struct lxp_child_event *event)
 {
-	return event->kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(event->value)
-						: lxp_encode_wstatus(event->value);
+	return event->kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(event->value) : event->value;
 }
 
 static void child_event_publish(int ppid, const struct lxp_child_event *event)

@@ -355,7 +355,7 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 			(void)lxp_guest_put_u32(proc, status,
 						(uint32_t)((kind == LXP_CHILD_STOPPED)
 								   ? lxp_encode_wstopped(code)
-								   : lxp_encode_wstatus(code)));
+								   : code));
 		return pid;
 	}
 	if (group->live_children == 0)

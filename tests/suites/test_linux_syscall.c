@@ -223,7 +223,7 @@ static void test_lnx_init_stubs(void **state)
 	 * so a pipeline's two children both get reaped. */
 	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, 0, 0, 0, 0), -LXP_ECHILD);
 	p.group->child_pid[0] = 2;
-	p.group->child_status[0] = 7;
+	p.group->child_status[0] = 7 << 8;
 	p.group->child_pid[1] = 3;
 	p.group->child_status[1] = 0;
 	p.group->child_count = 2;
