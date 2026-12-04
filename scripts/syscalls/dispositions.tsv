@@ -28,8 +28,8 @@ dup2	implemented
 dup3	implemented
 pipe	implemented
 pipe2	implemented
-fcntl	implemented
-fcntl64	implemented
+fcntl	implemented	record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL
+fcntl64	implemented	record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL
 ioctl	implemented
 ftruncate64	implemented
 eventfd2	implemented	curl threaded-resolver wakeup

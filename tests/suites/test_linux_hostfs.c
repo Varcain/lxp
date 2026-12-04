@@ -1014,6 +1014,61 @@ static void test_mount_semantics_read_only_and_proc_reporting(void **state)
 	assert_int_equal(call(&proc, LXP_NR_umount2, (long)(uintptr_t)"/mnt", 0, 0), 0);
 }
 
+/* A /data record lock whose SEEK_END range parks on the provider stat: the replay that
+ * meets a conflict ends the wait and returns EAGAIN. Closing the holder's last
+ * descriptor releases its lock while the open slot still names the file. */
+static void test_hostfs_record_lock_replay_and_close(void **state)
+{
+	(void)state;
+	lxp_proc_t p, q;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	static const char path[] = "/data/hello.txt";
+	long fd = call(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_RDWR);
+	q = p;
+	assert_int_equal(lxp_proc_resources_fork(&q, &p, 0), 0);
+	/* Not shared with q, so its close is the last. */
+	long own = call(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_RDWR);
+	assert_true(fd >= 0 && own >= 0);
+	int64_t held[4] = {LXP_F_WRLCK, 0, 1, 0}; /* struct flock64: byte 0 */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, own, LXP_F_SETLK64, (long)(uintptr_t)held,
+				     0, 0, 0),
+			 0);
+	int64_t m[4] = {LXP_F_WRLCK | (LXP_SEEK_END << 16), -5, 1, 0}; /* byte 0 of 5 */
+	const long arg = (long)(uintptr_t)m;
+	g_stat_in_flight = 1;
+	assert_int_equal(lxp_syscall(&q, LXP_NR_fcntl64, fd, LXP_F_SETLK64, arg, 0, 0, 0),
+			 -LXP_EAGAIN);
+	assert_int_equal(q.wait.kind, LXP_WAIT_HOSTFS);
+	g_stat_in_flight = 0;
+	assert_int_equal(lxp_syscall(&q, LXP_NR_fcntl64, fd, LXP_F_SETLK64, arg, 0, 0, 0),
+			 -LXP_EAGAIN);
+	assert_int_equal(q.wait.kind, LXP_WAIT_NONE);
+
+	assert_int_equal(call(&p, LXP_NR_close, own, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&q, LXP_NR_fcntl64, fd, LXP_F_SETLK64, arg, 0, 0, 0), 0);
+
+	/* Parked again, then the descriptor is replaced by a tmpfs file: the replay locks
+	 * that without collecting the stat, and its request is cancelled. */
+	g_stat_in_flight = 1;
+	assert_int_equal(lxp_syscall(&q, LXP_NR_fcntl64, fd, LXP_F_SETLK64, arg, 0, 0, 0),
+			 -LXP_EAGAIN);
+	uint64_t owner = q.wait.data.hostfs.owner;
+	static const char tmp[] = "/tmp/lk";
+	long t = lxp_syscall(&q, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)tmp,
+			     LXP_O_RDWR | LXP_O_CREAT, 0644, 0, 0);
+	assert_int_equal(call(&q, LXP_NR_write, t, (long)(uintptr_t)path, 5), 5); /* size 5 */
+	assert_int_equal(lxp_syscall(&q, LXP_NR_dup2, t, fd, 0, 0, 0, 0), fd);
+	g_stat_in_flight = 0;
+	g_cancelled_owner = 0;
+	assert_int_equal(lxp_syscall(&q, LXP_NR_fcntl64, fd, LXP_F_SETLK64, arg, 0, 0, 0), 0);
+	if (q.wait.kind == LXP_WAIT_HOSTFS) /* as the run loop's replay does */
+		lxp_hostfs_cancel(&q);
+	assert_true(owner != 0 && g_cancelled_owner == owner);
+	lxp_proc_resources_put(&q);
+	assert_int_equal(call(&p, LXP_NR_close, fd, 0, 0), 0);
+}
+
 static int group_setup(void **state)
 {
 	(void)state;
@@ -1051,6 +1106,7 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_fast_call_keeps_blocked_snapshot),
 		cmocka_unit_test(test_hostfs_readlink_keeps_stat_errors),
 		cmocka_unit_test(test_mount_semantics_read_only_and_proc_reporting),
+		cmocka_unit_test(test_hostfs_record_lock_replay_and_close),
 	};
 	return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }

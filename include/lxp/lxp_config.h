@@ -259,6 +259,14 @@
 #if LXP_MAX_FDS < 3 || LXP_MAX_FDS > 1024
 #error "LXP_MAX_FDS must be in [3, 1024]"
 #endif
+/* fcntl record locks held at once, system-wide (32 bytes each); a full table fails a
+ * new lock with ENOLCK. An sqlite connection holds at most three. */
+#ifndef LXP_MAX_LOCKS
+#define LXP_MAX_LOCKS 16
+#endif
+#if LXP_MAX_LOCKS < 1 || LXP_MAX_LOCKS > 1024
+#error "LXP_MAX_LOCKS must be in [1, 1024]"
+#endif
 /* Longest absolute, normalized path the personality resolves, NUL included. */
 #ifndef LXP_PATH_MAX
 #define LXP_PATH_MAX 256

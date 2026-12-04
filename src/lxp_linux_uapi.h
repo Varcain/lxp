@@ -314,6 +314,15 @@
 #define LXP_F_GETFL 3
 #define LXP_F_SETFL 4
 #define LXP_F_DUPFD_CLOEXEC 1030
+#define LXP_F_GETLK 5
+#define LXP_F_SETLK 6
+#define LXP_F_SETLKW 7
+#define LXP_F_GETLK64 12
+#define LXP_F_SETLK64 13
+#define LXP_F_SETLKW64 14
+#define LXP_F_RDLCK 0
+#define LXP_F_WRLCK 1
+#define LXP_F_UNLCK 2
 #define LXP_WNOHANG 1
 #define LXP_WUNTRACED 2
 #define LXP_WCONTINUED 8
@@ -357,6 +366,7 @@
 #define LXP_EPIPE 32
 #define LXP_ERANGE 34
 #define LXP_ENAMETOOLONG 36
+#define LXP_ENOLCK 37
 #define LXP_ENOSYS 38
 #define LXP_ENOTEMPTY 39
 #define LXP_ELOOP 40

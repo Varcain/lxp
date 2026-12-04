@@ -11,6 +11,7 @@
 #include "fs/lxp_dirent.h"
 #include "fs/lxp_eventfd.h"
 #include "fs/lxp_fd_private.h"
+#include "fs/lxp_lock.h"
 #include "fs/lxp_pipe.h"
 #include "fs/lxp_tmpfs.h"
 #include "fs/lxp_vfs.h"
@@ -293,7 +294,17 @@ static long sys_fcntl(lxp_proc_t *proc, long a0, long a1, long a2)
 		int cloexec = lxp_fd_get_cloexec(proc, (int)a0);
 		return cloexec > 0 ? LXP_FD_CLOEXEC : cloexec;
 	}
-	return 0;
+	switch ((int)a1) {
+	case LXP_F_GETLK:
+	case LXP_F_SETLK:
+	case LXP_F_SETLKW:
+	case LXP_F_GETLK64:
+	case LXP_F_SETLK64:
+	case LXP_F_SETLKW64:
+		return lxp_lock_fcntl(proc, s, (int)a1, (uintptr_t)a2);
+	default: /* not implemented here (OFD locks among them): Linux's unknown-command answer */
+		return -LXP_EINVAL;
+	}
 }
 
 static long sys_ioctl(lxp_proc_t *proc, long a0, long a1, long a2)

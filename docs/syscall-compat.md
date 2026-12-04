@@ -40,7 +40,7 @@ Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 45 | brk | implemented |  |
 | 52 | umount2 | implemented | provider-backed /data unmount with open-handle exclusion |
 | 54 | ioctl | implemented |  |
-| 55 | fcntl | implemented |  |
+| 55 | fcntl | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 57 | setpgid | benign-stub | accepted (inert) |
 | 60 | umask | implemented | stored per-proc, returns previous |
 | 63 | dup2 | implemented |  |
@@ -108,7 +108,7 @@ Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 213 | setuid32 | benign-stub | uid/gid not enforced (inert) |
 | 214 | setgid32 | benign-stub | uid/gid not enforced (inert) |
 | 217 | getdents64 | implemented |  |
-| 221 | fcntl64 | implemented |  |
+| 221 | fcntl64 | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 224 | gettid | implemented | single-threaded: tid == pid |
 | 238 | tkill | run-loop-handled | signals the task with that tid; init: ESRCH |
 | 240 | futex | run-loop-handled | co-running threads: WAIT parks, WAKE resumes (lxp_futex); other ops -ENOSYS |

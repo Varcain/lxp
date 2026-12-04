@@ -568,6 +568,84 @@ static void test_conf_access_mode(void **state)
 			 LXP_O_RDWR | LXP_O_NONBLOCK);
 }
 
+/* Record-lock argument handling: each command copies its own struct size (struct flock
+ * for 5-7, 16 bytes; struct flock64 for 12-14, 32 bytes), checks the type, whence,
+ * range and access mode as Linux does; a command lxp does not implement is EINVAL. */
+static void test_conf_fcntl_locks(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	char *path = lxp_conf_str(fx, "/tmp/lock");
+	long fd = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path,
+		     LXP_O_RDWR | LXP_O_CREAT, 0644, 0, 0);
+	long rfd =
+		SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_RDONLY, 0, 0, 0);
+	long wfd =
+		SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_WRONLY, 0, 0, 0);
+	assert_true(fd >= 3 && rfd >= 3 && wfd >= 3);
+	int64_t *l = lxp_conf_alloc(fx, 32); /* struct flock64: type|whence, pad, start, len */
+	const long arg = (long)(uintptr_t)l;
+
+	/* 16 bytes below the region end hold a struct flock but not a struct flock64. */
+	int16_t *top = (int16_t *)((uint8_t *)lxp_conf_bad_ptr(fx) - 16);
+	memset(top, 0, 16);
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 5, (long)(uintptr_t)top, 0, 0, 0), 0);
+	assert_int_equal(top[0], LXP_F_UNLCK);
+	top[0] = LXP_F_RDLCK;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 12, (long)(uintptr_t)top, 0, 0, 0),
+			 -LXP_EFAULT);
+	assert_int_equal(SC(&p, LXP_NR_fcntl, fd, 13, (long)(uintptr_t)lxp_conf_bad_ptr(fx), 0, 0,
+			    0),
+			 -LXP_EFAULT);
+
+	/* Bad type (queries refuse F_UNLCK too), bad whence, a range before 0 or past the
+	 * largest offset; a lock needs the matching access mode. */
+	memset(l, 0, 32);
+	*(int16_t *)l = LXP_F_UNLCK;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 12, arg, 0, 0, 0), -LXP_EINVAL);
+	*(int16_t *)l = 7;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), -LXP_EINVAL);
+	l[0] = LXP_F_WRLCK | (3 << 16); /* whence 3 */
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), -LXP_EINVAL);
+	l[0] = LXP_F_WRLCK;
+	l[2] = -1; /* l_len */
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), -LXP_EINVAL);
+	l[1] = INT64_MAX; /* l_start */
+	l[2] = 2;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), -LXP_EOVERFLOW);
+	/* SEEK_CUR and SEEK_END add the offset and the size (4) without overflowing. */
+	assert_int_equal(
+		SC(&p, LXP_NR_write, fd, (long)(uintptr_t)lxp_conf_str(fx, "data"), 4, 0, 0, 0), 4);
+	l[0] = LXP_F_WRLCK | (LXP_SEEK_CUR << 16);
+	l[2] = 0;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), -LXP_EOVERFLOW);
+	l[0] = LXP_F_WRLCK | (LXP_SEEK_END << 16);
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), -LXP_EOVERFLOW);
+	l[1] = -4;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), 0);
+	l[0] = LXP_F_UNLCK;
+	l[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, 13, arg, 0, 0, 0), 0);
+	l[0] = LXP_F_RDLCK;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, wfd, 13, arg, 0, 0, 0), -LXP_EBADF);
+	l[0] = LXP_F_WRLCK;
+	l[1] = l[2] = 0;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, rfd, 13, arg, 0, 0, 0), -LXP_EBADF);
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, 99, 13, arg, 0, 0, 0), -LXP_EBADF);
+	*(int16_t *)l = LXP_F_UNLCK;
+	assert_int_equal(SC(&p, LXP_NR_fcntl64, rfd, 13, arg, 0, 0, 0), 0);
+
+	/* Commands lxp does not implement (F_SETOWN, OFD locks 36-38, F_ADD_SEALS) and an
+	 * unknown one. */
+	static const int unimplemented[] = {8, 36, 37, 38, 1033, 0x7fff};
+	for (size_t i = 0; i < sizeof(unimplemented) / sizeof(unimplemented[0]); i++) {
+		long cmd = unimplemented[i];
+		assert_int_equal(SC(&p, LXP_NR_fcntl64, fd, cmd, arg, 0, 0, 0), -LXP_EINVAL);
+		assert_int_equal(SC(&p, LXP_NR_fcntl, fd, cmd, arg, 0, 0, 0), -LXP_EINVAL);
+	}
+}
+
 /* fstat64 and statx(AT_EMPTY_PATH) on one descriptor, through @p buf (256 bytes). */
 static void stat_fd_both(lxp_proc_t *p, lxp_conf_t *fx, long fd, uint8_t *buf, lxp_stat_view_t *k,
 			 lxp_stat_view_t *x)
@@ -1745,6 +1823,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_stat),
 		cmocka_unit_test(test_conf_open_flags),
 		cmocka_unit_test(test_conf_access_mode),
+		cmocka_unit_test(test_conf_fcntl_locks),
 		cmocka_unit_test(test_conf_stat_kinds),
 		cmocka_unit_test(test_conf_poll_wait),
 		cmocka_unit_test(test_conf_inode_identity),

@@ -10,6 +10,7 @@
 
 #include "fs/lxp_fd_private.h"
 
+#include "fs/lxp_lock.h"
 #include "fs/lxp_vfs.h"
 #if LXP_ENABLE_FS
 #include "fs/lxp_hostfs.h"
@@ -121,6 +122,7 @@ int lxp_fd_close(lxp_proc_t *proc, int fd)
 	if (!ofd)
 		return -LXP_EBADF;
 	proc->files->fd[fd] = (lxp_fd_t){0};
+	lxp_lock_close(proc->files, ofd);
 	if (--ofd->refs == 0) {
 		const lxp_file_ops_t *ops = lxp_vfs_ops(ofd);
 		if (ops && ops->close)
@@ -153,6 +155,7 @@ void lxp_fd_runtime_reset(void)
 	lxp_hostfs_runtime_reset();
 #endif
 	memset(g_ofd, 0, sizeof(g_ofd));
+	lxp_lock_reset();
 }
 
 int lxp_fd_table_retain(lxp_proc_t *proc)

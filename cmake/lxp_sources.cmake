@@ -30,6 +30,7 @@ set(LXP_CORE_SOURCES
     "${LXP_SOURCE_ROOT}/src/fs/lxp_eventfd.c"
     "${LXP_SOURCE_ROOT}/src/fs/lxp_fd.c"
     "${LXP_SOURCE_ROOT}/src/fs/lxp_hostfs.c"
+    "${LXP_SOURCE_ROOT}/src/fs/lxp_lock.c"
     "${LXP_SOURCE_ROOT}/src/fs/lxp_mount.c"
     "${LXP_SOURCE_ROOT}/src/fs/lxp_overlay.c"
     "${LXP_SOURCE_ROOT}/src/fs/lxp_path.c"

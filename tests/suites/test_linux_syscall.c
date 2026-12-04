@@ -696,6 +696,149 @@ static void test_dup_and_fork_share_file_offset(void **state)
 	lxp_fd_close_all(&p);
 }
 
+/* ARM struct flock64 (commands 12-14). */
+struct t_flock64 {
+	int16_t l_type, l_whence;
+	uint32_t pad;
+	int64_t l_start, l_len;
+	int32_t l_pid, pad2;
+};
+
+static long lk(lxp_proc_t *p, long fd, int cmd, int type, int64_t start, int64_t len,
+	       struct t_flock64 *out)
+{
+	struct t_flock64 l = {.l_type = (int16_t)type, .l_start = start, .l_len = len};
+	long rc = lxp_syscall(p, LXP_NR_fcntl64, fd, cmd, (long)(uintptr_t)&l, 0, 0, 0);
+	if (out)
+		*out = l;
+	return rc;
+}
+
+/* Record locks between descriptor tables, as Linux answers the same steps: conflicts,
+ * F_GETLK reports, a split unlock, merging, release at any close of the file and at
+ * exit; a forked table inherits none, a table shared by CLONE_FILES owns them all. */
+static void test_record_locks(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	p.group->tgid = 10;
+	static const char lk_path[] = "/tmp/lk";
+	const long path = (long)(uintptr_t)lk_path;
+	long fd = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, path, LXP_O_RDWR | LXP_O_CREAT, 0644,
+			      0, 0);
+	assert_true(fd >= 3);
+	lxp_proc_t c = p, t = p;
+	assert_int_equal(lxp_proc_resources_fork(&c, &p, 0), 0);
+	assert_int_equal(lxp_proc_group_fork(&c, &p, 0, 20), 0);
+	assert_int_equal(lxp_proc_resources_fork(&t, &p, LXP_CLONE_FILES), 0);
+	assert_int_equal(lxp_proc_group_fork(&t, &p, 0, 30), 0);
+	struct t_flock64 r;
+
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, 0, 10, NULL), 0);
+	assert_int_equal(lk(&c, fd, LXP_F_GETLK64, LXP_F_RDLCK, 5, 1, &r), 0);
+	assert_int_equal(r.l_type, LXP_F_WRLCK);
+	assert_int_equal(r.l_start, 0);
+	assert_int_equal(r.l_len, 10);
+	assert_int_equal(r.l_pid, 10);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_RDLCK, 5, 1, NULL), -LXP_EAGAIN);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLKW64, LXP_F_RDLCK, 5, 1, NULL), -LXP_EAGAIN);
+	assert_int_equal(lk(&p, fd, LXP_F_GETLK64, LXP_F_WRLCK, 0, 0, &r), 0); /* own lock */
+	assert_int_equal(r.l_type, LXP_F_UNLCK);
+	assert_int_equal(lk(&t, fd, LXP_F_GETLK64, LXP_F_WRLCK, 0, 0, &r), 0); /* shared table */
+	assert_int_equal(r.l_type, LXP_F_UNLCK);
+	lxp_proc_resources_put(&t);
+	lxp_proc_group_put(&t);
+
+	/* Unlocking the middle leaves both ends; the child's lock fills the hole. */
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_UNLCK, 3, 1, NULL), 0);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_WRLCK, 3, 1, NULL), 0);
+	assert_int_equal(lk(&c, fd, LXP_F_GETLK64, LXP_F_RDLCK, 8, 1, &r), 0);
+	assert_int_equal(r.l_start, 4);
+	assert_int_equal(r.l_len, 6);
+	assert_int_equal(lk(&c, fd, LXP_F_GETLK64, LXP_F_RDLCK, 2, 1, &r), 0);
+	assert_int_equal(r.l_start, 0);
+	assert_int_equal(r.l_len, 3);
+	assert_int_equal(lk(&p, fd, LXP_F_GETLK64, LXP_F_RDLCK, 3, 1, &r), 0);
+	assert_int_equal(r.l_pid, 20);
+
+	/* Same-type neighbours merge: one report covers both; a downgrade splits by type. */
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_WRLCK, 20, 5, NULL), 0);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_WRLCK, 25, 5, NULL), 0);
+	assert_int_equal(lk(&p, fd, LXP_F_GETLK64, LXP_F_RDLCK, 22, 0, &r), 0);
+	assert_int_equal(r.l_start, 20);
+	assert_int_equal(r.l_len, 10);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_RDLCK, 24, 2, NULL), 0);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_RDLCK, 24, 2, NULL), 0);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_RDLCK, 23, 2, NULL), -LXP_EAGAIN);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_UNLCK, 24, 2, NULL), 0);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_WRLCK, 40, -5, NULL), 0); /* [35, 39] */
+	assert_int_equal(lk(&p, fd, LXP_F_GETLK64, LXP_F_RDLCK, 30, 0, &r), 0);
+	assert_int_equal(r.l_start, 35);
+	assert_int_equal(r.l_len, 5);
+
+	/* The 32-bit struct flock: l_pid at offset 12; EOVERFLOW for a lock whose end, or
+	 * start, lies past 2 GiB. */
+	int32_t s[4] = {LXP_F_WRLCK, 3, 1, 0}; /* l_type, l_whence 0; l_start 3, l_len 1 */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, fd, 5, (long)(uintptr_t)s, 0, 0, 0), 0);
+	assert_int_equal(s[2], 1);
+	assert_int_equal(s[3], 20);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_RDLCK, 0x7ffffff0, 0x20, NULL), 0);
+	s[1] = 0x7ffffff0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, fd, 5, (long)(uintptr_t)s, 0, 0, 0),
+			 -LXP_EOVERFLOW);
+	assert_int_equal(lk(&c, fd, LXP_F_SETLK64, LXP_F_WRLCK, 0x80000000LL, 0, NULL), 0);
+	s[0] = LXP_F_RDLCK;
+	s[1] = 0x7fffffff; /* to end of file */
+	s[2] = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, fd, 5, (long)(uintptr_t)s, 0, 0, 0),
+			 -LXP_EOVERFLOW);
+
+	long fd2 = lxp_syscall(&c, LXP_NR_openat, LXP_AT_FDCWD, path, LXP_O_RDWR, 0, 0, 0);
+	assert_int_equal(lxp_syscall(&c, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lk(&c, fd2, LXP_F_SETLK64, LXP_F_WRLCK, 0, 1, NULL), -LXP_EAGAIN);
+	assert_int_equal(lk(&p, fd, LXP_F_GETLK64, LXP_F_WRLCK, 3, 1, &r), 0); /* its own: gone */
+	assert_int_equal(r.l_type, LXP_F_UNLCK);
+
+	/* Any close of the file by the owning table releases all its locks there. */
+	long dup = lxp_syscall(&p, LXP_NR_dup, fd, 0, 0, 0, 0, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, dup, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lk(&c, fd2, LXP_F_SETLK64, LXP_F_WRLCK, 0, 1, NULL), 0);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, 0, 1, NULL), -LXP_EAGAIN);
+
+	/* The table's end (exit) releases the child's locks. */
+	lxp_proc_resources_put(&c);
+	lxp_proc_group_put(&c);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, 0, 0, NULL), 0);
+
+	/* A full table: a lock that merges still fits, one needing a slot fails with ENOLCK
+	 * and changes nothing. */
+	assert_int_equal(lxp_proc_resources_fork(&c, &p, 0), 0);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_UNLCK, 0, 0, NULL), 0);
+	/* uClibc's lockf64(F_LOCK) passes a struct flock64 to command 7, read as a struct
+	 * flock as on Linux: the lock runs from the offset to end of file. */
+	struct t_flock64 f7 = {.l_type = LXP_F_WRLCK, .l_whence = LXP_SEEK_CUR, .l_len = 5};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_lseek, fd, 7, LXP_SEEK_SET, 0, 0, 0), 7);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, fd, 7, (long)(uintptr_t)&f7, 0, 0, 0), 0);
+	assert_int_equal(lk(&c, fd, LXP_F_GETLK64, LXP_F_RDLCK, 0, 0, &r), 0);
+	assert_int_equal(r.l_start, 7);
+	assert_int_equal(r.l_len, 0);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_UNLCK, 0, 0, NULL), 0);
+	for (int i = 0; i < LXP_MAX_LOCKS; i++)
+		assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, 2 * i, 1, NULL), 0);
+	const int64_t top = 2 * LXP_MAX_LOCKS;
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, top, 1, NULL), -LXP_ENOLCK);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, 1, 1, NULL), 0); /* [0, 2] */
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_WRLCK, top, 1, NULL), 0);
+	assert_int_equal(lk(&p, fd, LXP_F_SETLK64, LXP_F_UNLCK, 1, 1, NULL), -LXP_ENOLCK);
+	assert_int_equal(lk(&c, fd, LXP_F_GETLK64, LXP_F_RDLCK, 1, 1, &r), 0);
+	assert_int_equal(r.l_start, 0);
+	assert_int_equal(r.l_len, 3);
+	lxp_proc_resources_put(&c);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_clone_resource_sharing_flags(void **state)
 {
 	(void)state;
@@ -1655,6 +1798,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_setup_stack_full_vectors),
 		cmocka_unit_test(test_lnx_file),
 		cmocka_unit_test(test_dup_and_fork_share_file_offset),
+		cmocka_unit_test(test_record_locks),
 		cmocka_unit_test(test_clone_resource_sharing_flags),
 		cmocka_unit_test(test_eventfd_alias_survives_peer_close),
 		cmocka_unit_test(test_maximum_descriptor_aliases_keep_last_reference_live),
