@@ -111,7 +111,7 @@ Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 221 | fcntl64 | implemented |  |
 | 224 | gettid | implemented | single-threaded: tid == pid |
 | 238 | tkill | run-loop-handled | signals the task with that tid; init: ESRCH |
-| 240 | futex | run-loop-handled | co-running threads: WAIT parks, WAKE resumes (lxp_futex) |
+| 240 | futex | run-loop-handled | co-running threads: WAIT parks, WAKE resumes (lxp_futex); other ops -ENOSYS |
 | 248 | exit_group | implemented |  |
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |

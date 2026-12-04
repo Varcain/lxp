@@ -36,13 +36,20 @@ int lxp_futex_has_corunner(const lxp_proc_t *proc)
 /* futex(2): a uaddr-keyed wait/wake over the shared region of co-running threads. FUTEX_WAIT
  * parks the caller when *uaddr still equals the expected value AND a co-runner exists to wake
  * it (else -EAGAIN); FUTEX_WAKE marks up to `val` matching waiters and asks the coordinator to
- * resume them (with 0). Other ops are accepted inert. Intercepted here (not in the dispatch
+ * resume them (with 0). Other ops fail with -ENOSYS. Intercepted here (not in the dispatch
  * switch) because the wake path needs the coordinator's proc table + event_post. */
 void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 {
 	uintptr_t uaddr = (uintptr_t)f->r[0];
-	int op = (int)f->r[1] & 0x7f; /* mask FUTEX_PRIVATE_FLAG / FUTEX_CLOCK_REALTIME */
+	/* Linux's FUTEX_CMD_MASK: strip only FUTEX_PRIVATE_FLAG (128) and FUTEX_CLOCK_REALTIME
+	 * (256), so any other high bit leaves an unknown op. */
+	int op = (int)(f->r[1] & ~(128u | 256u));
 	uint32_t val = (uint32_t)f->r[2];
+
+	if ((f->r[1] & 256u) && op != 9) { /* as Linux: CLOCK_REALTIME only with WAIT_BITSET */
+		f->r[0] = (uint32_t)-LXP_ENOSYS;
+		return;
+	}
 
 	if (op == 0 || op == 9) { /* FUTEX_WAIT / FUTEX_WAIT_BITSET */
 		uint32_t observed;
@@ -120,5 +127,7 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 		f->r[0] = woken;
 		return;
 	}
-	f->r[0] = 0; /* REQUEUE / WAKE_OP / etc.: accepted, no queued waiter affected */
+	/* REQUEUE, WAKE_OP and the PI ops are not implemented. Success would lose
+	 * their wakeups or grant a lock; -ENOSYS makes libc fall back. */
+	f->r[0] = (uint32_t)-LXP_ENOSYS;
 }

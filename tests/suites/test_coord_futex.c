@@ -85,11 +85,58 @@ static void test_futex_wake_marks_waiters(void **state)
 	assert_int_equal(g_lxp_rt.slots[3].proc.wait.data.futex.woken, 0);
 }
 
+/* Ops LXP does not implement (FD, REQUEUE, CMP_REQUEUE, WAKE_OP, the PI ops, unknown, other
+ * high bits, CLOCK_REALTIME on anything but WAIT_BITSET) must fail with -ENOSYS and leave a
+ * parked waiter alone; WAKE_BITSET still wakes it and WAIT_BITSET still accepts
+ * CLOCK_REALTIME. */
+static void test_futex_unsupported_ops_enosys(void **state)
+{
+	(void)state;
+	const uint32_t uaddr = 0x2000;
+	g_lxp_rt.slots[1].proc.alive = 1;
+	g_lxp_rt.slots[1].proc.wait.kind = LXP_WAIT_FUTEX;
+	g_lxp_rt.slots[1].proc.wait.data.futex.uaddr = uaddr;
+
+	/* FD .. LOCK_PI2 and an unknown op; WAKE and WAKE_BITSET with bit 9 set; WAIT, WAKE and
+	 * WAKE_BITSET with CLOCK_REALTIME. */
+	static const int ops[] = {2,  3,  4,  5,     6,	    7,	   8,	  11,
+				  12, 13, 14, 0x201, 0x20a, 0x100, 0x101, 0x10a};
+	struct lxp_frame f;
+	for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		memset(&f, 0, sizeof(f));
+		f.r[0] = uaddr;
+		f.r[1] = (uint32_t)ops[i] | 128; /* FUTEX_PRIVATE_FLAG */
+		f.r[2] = 1;
+		f.r[3] = 0x7fffffff; /* val2 / nr_requeue */
+		f.r[4] = uaddr;	     /* uaddr2: requeue onto the same address */
+		lxp_futex(&f, &g_lxp_rt.slots[0].proc, 0);
+		assert_int_equal((int32_t)f.r[0], -LXP_ENOSYS);
+		assert_int_equal(g_lxp_rt.slots[1].proc.wait.data.futex.woken, 0);
+		assert_int_equal(g_lxp_rt.slots[1].proc.wait.data.futex.uaddr, uaddr);
+	}
+
+	memset(&f, 0, sizeof(f));
+	f.r[0] = uaddr;
+	f.r[1] = 10 | 128; /* FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG */
+	f.r[2] = 1;
+	f.r[5] = 0xffffffff; /* FUTEX_BITSET_MATCH_ANY */
+	lxp_futex(&f, &g_lxp_rt.slots[0].proc, 0);
+	assert_int_equal(f.r[0], 1);
+	assert_int_equal(g_lxp_rt.slots[1].proc.wait.data.futex.woken, 1);
+
+	/* WAIT_BITSET | CLOCK_REALTIME reaches the wait path: the NULL uaddr faults. */
+	memset(&f, 0, sizeof(f));
+	f.r[1] = 9 | 128 | 256;
+	lxp_futex(&f, &g_lxp_rt.slots[0].proc, 0);
+	assert_int_equal((int32_t)f.r[0], -LXP_EFAULT);
+}
+
 int test_coord_futex_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_futex_has_corunner, reset_state),
 		cmocka_unit_test_setup(test_futex_wake_marks_waiters, reset_state),
+		cmocka_unit_test_setup(test_futex_unsupported_ops_enosys, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: futex", tests, NULL, NULL);
 }
