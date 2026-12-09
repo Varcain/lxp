@@ -50,7 +50,7 @@ Known limits: ticks are sampled, so a guest that wakes on a tick boundary and
 parks again within that tick is never charged. A deferred syscall that
 completes at once counts as a wakeup, so a syscall-heavy guest keeps the turn
 through its quantum; beside such a peer a pipe round trip occasionally waits
-several quanta. NuttX still rotates guests only at quantum expiry.
+several quanta. The Zephyr and NuttX ports behave the same way.
 
 The selector, its 192-word stack, and its binary wake semaphore are owned by
 this port. They are created for a run after host preparation, while the tick

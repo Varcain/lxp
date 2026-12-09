@@ -118,7 +118,9 @@ extern dq_queue_t g_stoppedtasks;
 
 
 static struct task_tcb_s g_tcb[LXP_NSLOT];
-static pid_t g_guest_budget_pid = -1;
+/* The guest switched in last and its quantum in ticks. */
+static int g_run_slot = -1;
+static uint32_t g_run_quantum;
 
 /* Device mappings are part of a Linux slot's unprivileged MPU view, not global
  * process state. Regions 5 and 6 cover the two ranges recorded by
@@ -148,6 +150,7 @@ struct nuttx_lxp_slot {
 	uint32_t generation;
 	struct nuttx_device_map device_maps[LXP_DEVICE_MPU_COUNT];
 	struct nuttx_prepared_profile profile;
+	uint32_t turn_ticks; /* guest ticks used of the current LXP quantum */
 };
 static struct nuttx_lxp_slot g_slots[LXP_NSLOT];
 /* NuttX owns the opaque task control blocks; this port owns g_tcb and g_slots. */
@@ -433,6 +436,7 @@ static int spawn_task(int sidx, uintptr_t guest_sp)
 	memcpy(guest_regs, g_tcb[sidx].cmn.xcp.regs, XCPTCONTEXT_SIZE);
 	g_tcb[sidx].cmn.xcp.regs = guest_regs;
 	g_slots[sidx].pid = g_tcb[sidx].cmn.pid;
+	g_slots[sidx].turn_ticks = 0;
 	return 0;
 }
 
@@ -483,6 +487,48 @@ static int nuttx_spawn_launch(lxp_slot_ref_t slot, int ridx, const lxp_guest_lau
 		CONTROL_NPRIV; /* run UNPRIVILEGED — MPU-restricted to its granted regions */
 	nxtask_activate(&g_tcb[sidx].cmn);
 	return 0;
+}
+
+/* The first of the tasks queued at tcb's priority, tcb included. */
+static struct tcb_s *nuttx_priority_head(struct tcb_s *tcb)
+{
+	while (tcb->blink && tcb->blink->sched_priority == tcb->sched_priority)
+		tcb = tcb->blink;
+	return tcb;
+}
+
+static int nuttx_tcb_slot(const struct tcb_s *tcb)
+{
+	for (int i = 0; i < LXP_NSLOT; i++)
+		if (tcb == &g_tcb[i].cmn && g_slots[i].pid == tcb->pid)
+			return i;
+	return -1;
+}
+
+/* Coordinator, critical section held: a guest just resumed from park takes the
+ * head of the guest queue from the first guest there (the one the coordinator
+ * preempted) unless that guest weighs more. Re-setting a ready task's own
+ * priority moves it behind its equal-priority peers, so the guests ahead move
+ * last in their order and the guest preempted last runs next; other tasks at
+ * this priority keep their place. An expired guest needs nothing: native round
+ * robin moved it last on its expiring tick. */
+static void nuttx_guest_take_turn(int sidx)
+{
+	struct tcb_s *me = &g_tcb[sidx].cmn;
+	struct sched_param param = {.sched_priority = me->sched_priority};
+	struct tcb_s *t = nuttx_priority_head(me);
+	while (t != me && nuttx_tcb_slot(t) < 0)
+		t = t->flink;
+	int cur = nuttx_tcb_slot(t);
+	if (me->task_state != TSTATE_TASK_READYTORUN || cur < 0 || cur == sidx ||
+	    lxp_guest_sched_weight(sidx) < lxp_guest_sched_weight(cur))
+		return;
+	while (t != me) {
+		struct tcb_s *next = t->flink;
+		if (nuttx_tcb_slot(t) >= 0 && nxsched_set_param(t->pid, &param) < 0)
+			return;
+		t = next;
+	}
 }
 
 static int nuttx_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_mode_t mode,
@@ -536,6 +582,7 @@ static int nuttx_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_mo
 			regs[REG_EXC_RETURN] = LXP_EXC_RETURN_THREAD;
 			dq_rem((dq_entry_t *)&g_tcb[sidx].cmn, &g_stoppedtasks);
 			(void)nxsched_add_readytorun(&g_tcb[sidx].cmn);
+			nuttx_guest_take_turn(sidx);
 			leave_critical_section(flags);
 			return 0;
 		}
@@ -594,8 +641,8 @@ static int nuttx_abort_slot(lxp_slot_ref_t slot)
 		 * cancellation point at which a deferred delete could complete.
 		 * Its cancellation metadata is now trusted, but forced cancellation
 		 * still expresses the required host-side transition semantics. */
-		if (g_guest_budget_pid == g_slots[sidx].pid)
-			g_guest_budget_pid = -1;
+		if (g_run_slot == sidx)
+			g_run_slot = -1;
 		g_tcb[sidx].cmn.flags |= TCB_FLAG_FORCED_CANCEL;
 		if (task_delete(g_slots[sidx].pid) < 0)
 			return -1;
@@ -1151,6 +1198,24 @@ static void lxp_note_stop(struct note_driver_s *drv, struct tcb_s *tcb)
 		PORT_CONFIG.runtime_stop(tcb->pid);
 }
 
+/* Switch away from the guest switched in last: keep the ticks it has used.
+ * Native round robin decrements the running task's slice on each tick and, at
+ * zero, re-arms it and moves the task behind its equal-priority peers, which
+ * starts a new quantum. */
+static void lxp_note_suspend(struct note_driver_s *drv, struct tcb_s *tcb)
+{
+	(void)drv;
+	int s = g_run_slot;
+	if (s < 0 || tcb != &g_tcb[s].cmn)
+		return;
+	g_run_slot = -1;
+	int32_t left = tcb->timeslice;
+	int rotated = tcb->task_state == TSTATE_TASK_READYTORUN && nuttx_priority_head(tcb) != tcb;
+	g_slots[s].turn_ticks = rotated || left <= 0 || (uint32_t)left >= g_run_quantum
+					? 0u
+					: g_run_quantum - (uint32_t)left;
+}
+
 static void lxp_note_resume(struct note_driver_s *drv, struct tcb_s *tcb)
 {
 	(void)drv;
@@ -1164,17 +1229,15 @@ static void lxp_note_resume(struct note_driver_s *drv, struct tcb_s *tcb)
 	pid_t pid = tcb->pid;
 	for (int i = 0; i < LXP_NSLOT; i++) {
 		if (g_slots[i].pid == pid && lxp_slot_ref_is_runnable(task_slot_ref(i))) {
-			/* Preserve a partially consumed slice across host/RT preemption, but
-			 * assign a fresh weighted slice when guest ownership changes. All
-			 * guests retain the configured native priority; niceness cannot cross
-			 * an RTOS class. */
-			if (g_guest_budget_pid != pid) {
-				uint32_t base_ticks = MSEC2TICK(CONFIG_RR_INTERVAL);
-				uint32_t weight = lxp_guest_sched_weight(i);
-				uint32_t ticks = (base_ticks * weight + 19u) / 20u;
-				g_tcb[i].cmn.timeslice = ticks != 0u ? (int32_t)ticks : 1;
-				g_guest_budget_pid = pid;
-			}
+			/* The native slice runs the rest of this guest's weighted
+			 * quantum. All guests retain the configured native priority;
+			 * niceness cannot cross an RTOS class. */
+			uint32_t base_ticks = MSEC2TICK(CONFIG_RR_INTERVAL);
+			uint32_t quantum = (base_ticks * lxp_guest_sched_weight(i) + 19u) / 20u;
+			g_run_quantum = quantum != 0u ? quantum : 1u;
+			g_tcb[i].cmn.timeslice =
+				(int32_t)(g_run_quantum - g_slots[i].turn_ticks % g_run_quantum);
+			g_run_slot = i;
 			lxp_memory_policy_t policy;
 			if (lxp_slot_memory_policy(task_slot_ref(i), &policy) != LXP_OK ||
 			    nuttx_prepare_profile(i, &policy) != 0) {
@@ -1194,6 +1257,7 @@ static void lxp_note_resume(struct note_driver_s *drv, struct tcb_s *tcb)
 static const struct note_driver_ops_s g_lxp_note_ops = {
 	.start = lxp_note_start,
 	.stop = lxp_note_stop,
+	.suspend = lxp_note_suspend,
 	.resume = lxp_note_resume,
 };
 static struct note_driver_s g_lxp_note_driver = {
@@ -1264,7 +1328,7 @@ static int nuttx_prepare(void)
 	if (rc != LXP_OK)
 		return rc;
 	g_irq_install_mask = 0;
-	g_guest_budget_pid = -1;
+	g_run_slot = -1;
 	memset(g_slots, 0, sizeof(g_slots));
 	g_installed_policy_valid = 0;
 	lxp_mpu_init(); /* unprivileged-isolation regions + enable the MPU (both boards) */
