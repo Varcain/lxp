@@ -218,8 +218,9 @@ static void test_memory_file_transfers_whole(void **st)
 	static uint8_t dst[LXP_SYSCALL_FILE_QUANTUM_BYTES + 1u];
 	for (size_t i = 0; i < sizeof(file_data); i++)
 		file_data[i] = (uint8_t)(i * 7u);
-	const lxp_file_t fs[] = {{"/big", file_data, sizeof(file_data), 0}};
-	lxp_proc_set_rootfs(&p, fs, 1);
+	const lxp_file_t fs[] = {{"/big", file_data, sizeof(file_data), 0},
+				 {"/tmp", NULL, 0, LXP_S_IFDIR}};
+	lxp_proc_set_rootfs(&p, fs, 2);
 	long fd = lxp_syscall(&p, LXP_NR_open, (long)(uintptr_t)"/big", LXP_O_RDONLY, 0, 0, 0,
 			      0);
 	assert_true(fd >= 0);

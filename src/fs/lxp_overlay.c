@@ -23,6 +23,36 @@ static int is_dir(uint32_t mode)
 	return (mode & LXP_S_IFMT) == LXP_S_IFDIR;
 }
 
+/* A new name needs an existing directory above it, reached through any symlinks: ENOENT
+ * for a missing ancestor, or ENOTDIR for the nearest existing one that is not a directory. */
+static long parent_check(lxp_proc_t *p, const char *path)
+{
+	char dir[LXP_PATH_MAX];
+	char real[LXP_PATH_MAX];
+	struct lxp_stat st;
+	long rc = 0;
+	if (strlen(path) >= sizeof(dir))
+		return -LXP_ENAMETOOLONG;
+	strcpy(dir, path);
+	for (;;) {
+		char *slash = strrchr(dir, '/');
+		if (!slash || slash == dir)
+			return rc; /* reached the root */
+		*slash = '\0';
+		strcpy(real, dir);
+		long fr = lxp_mount_follow(p, real);
+		if (fr < 0)
+			return fr;
+		const lxp_mount_ops_t *m = lxp_mount_of(p, real);
+		if (m->stat && m->stat(p, real, 1, &st) == 0) {
+			if ((st.mode & LXP_S_IFMT) == LXP_S_IFLNK)
+				return -LXP_ELOOP; /* a rootfs link the follow gave up on */
+			return is_dir(st.mode) ? rc : -LXP_ENOTDIR;
+		}
+		rc = -LXP_ENOENT;
+	}
+}
+
 static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 {
 	int wi = lxp_wfs_find(path);
@@ -37,6 +67,9 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 			}
 			if (!(flags & LXP_O_CREAT))
 				return -LXP_ENOENT;
+			long rc = parent_check(p, path);
+			if (rc < 0)
+				return rc;
 			wi = lxp_wfs_create(path, LXP_S_IFREG | 0644u);
 			if (wi < 0)
 				return -LXP_EMFILE;
@@ -92,6 +125,9 @@ static long overlay_mkdir(lxp_proc_t *p, const char *path, uint32_t mode)
 {
 	if (overlay_exists(p, path))
 		return -LXP_EEXIST;
+	long rc = parent_check(p, path);
+	if (rc < 0)
+		return rc;
 	return lxp_wfs_create(path, LXP_S_IFDIR | (mode & 0777u)) < 0 ? -LXP_ENOSPC : 0;
 }
 
@@ -118,6 +154,9 @@ static long overlay_symlink(lxp_proc_t *p, const char *target, size_t target_len
 {
 	if (overlay_exists(p, path))
 		return -LXP_EEXIST;
+	long rc = parent_check(p, path);
+	if (rc < 0)
+		return rc;
 	int wi = lxp_wfs_create(path, LXP_S_IFLNK | 0777u);
 	if (wi < 0)
 		return -LXP_ENOSPC;
@@ -157,6 +196,9 @@ static long overlay_link(lxp_proc_t *p, const char *from, const char *to)
 		len = p->fs[fi].size;
 		mode = lxp_file_mode(&p->fs[fi]);
 	}
+	long rc = parent_check(p, to);
+	if (rc < 0)
+		return rc;
 	if (is_dir(mode))
 		return -LXP_EPERM;
 	int ni = lxp_wfs_create(to, LXP_S_IFREG | (mode & 0777u));
@@ -181,6 +223,9 @@ static long overlay_rename(lxp_proc_t *p, const char *from, const char *to)
 		return lxp_fs_lookup(p, from) >= 0 ? -LXP_EROFS : -LXP_ENOENT;
 	if (lxp_wfs_find(to) < 0 && lxp_fs_lookup(p, to) >= 0)
 		return -LXP_EROFS; /* it would replace a name the rootfs holds */
+	long rc = parent_check(p, to);
+	if (rc < 0)
+		return rc;
 	return lxp_wfs_rename(wi, to);
 }
 

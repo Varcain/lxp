@@ -480,6 +480,7 @@ static const lxp_file_t k_rootfs[] = {
 	{"/bin", NULL, 0, LXP_S_IFDIR},
 	{"/bin/sh", k_elf, sizeof(k_elf), 0},
 	{"/bin/script", k_script, sizeof(k_script) - 1, 0},
+	{"/tmp", NULL, 0, LXP_S_IFDIR},
 };
 #define K_ROOTFS_N ((int)(sizeof(k_rootfs) / sizeof(k_rootfs[0])))
 
@@ -723,6 +724,7 @@ static void test_record_locks(void **state)
 	lxp_arena_t arena;
 	lxp_proc_t p;
 	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
 	p.group->tgid = 10;
 	static const char lk_path[] = "/tmp/lk";
 	const long path = (long)(uintptr_t)lk_path;
@@ -853,6 +855,7 @@ static void test_flock_locks(void **state)
 	lxp_arena_t arena;
 	lxp_proc_t p;
 	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
 	static const char path[] = "/tmp/fl";
 	const long o = (long)(uintptr_t)path;
 	long a = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, o, LXP_O_RDWR | LXP_O_CREAT, 0644, 0,
@@ -1181,6 +1184,91 @@ static void test_lnx_tmpfs_unlink_reclaims_bytes(void **state)
 	}
 }
 
+/* A new name needs an existing directory above it, as on Linux: every create call fails
+ * with ENOENT under a missing parent, ENOTDIR under a file and ELOOP under a symlink loop,
+ * makes nothing, and follows a symlinked parent to the directory it names. */
+static const lxp_file_t k_parent_fs[] = {
+	{"/", NULL, 0, LXP_S_IFDIR},
+	{"/etc", NULL, 0, LXP_S_IFDIR},
+	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0},
+	{"/tmp", NULL, 0, LXP_S_IFDIR},
+	{"/var", NULL, 0, LXP_S_IFDIR},
+	{"/var/tmp", (const uint8_t *)"../tmp", 6, LXP_S_IFLNK},   /* to a rootfs dir */
+	{"/var/run", (const uint8_t *)"/tmp/run", 8, LXP_S_IFLNK}, /* to a tmpfs dir */
+	{"/var/file", (const uint8_t *)"/etc/motd", 9, LXP_S_IFLNK},
+	{"/var/dang", (const uint8_t *)"/nothere", 8, LXP_S_IFLNK},
+	{"/var/loop", (const uint8_t *)"/var/loop", 9, LXP_S_IFLNK},
+};
+
+static void create_ok(lxp_proc_t *p, const char *path)
+{
+	long fd = lxp_syscall(p, LXP_NR_open, (long)(uintptr_t)path, LXP_O_WRONLY | LXP_O_CREAT,
+			      0644, 0, 0, 0);
+	assert_true(fd >= 3);
+	assert_int_equal(lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+}
+
+static void test_lnx_tmpfs_create_needs_parent(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_parent_fs, (int)(sizeof(k_parent_fs) / sizeof(k_parent_fs[0])));
+#define S(x) ((long)(uintptr_t)(x))
+	/* The tmpfs is shared by every test: each name made here is removed again. */
+	create_ok(&p, "/etc/new"); /* a rootfs directory takes new names */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_unlink, S("/etc/new"), 0, 0, 0, 0, 0), 0);
+	create_ok(&p, "/var/tmp/new"); /* rootfs link to a rootfs directory */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_unlink, S("/var/tmp/new"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_mkdir, S("/tmp/run"), 0755, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_mkdir, S("/var/run/sub"), 0755, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_rmdir, S("/var/run/sub"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_symlink, S("/tmp/run"), S("/tmp/l"), 0, 0, 0, 0),
+			 0);
+	create_ok(&p, "/tmp/l/new"); /* tmpfs link to a tmpfs directory */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_unlink, S("/tmp/l/new"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_unlink, S("/tmp/l"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_rmdir, S("/tmp/run"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_mkdir, S("/tmp/a"), 0755, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_mkdir, S("/tmp/a/b"), 0755, 0, 0, 0, 0), 0);
+	create_ok(&p, "/tmp/a/b/f");
+
+	static const struct {
+		const char *path;
+		long err;
+	} bad[] = {
+		{"/nodir/x", -LXP_ENOENT},	{"/nodir/sub/x", -LXP_ENOENT},
+		{"/etc/motd/x", -LXP_ENOTDIR},	{"/etc/motd/sub/x", -LXP_ENOTDIR},
+		{"/tmp/a/b/f/x", -LXP_ENOTDIR}, {"/var/file/x", -LXP_ENOTDIR},
+		{"/var/dang/x", -LXP_ENOENT},	{"/var/loop/x", -LXP_ELOOP},
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		const char *path = bad[i].path;
+		long err = bad[i].err;
+		assert_int_equal(lxp_syscall(&p, LXP_NR_open, S(path), LXP_O_WRONLY | LXP_O_CREAT,
+					     0644, 0, 0, 0),
+				 err);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_mkdir, S(path), 0755, 0, 0, 0, 0), err);
+		assert_int_equal(
+			lxp_syscall(&p, LXP_NR_symlink, S("/etc/motd"), S(path), 0, 0, 0, 0), err);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_link, S("/etc/motd"), S(path), 0, 0, 0, 0),
+				 err);
+		assert_int_equal(
+			lxp_syscall(&p, LXP_NR_rename, S("/tmp/a/b/f"), S(path), 0, 0, 0, 0), err);
+	}
+	/* link looks the old name up first. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_link, S("/none"), S("/etc/motd/x"), 0, 0, 0, 0),
+			 -LXP_ENOENT);
+	uint8_t st[104];
+	assert_int_equal(lxp_syscall(&p, LXP_NR_stat64, S("/nodir"), S(st), 0, 0, 0, 0),
+			 -LXP_ENOENT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_unlink, S("/tmp/a/b/f"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_rmdir, S("/tmp/a/b"), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_rmdir, S("/tmp/a"), 0, 0, 0, 0, 0), 0);
+#undef S
+}
+
 /* unlink removes the name but an existing open-file description keeps the
  * inode and bytes alive. SQLite opens and immediately unlinks temp databases. */
 static void test_lnx_tmpfs_unlink_open(void **state)
@@ -1189,6 +1277,7 @@ static void test_lnx_tmpfs_unlink_open(void **state)
 	lxp_arena_t arena;
 	lxp_proc_t p;
 	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
 
 	const char *path = "/tmp/unlinked.db";
 	long oldfd = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD,
@@ -1859,6 +1948,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_tmpfs),
 		cmocka_unit_test(test_lnx_tmpfs_unlink_reclaims_bytes),
 		cmocka_unit_test(test_lnx_tmpfs_unlink_open),
+		cmocka_unit_test(test_lnx_tmpfs_create_needs_parent),
 		cmocka_unit_test(test_lnx_getdents),
 		cmocka_unit_test(test_lnx_execve),
 		cmocka_unit_test(test_lnx_exec_checks_interpreter),

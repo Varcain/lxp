@@ -430,6 +430,7 @@ static uint8_t g_pool[8192] __attribute__((aligned(16)));
 static const lxp_file_t g_rootfs[] = {
 	{.path = "/", .mode = LXP_S_IFDIR | 0755u},
 	{.path = "/mnt", .mode = LXP_S_IFDIR | 0755u},
+	{.path = "/tmp", .mode = LXP_S_IFDIR | 0755u},
 };
 
 static void setup(lxp_proc_t *proc, lxp_arena_t *arena)
