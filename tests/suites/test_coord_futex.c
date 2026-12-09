@@ -13,6 +13,7 @@
 #include <cmocka.h>
 
 #include "../framework/lxp_coord_fixture.h"
+#include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_mock_engine.h"
 
 /* ---- futex: co-runner gate + FUTEX_WAKE bookkeeping ------------------------- */
@@ -131,12 +132,93 @@ static void test_futex_unsupported_ops_enosys(void **state)
 	assert_int_equal((int32_t)f.r[0], -LXP_EFAULT);
 }
 
+/* A running slot 0 whose guest memory is a zeroed low-4 GiB buffer, so the 32-bit frame
+ * registers can carry its addresses. Returns the buffer as words. */
+static uint32_t *futex_guest(lxp_proc_t **pp)
+{
+	static lxp_lowbuf_t buf;
+	if (!buf.base)
+		buf = lxp_lowbuf_map(64);
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->mm->region_lo = (uintptr_t)buf.base;
+	p->mm->region_hi = (uintptr_t)buf.base + buf.cap;
+	memset(buf.base, 0, buf.cap);
+	*pp = p;
+	return (uint32_t *)(void *)buf.base;
+}
+
+/* FUTEX_WAIT (op 0) or FUTEX_WAIT_BITSET (op 9) on @p word for value 5 with timeout @p ts. */
+static long futex_wait(lxp_proc_t *p, int op, uint32_t *word, const void *ts, int is_time64)
+{
+	struct lxp_frame f;
+	memset(&f, 0, sizeof(f));
+	f.r[0] = (uint32_t)(uintptr_t)word;
+	f.r[1] = (uint32_t)op | 128; /* FUTEX_PRIVATE_FLAG */
+	f.r[2] = 5;
+	f.r[3] = (uint32_t)(uintptr_t)ts;
+	f.r[5] = 0xffffffff; /* FUTEX_BITSET_MATCH_ANY */
+	lxp_futex(&f, p, is_time64);
+	return p->wait.kind == LXP_WAIT_FUTEX ? 1 : (long)(int32_t)f.r[0];
+}
+
+/* A single-threaded wait with nobody to wake it: untimed it returns -EAGAIN at once; timed,
+ * a reached deadline or a bad timespec answers at once and the value check still wins. */
+static void test_futex_wait_alone_without_parking(void **state)
+{
+	(void)state;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	int32_t *ts = (int32_t *)(m + 4);
+	m[0] = 5;
+	assert_int_equal(futex_wait(p, 0, m, NULL, 0), -LXP_EAGAIN);
+	ts[1] = 0; /* zero relative timeout */
+	assert_int_equal(futex_wait(p, 0, m, ts, 0), -LXP_ETIMEDOUT);
+	ts[1] = 1000; /* absolute 1 us: the mock clock's now */
+	assert_int_equal(futex_wait(p, 9, m, ts, 0), -LXP_ETIMEDOUT);
+	ts[1] = 0; /* absolute 0: long past, not "no timeout" */
+	assert_int_equal(futex_wait(p, 9, m, ts, 0), -LXP_ETIMEDOUT);
+	m[0] = 6; /* the value check comes before the timeout */
+	assert_int_equal(futex_wait(p, 0, m, ts, 0), -LXP_EAGAIN);
+	ts[1] = 1000000000; /* an invalid timeout is refused first, as on Linux */
+	assert_int_equal(futex_wait(p, 0, m, ts, 0), -LXP_EINVAL);
+	ts[0] = -1;
+	ts[1] = 0;
+	assert_int_equal(futex_wait(p, 0, m, ts, 0), -LXP_EINVAL);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+}
+
+/* A single-threaded timed wait parks until its deadline and then returns -ETIMEDOUT
+ * (rather than -EAGAIN at once, which made a timed semaphore wait spin). */
+static void test_futex_timed_wait_alone_times_out(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	int32_t *ts = (int32_t *)(m + 4);
+	m[0] = 5;
+	ts[1] = 200000000; /* 200 ms */
+	assert_int_equal(futex_wait(p, 0, m, ts, 0), 1);
+	assert_int_equal(p->wait.data.futex.deadline_us, 1 + 200000); /* the mock clock reads 1 */
+	/* the coordinator parks the slot when it reaps the park event */
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	assert_false(lxp_scan_blocked(200000).progress);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_true(lxp_scan_blocked(200001).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, -LXP_ETIMEDOUT);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+}
+
 int test_coord_futex_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_futex_has_corunner, reset_state),
 		cmocka_unit_test_setup(test_futex_wake_marks_waiters, reset_state),
 		cmocka_unit_test_setup(test_futex_unsupported_ops_enosys, reset_state),
+		cmocka_unit_test_setup(test_futex_wait_alone_without_parking, reset_state),
+		cmocka_unit_test_setup(test_futex_timed_wait_alone_times_out, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: futex", tests, NULL, NULL);
 }

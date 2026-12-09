@@ -15,8 +15,8 @@
 #include "run/lxp_runtime_store.h"
 
 /* Another live thread shares this proc's address space (a co-running CLONE_VM thread or its
- * creator) — the only case where a parked FUTEX_WAIT could ever be woken. Without one, the
- * wait would deadlock, so the futex handler returns -EAGAIN instead of parking. */
+ * creator) — the only case where a parked FUTEX_WAIT could ever be woken. Without one, an
+ * untimed wait would deadlock, so the futex handler returns -EAGAIN instead of parking. */
 int lxp_futex_has_corunner(const lxp_proc_t *proc)
 {
 	if (!proc || !proc->mm)
@@ -34,8 +34,8 @@ int lxp_futex_has_corunner(const lxp_proc_t *proc)
 }
 
 /* futex(2): a uaddr-keyed wait/wake over the shared region of co-running threads. FUTEX_WAIT
- * parks the caller when *uaddr still equals the expected value AND a co-runner exists to wake
- * it (else -EAGAIN); FUTEX_WAKE marks up to `val` matching waiters and asks the coordinator to
+ * parks the caller when *uaddr still equals the expected value AND it has a timeout or a
+ * co-runner exists to wake it (else -EAGAIN); FUTEX_WAKE marks up to `val` matching waiters and asks the coordinator to
  * resume them (with 0). Other ops fail with -ENOSYS. Intercepted here (not in the dispatch
  * switch) because the wake path needs the coordinator's proc table + event_post. */
 void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
@@ -52,6 +52,34 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 	}
 
 	if (op == 0 || op == 9) { /* FUTEX_WAIT / FUTEX_WAIT_BITSET */
+		/* Optional timeout (arg4), read and checked first as on Linux: FUTEX_WAIT is
+		 * relative, FUTEX_WAIT_BITSET absolute (against our monotonic clock; a
+		 * CLOCK_REALTIME absolute is approximated). Without it the wait is infinite. */
+		uintptr_t utimeout = (uintptr_t)f->r[3];
+		int64_t sec = 0, nsec = 0;
+		if (utimeout) {
+			if (is_time64) {
+				int64_t t[2];
+				if (lxp_copy_from_guest(proc, t, utimeout, sizeof(t)) != 0) {
+					f->r[0] = (uint32_t)-LXP_EFAULT;
+					return;
+				}
+				sec = t[0];
+				nsec = t[1];
+			} else {
+				int32_t t[2];
+				if (lxp_copy_from_guest(proc, t, utimeout, sizeof(t)) != 0) {
+					f->r[0] = (uint32_t)-LXP_EFAULT;
+					return;
+				}
+				sec = t[0];
+				nsec = t[1];
+			}
+			if (sec < 0 || nsec < 0 || nsec >= 1000000000) {
+				f->r[0] = (uint32_t)-LXP_EINVAL;
+				return;
+			}
+		}
 		uint32_t observed;
 		if (lxp_guest_get_u32(proc, uaddr, &observed) != 0) {
 			f->r[0] = (uint32_t)-LXP_EFAULT;
@@ -61,41 +89,24 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 			f->r[0] = (uint32_t)-LXP_EAGAIN; /* value already moved: do not sleep */
 			return;
 		}
-		if (!lxp_futex_has_corunner(proc)) {
-			/* single-threaded: retry the userspace lock */
+		if (!utimeout && !lxp_futex_has_corunner(proc)) {
+			/* untimed and single-threaded: retry the userspace lock */
 			f->r[0] = (uint32_t)-LXP_EAGAIN;
 			return;
 		}
-		/* Optional timeout (arg4): FUTEX_WAIT is relative, FUTEX_WAIT_BITSET absolute
-		 * (against our monotonic clock; a CLOCK_REALTIME absolute is approximated).
-		 * Without it the wait is infinite. The coordinator resumes with -ETIMEDOUT once
-		 * the deadline passes. */
+		/* A timed wait parks even alone: the coordinator resumes it with -ETIMEDOUT at
+		 * the deadline, or a signal interrupts it. A deadline already reached (a zero
+		 * relative or past absolute timeout) times out at once. */
 		uint64_t deadline = 0;
-		uintptr_t utimeout = (uintptr_t)f->r[3];
 		if (utimeout) {
-			uint64_t sec, nsec;
-			if (is_time64) {
-				int64_t t[2];
-				if (lxp_copy_from_guest(proc, t, utimeout, sizeof(t)) != 0) {
-					f->r[0] = (uint32_t)-LXP_EFAULT;
-					return;
-				}
-				sec = (uint64_t)t[0];
-				nsec = (uint64_t)t[1];
-			} else {
-				int32_t t[2];
-				if (lxp_copy_from_guest(proc, t, utimeout, sizeof(t)) != 0) {
-					f->r[0] = (uint32_t)-LXP_EFAULT;
-					return;
-				}
-				sec = (uint64_t)(uint32_t)t[0];
-				nsec = (uint64_t)(uint32_t)t[1];
-			}
-			uint64_t ts_us = sec * 1000000ull + nsec / 1000ull, now = 0;
+			uint64_t now = 0;
 			lxp_time_us(&now);
+			uint64_t ts_us = (uint64_t)sec * 1000000ull + (uint64_t)nsec / 1000ull;
 			deadline = (op == 0) ? now + ts_us : ts_us;
-			if (!deadline)
-				deadline = 1; /* 0 encodes "no timeout"; keep a nonzero deadline */
+			if (deadline <= now) {
+				f->r[0] = (uint32_t)-LXP_ETIMEDOUT;
+				return;
+			}
 		}
 		lxp_wait_t wait = {
 			.kind = LXP_WAIT_FUTEX,
