@@ -62,6 +62,7 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_close] = {lxp_sys_close, 0},
 	[LXP_NR_pipe] = {lxp_sys_pipe, 0},
 	[LXP_NR_pipe2] = {lxp_sys_pipe2, 0},
+	[LXP_NR_socketpair] = {lxp_sys_socketpair, 0},
 	[LXP_NR_dup] = {lxp_sys_dup, 0},
 	[LXP_NR_dup2] = {lxp_sys_dup2, 0},
 	[LXP_NR_dup3] = {lxp_sys_dup3, 0},
@@ -187,7 +188,6 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_accept4] = {lxp_sys_accept4, 0},
 	[LXP_NR_sendmsg] = {lxp_sys_sendmsg, 0},
 	[LXP_NR_recvmsg] = {lxp_sys_recvmsg, 0},
-	[LXP_NR_socketpair] = {lxp_sys_socketpair, 0},
 #else
 	[LXP_NR_socket] = {NULL, LXP_SYS_QUIET_ENOSYS}, /* libc probes for networking */
 #endif

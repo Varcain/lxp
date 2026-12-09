@@ -65,9 +65,10 @@ static long sys_writev(lxp_proc_t *p, int fd, const lxp_iovec *iov, int iovcnt)
 	/* The retry records describe one buffer, not an iovec cursor. Stop after one
 	 * segment for fd kinds that may park; the legal short write lets libc retry
 	 * the tail without losing an earlier byte count or orphaning backend state. */
-	int single_segment = slot->kind == LXP_FD_PIPE || slot->kind == LXP_FD_DEV ||
-			     slot->kind == LXP_FD_SOCKET || slot->kind == LXP_FD_PTY ||
-			     slot->kind == LXP_FD_NET || slot->kind == LXP_FD_HOSTFS;
+	int single_segment = slot->kind == LXP_FD_PIPE || slot->kind == LXP_FD_UNIX ||
+			     slot->kind == LXP_FD_DEV || slot->kind == LXP_FD_SOCKET ||
+			     slot->kind == LXP_FD_PTY || slot->kind == LXP_FD_NET ||
+			     slot->kind == LXP_FD_HOSTFS;
 
 	long total = 0;
 	/* A tmpfs file takes the whole vector, as write() does (LXP_SYS_WHOLE_FILE). */
@@ -170,6 +171,47 @@ static long sys_pipe(lxp_proc_t *p, int *fds, int flags)
 		(void)sys_close(p, rfd);
 		(void)sys_close(p, wfd);
 		return -LXP_EFAULT;
+	}
+	return 0;
+}
+
+/* socketpair(2): AF_UNIX SOCK_STREAM only, as two cross-connected pipes; end 0 reads
+ * pipe a and writes pipe b, end 1 the reverse. No datagrams, addresses or fd passing. */
+static long sys_socketpair(lxp_proc_t *p, int domain, int type, int protocol, int *sv)
+{
+	if (domain != LXP_AF_UNIX)
+		return -LXP_EAFNOSUPPORT;
+	int flags = type & (LXP_O_NONBLOCK | LXP_O_CLOEXEC); /* SOCK_NONBLOCK / SOCK_CLOEXEC */
+	if ((type & ~flags) != LXP_SOCK_STREAM_TYPE)
+		return -LXP_EOPNOTSUPP;
+	if (protocol != 0 && protocol != LXP_AF_UNIX)
+		return -LXP_EPROTONOSUPPORT;
+	if (!lxp_guest_access_ok(p, sv, 2 * sizeof(int), 1))
+		return -LXP_EFAULT;
+	int a = lxp_pipe_alloc();
+	int b = a < 0 ? -1 : lxp_pipe_alloc();
+	if (b < 0 || lxp_fd_free_count(p) < 2) {
+		lxp_pipe_discard(a);
+		lxp_pipe_discard(b);
+		return -LXP_EMFILE;
+	}
+	int fd[2] = {-1, -1};
+	const int rx[2] = {a, b};
+	for (int i = 0; i < 2; i++) {
+		fd[i] = lxp_sys_fd_alloc(p, LXP_FD_UNIX, rx[i], (size_t)rx[1 - i],
+					 LXP_O_RDWR | flags);
+		if (fd[i] < 0)
+			break;
+		lxp_pipe_end_open(rx[i], 0);
+		lxp_pipe_end_open(rx[1 - i], 1);
+	}
+	if (fd[1] < 0 || lxp_copy_to_guest(p, (uintptr_t)sv, fd, sizeof(fd)) != 0) {
+		for (int i = 0; i < 2; i++)
+			if (fd[i] >= 0)
+				(void)sys_close(p, fd[i]);
+		lxp_pipe_discard(a);
+		lxp_pipe_discard(b);
+		return fd[1] < 0 ? -LXP_EMFILE : -LXP_EFAULT;
 	}
 	return 0;
 }
@@ -419,6 +461,12 @@ long lxp_sys_pipe(lxp_proc_t *proc, const long a[6])
 long lxp_sys_pipe2(lxp_proc_t *proc, const long a[6])
 {
 	return sys_pipe(proc, (int *)(uintptr_t)a[0], (int)a[1]);
+}
+
+/* (domain, type, protocol, sv) */
+long lxp_sys_socketpair(lxp_proc_t *proc, const long a[6])
+{
+	return sys_socketpair(proc, (int)a[0], (int)a[1], (int)a[2], (int *)(uintptr_t)a[3]);
 }
 
 long lxp_sys_dup(lxp_proc_t *proc, const long a[6])

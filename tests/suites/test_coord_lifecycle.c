@@ -1344,6 +1344,30 @@ static void test_blocked_scan_answers_ready_pty_beside_aged_poll(void **state)
 }
 #endif
 
+/* A socketpair end parked in read is answered once its peer writes, through the same
+ * pipe retry as a pipe read, with the bytes the peer sent. */
+static void test_blocked_scan_answers_socketpair_read(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	p->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
+	int32_t *sv = (int32_t *)(void *)g_mock_regions[0];
+	uint8_t *buf = g_mock_regions[0] + 64;
+	assert_int_equal(lxp_syscall(p, LXP_NR_socketpair, 1, 1, 0, (long)(uintptr_t)sv, 0, 0), 0);
+	assert_int_equal(lxp_syscall(p, LXP_NR_read, sv[1], (long)(uintptr_t)buf, 4, 0, 0, 0), 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_PIPE);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	buf[8] = 'q';
+	assert_int_equal(lxp_syscall(p, LXP_NR_write, sv[0], (long)(uintptr_t)&buf[8], 1, 0, 0, 0),
+			 1);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_answered(0, 1);
+	assert_int_equal(buf[0], 'q');
+}
+
 /* Still one completion per scan: the aged ready poll takes the turn, the ready pipe
  * read is answered in the next scan. */
 static void test_blocked_scan_answers_ready_pipe_after_aged_poll(void **state)
@@ -1501,6 +1525,7 @@ int test_coord_lifecycle_run(void)
 #endif
 		cmocka_unit_test_setup(test_blocked_scan_answers_ready_pipe_after_aged_poll,
 				       reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_answers_socketpair_read, reset_state),
 		cmocka_unit_test_setup(test_deferred_blocking_handoff_keeps_parked_task,
 				       reset_state),
 		cmocka_unit_test_setup(test_teardown_releases_every_slot_resource, reset_state),

@@ -18,8 +18,9 @@
 
 const lxp_file_ops_t *const g_lxp_file_ops[LXP_FD_KIND_COUNT] = {
 	[LXP_FD_CONSOLE] = &lxp_console_fops, [LXP_FD_FILE] = &lxp_rootfs_fops,
-	[LXP_FD_PIPE] = &lxp_pipe_fops,	      [LXP_FD_TMPFS] = &lxp_tmpfs_fops,
-	[LXP_FD_PROC] = &lxp_procfs_fops,     [LXP_FD_EVENTFD] = &lxp_eventfd_fops,
+	[LXP_FD_PIPE] = &lxp_pipe_fops,	      [LXP_FD_UNIX] = &lxp_unix_fops,
+	[LXP_FD_TMPFS] = &lxp_tmpfs_fops,     [LXP_FD_PROC] = &lxp_procfs_fops,
+	[LXP_FD_EVENTFD] = &lxp_eventfd_fops,
 #if LXP_ENABLE_DEV
 	[LXP_FD_DEV] = &lxp_dev_fops,
 #endif

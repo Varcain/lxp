@@ -66,7 +66,7 @@ typedef struct lxp_ofd {
 	uint8_t accmode; /**< O_RDONLY/O_WRONLY/O_RDWR for regular provider-backed files. */
 	uint8_t append;	 /**< O_APPEND: every tmpfs write lands at the current end of file. */
 	int file_idx;  /**< Backing object in the pool of its kind (see LXP_FD_*). */
-	size_t offset; /**< File position of a seekable kind. */
+	size_t offset; /**< File position of a seekable kind; a socketpair end's write pipe. */
 } lxp_ofd_t;
 
 /** One descriptor-table entry: descriptor-local flags plus an open-file description. */
@@ -96,6 +96,9 @@ typedef struct lxp_fd {
 #define LXP_FD_NET 10
 /** host-backed writable filesystem fd. @c file_idx = hostfs open-pool index. */
 #define LXP_FD_HOSTFS 11
+/** socketpair(AF_UNIX, SOCK_STREAM) end: two cross-connected pipes. @c file_idx = the
+ *  pipe this end reads, @c offset = the pipe it writes. */
+#define LXP_FD_UNIX 12
 
 /** Refcounted Linux descriptor table. CLONE_FILES shares this object; ordinary
  * fork receives a private table whose entries refer to the same open-file

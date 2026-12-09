@@ -93,9 +93,9 @@ struct lxp_file_ops {
 
 typedef struct lxp_file_ops lxp_file_ops_t;
 
-/* LXP_FD_HOSTFS is the highest fixed descriptor kind. Keep the table dense so
+/* LXP_FD_UNIX is the highest fixed descriptor kind. Keep the table dense so
  * resolving an OFD remains one checked indexed load rather than a switch. */
-#define LXP_FD_KIND_COUNT (LXP_FD_HOSTFS + 1u)
+#define LXP_FD_KIND_COUNT (LXP_FD_UNIX + 1u)
 extern const lxp_file_ops_t *const g_lxp_file_ops[LXP_FD_KIND_COUNT];
 
 static inline const lxp_file_ops_t *lxp_vfs_ops(const lxp_ofd_t *ofd)
@@ -119,6 +119,7 @@ static inline int lxp_vfs_writable(const lxp_ofd_t *ofd)
 extern const lxp_file_ops_t lxp_console_fops;
 extern const lxp_file_ops_t lxp_rootfs_fops;
 extern const lxp_file_ops_t lxp_pipe_fops;
+extern const lxp_file_ops_t lxp_unix_fops;
 extern const lxp_file_ops_t lxp_tmpfs_fops;
 extern const lxp_file_ops_t lxp_procfs_fops;
 extern const lxp_file_ops_t lxp_eventfd_fops;

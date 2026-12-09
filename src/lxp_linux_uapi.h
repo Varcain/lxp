@@ -240,6 +240,8 @@
 #define LXP_S_IFCHR 0x2000u
 #define LXP_S_IFLNK 0xa000u
 #define LXP_S_IFSOCK 0xc000u
+#define LXP_AF_UNIX 1	       /* socketpair(2) domain (AF_LOCAL) */
+#define LXP_SOCK_STREAM_TYPE 1 /* socketpair(2) type before SOCK_NONBLOCK/CLOEXEC */
 #define LXP_S_IFIFO 0x1000u
 #define LXP_DT_FIFO 1
 #define LXP_DT_CHR 2

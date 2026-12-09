@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 156 LXP_NR_* — 111 implemented, 28 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 156 LXP_NR_* — 112 implemented, 28 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -128,7 +128,7 @@ Surface: 156 LXP_NR_* — 111 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 285 | accept | implemented | NET-gated |
 | 286 | getsockname | implemented | NET-gated |
 | 287 | getpeername | implemented | NET-gated |
-| 288 | socketpair | refused-eopnotsupp | NET-gated; fd-passing (SCM_RIGHTS) unsupported |
+| 288 | socketpair | implemented | AF_UNIX SOCK_STREAM only, as two cross-connected pipes; no fd passing |
 | 289 | send | implemented | NET-gated |
 | 290 | sendto | implemented | NET-gated |
 | 291 | recv | implemented | NET-gated |

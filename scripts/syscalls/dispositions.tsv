@@ -28,6 +28,7 @@ dup2	implemented
 dup3	implemented
 pipe	implemented
 pipe2	implemented
+socketpair	implemented	AF_UNIX SOCK_STREAM only, as two cross-connected pipes; no fd passing
 fcntl	implemented	record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL
 flock	implemented	owned by the open file description; a conflict fails with EWOULDBLOCK even without LOCK_NB
 fcntl64	implemented	record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL
@@ -162,7 +163,7 @@ set_robust_list	benign-stub	returns 0
 set_tid_address	benign-stub	returns the caller's tid
 
 # ---- refused-eopnotsupp (explicitly declined) --------------------------------
-socketpair	refused-eopnotsupp	NET-gated; fd-passing (SCM_RIGHTS) unsupported
+# (none today)
 
 # ---- run-loop-handled (intercepted before dispatch, in src/run/lxp_trap.c) -
 fork	run-loop-handled	spawns a child sharing the parent region

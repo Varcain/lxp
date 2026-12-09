@@ -15,6 +15,7 @@
 #include "lxp/lxp_bootstrap.h"
 #include "lxp_guest.h"
 #include "lxp_syscall.h"
+#include "fs/lxp_pipe.h"
 #include "fs/lxp_tty.h"
 #include "../framework/lxp_mock_fdpic.h"
 
@@ -1916,6 +1917,85 @@ static void test_lnx_wait4_wuntraced_stopped(void **state)
 	assert_int_equal(p.group->live_children, 1);		      /* child is still alive */
 }
 
+/* socketpair(AF_UNIX, SOCK_STREAM): two connected ends, each readable from the other,
+ * with pipe-like poll, blocking, EOF and EPIPE; other domains and types are refused. */
+static void test_lnx_socketpair(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	int sv[2];
+	const long usv = (long)(uintptr_t)sv;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_socketpair, 2 /*AF_INET*/, 1, 0, usv, 0, 0),
+			 -LXP_EAFNOSUPPORT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_socketpair, 1, 2 /*DGRAM*/, 0, usv, 0, 0),
+			 -LXP_EOPNOTSUPP);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_socketpair, 1, 1, 6, usv, 0, 0),
+			 -LXP_EPROTONOSUPPORT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_socketpair, 1, 1, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_socketpair, 1, 1 | LXP_O_CLOEXEC, 0, usv, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, sv[0], LXP_F_GETFD, 0, 0, 0, 0),
+			 LXP_FD_CLOEXEC);
+
+	struct {
+		int32_t fd;
+		int16_t events, revents;
+	} pfd[2] = {{sv[0], LXP_POLLIN | LXP_POLLOUT, 0}, {sv[1], LXP_POLLIN | LXP_POLLOUT, 0}};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_poll, (long)(uintptr_t)pfd, 2, 0, 0, 0, 0), 2);
+	assert_int_equal(pfd[0].revents, LXP_POLLOUT); /* writable, nothing to read */
+	assert_int_equal(pfd[1].revents, LXP_POLLOUT);
+
+	char buf[8] = {0};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_write, sv[0], (long)(uintptr_t) "ab", 2, 0, 0, 0),
+			 2);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_write, sv[1], (long)(uintptr_t) "z", 1, 0, 0, 0),
+			 1);
+	pfd[0].revents = pfd[1].revents = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_poll, (long)(uintptr_t)pfd, 2, 0, 0, 0, 0), 2);
+	assert_int_equal(pfd[1].revents, LXP_POLLIN | LXP_POLLOUT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, sv[1], (long)(uintptr_t)buf, 8, 0, 0, 0), 2);
+	assert_memory_equal(buf, "ab", 2);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, sv[0], (long)(uintptr_t)buf, 8, 0, 0, 0), 1);
+	assert_int_equal(buf[0], 'z');
+
+	/* An empty end blocks, or answers EAGAIN once O_NONBLOCK is set. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, sv[1], (long)(uintptr_t)buf, 8, 0, 0, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_PIPE);
+	assert_int_equal(lxp_wait_cancel(&p), 0);
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_fcntl64, sv[1], LXP_F_SETFL, LXP_O_NONBLOCK, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, sv[1], (long)(uintptr_t)buf, 8, 0, 0, 0),
+			 -LXP_EAGAIN);
+
+	/* A full direction stops reporting POLLOUT on the writing end only. */
+	static char fill[64];
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_fcntl64, sv[0], LXP_F_SETFL, LXP_O_NONBLOCK, 0, 0, 0), 0);
+	while (lxp_syscall(&p, LXP_NR_write, sv[0], (long)(uintptr_t)fill, 64, 0, 0, 0) > 0)
+		;
+	pfd[0].revents = pfd[1].revents = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_poll, (long)(uintptr_t)pfd, 2, 0, 0, 0, 0), 1);
+	assert_int_equal(pfd[0].revents, 0);
+	assert_int_equal(pfd[1].revents, LXP_POLLIN | LXP_POLLOUT);
+	while (lxp_syscall(&p, LXP_NR_read, sv[1], (long)(uintptr_t)fill, 64, 0, 0, 0) > 0)
+		;
+
+	/* Closing one end: the other reads EOF and its writes are a broken pipe. */
+	p.sighand->handler[LXP_SIGPIPE] = LXP_SIG_IGN;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, sv[0], 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, sv[1], (long)(uintptr_t)buf, 8, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_write, sv[1], (long)(uintptr_t) "x", 1, 0, 0, 0),
+			 -LXP_EPIPE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, sv[1], 0, 0, 0, 0, 0), 0);
+
+	/* Both pipes went back to the pool: every slot can be claimed again. */
+	for (int i = 0; i < LXP_NPIPE; i++)
+		assert_true(lxp_pipe_alloc() >= 0);
+	assert_int_equal(lxp_pipe_alloc(), -1);
+	lxp_pipe_runtime_reset();
+}
+
 int test_linux_syscall_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1954,6 +2034,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_exec_checks_interpreter),
 		cmocka_unit_test(test_lnx_exit_and_unknown),
 		cmocka_unit_test(test_lnx_cpio),
+		cmocka_unit_test(test_lnx_socketpair),
 		cmocka_unit_test(test_lnx_user_ok),
 		cmocka_unit_test(test_lnx_user_strnlen),
 		cmocka_unit_test(test_guest_view_rejects_stale_dispatch),

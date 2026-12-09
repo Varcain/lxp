@@ -298,12 +298,4 @@ long lxp_sys_recvmsg(lxp_proc_t *proc, const long a[6])
 	return sys_recvmsg(proc, oi, (lxp_msghdr *)(uintptr_t)a[1], (int)a[2]);
 }
 
-/* fd-passing (SCM_RIGHTS) unsupported */
-long lxp_sys_socketpair(lxp_proc_t *proc, const long a[6])
-{
-	(void)a;
-	(void)proc;
-	return -LXP_EOPNOTSUPP;
-}
-
 #endif /* LXP_ENABLE_NET */

@@ -107,6 +107,10 @@ static void test_nonet_eventfd_and_select(void **state)
 			    (long)(uintptr_t)zero, 0),
 			 1);
 	assert_int_equal(*rset, 1u << efd);
+
+	/* socketpair needs no network provider. */
+	int32_t *sv = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	assert_int_equal(SC(&p, LXP_NR_socketpair, 1, 1, 0, (long)(uintptr_t)sv, 0, 0), 0);
 }
 
 int main(void)

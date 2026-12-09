@@ -28,6 +28,7 @@ long lxp_sys_pwrite64(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_close(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_pipe(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_pipe2(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_socketpair(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_dup(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_dup2(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_dup3(lxp_proc_t *proc, const long a[6]);
@@ -153,7 +154,6 @@ long lxp_sys_accept(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_accept4(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_sendmsg(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_recvmsg(lxp_proc_t *proc, const long a[6]);
-long lxp_sys_socketpair(lxp_proc_t *proc, const long a[6]);
 
 /* ---- poll and select (src/fs/lxp_poll.c) ---- */
 long lxp_sys_poll(lxp_proc_t *proc, const long a[6]);

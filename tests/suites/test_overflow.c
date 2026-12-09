@@ -124,6 +124,10 @@ static void test_syscall_payload_quantum(void **st)
 	assert_int_equal(lxp_syscall(&p, LXP_NR_read, pipefd[0], (long)(uintptr_t)pipe_payload,
 				     sizeof(pipe_payload), 0, 0, 0),
 			 first);
+	int sv[2]; /* a socketpair end is such an fd too */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_socketpair, 1, 1, 0, (long)(uintptr_t)sv, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_writev, sv[0], (long)(uintptr_t)iov, 2, 0, 0, 0),
+			 first);
 
 	payload[LXP_SYSCALL_QUANTUM_BYTES] = 0xa5;
 	g_lxp_test_random_result = LXP_OK;
