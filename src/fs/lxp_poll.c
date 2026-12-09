@@ -135,7 +135,7 @@ static long poll_entry(lxp_proc_t *p, long nr, long a0, long a1, long a2)
 		tmo_ms = (long)(int32_t)a2;
 	} else if (a2) {
 		int64_t ts[2]; /* {tv_sec, tv_nsec} */
-		if (lxp_copy_from_guest(p, ts, (uintptr_t)a2, sizeof(ts)) != 0)
+		if (lxp_guest_get_timespec64(p, (uintptr_t)a2, ts) != 0)
 			return -LXP_EFAULT;
 		tmo_ms = ts_to_ms(ts);
 	}
@@ -281,7 +281,7 @@ static long pselect6_entry(lxp_proc_t *p, int nfds, uintptr_t urfds, uintptr_t u
 	long tmo_ms = -1; /* NULL timeout: block */
 	if (utimeout) {
 		int64_t ts[2]; /* time64: {tv_sec, tv_nsec} */
-		if (lxp_copy_from_guest(p, ts, utimeout, sizeof(ts)) != 0)
+		if (lxp_guest_get_timespec64(p, utimeout, ts) != 0)
 			return -LXP_EFAULT;
 		long ms = ts_to_ms(ts);
 		tmo_ms = ms < 0 ? 0 : ms;

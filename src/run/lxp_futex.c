@@ -60,7 +60,7 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 		if (utimeout) {
 			if (is_time64) {
 				int64_t t[2];
-				if (lxp_copy_from_guest(proc, t, utimeout, sizeof(t)) != 0) {
+				if (lxp_guest_get_timespec64(proc, utimeout, t) != 0) {
 					f->r[0] = (uint32_t)-LXP_EFAULT;
 					return;
 				}

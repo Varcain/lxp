@@ -72,6 +72,17 @@ long lxp_guest_strnlen(const lxp_proc_t *proc, const char *src, size_t max);
 int lxp_copy_string_from_guest(const lxp_proc_t *proc, char *dst, size_t capacity, uintptr_t src,
 			       size_t *length);
 
+/** Read a guest time64 timespec {s64 tv_sec, s64 tv_nsec} into @p ts. As Linux does for a
+ *  32-bit task, only the low 32 bits of tv_nsec count: libc's 64-bit time_t timespec has a
+ *  32-bit tv_nsec followed by padding. Returns 0 or -LXP_EFAULT. */
+static inline int lxp_guest_get_timespec64(const lxp_proc_t *proc, uintptr_t src, int64_t ts[2])
+{
+	int rc = lxp_copy_from_guest(proc, ts, src, 2 * sizeof(int64_t));
+	if (rc == 0)
+		ts[1] = (int32_t)ts[1];
+	return rc;
+}
+
 #ifdef __cplusplus
 }
 #endif

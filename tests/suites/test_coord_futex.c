@@ -139,6 +139,8 @@ static uint32_t *futex_guest(lxp_proc_t **pp)
 	static lxp_lowbuf_t buf;
 	if (!buf.base)
 		buf = lxp_lowbuf_map(64);
+	if (!buf.base || (uint64_t)(uintptr_t)buf.base + buf.cap - 1 > UINT32_MAX)
+		skip();
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
 	p->mm->region_lo = (uintptr_t)buf.base;
@@ -211,6 +213,22 @@ static void test_futex_timed_wait_alone_times_out(void **state)
 	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
 }
 
+/* futex_time64 keeps only the low 32 bits of tv_nsec, as Linux does for a 32-bit task: a
+ * libc timespec with a 64-bit time_t has padding there that may hold garbage. */
+static void test_futex_time64_ignores_nsec_padding(void **state)
+{
+	(void)state;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	int64_t *ts = (int64_t *)(void *)(m + 4);
+	m[0] = 5;
+	ts[1] = 0xffffffff; /* a zero high word: the low word is -1, out of range */
+	assert_int_equal(futex_wait(p, 0, m, ts, 1), -LXP_EINVAL);
+	ts[1] = (int64_t)(0xdeadbeefull << 32 | 200000000u);
+	assert_int_equal(futex_wait(p, 0, m, ts, 1), 1);
+	assert_int_equal(p->wait.data.futex.deadline_us, 1 + 200000);
+}
+
 int test_coord_futex_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -219,6 +237,7 @@ int test_coord_futex_run(void)
 		cmocka_unit_test_setup(test_futex_unsupported_ops_enosys, reset_state),
 		cmocka_unit_test_setup(test_futex_wait_alone_without_parking, reset_state),
 		cmocka_unit_test_setup(test_futex_timed_wait_alone_times_out, reset_state),
+		cmocka_unit_test_setup(test_futex_time64_ignores_nsec_padding, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: futex", tests, NULL, NULL);
 }

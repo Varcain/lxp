@@ -63,7 +63,7 @@ static long sleep_for(lxp_proc_t *proc, uintptr_t reqp, int time64)
 	uint64_t sec, nsec;
 	if (time64) {
 		int64_t t[2]; /* time64 {sec, nsec} */
-		if (lxp_copy_from_guest(proc, t, reqp, sizeof(t)) != 0)
+		if (lxp_guest_get_timespec64(proc, reqp, t) != 0)
 			return -LXP_EFAULT;
 		sec = (uint64_t)t[0];
 		nsec = (uint64_t)t[1];
@@ -137,7 +137,7 @@ long lxp_sys_clock_settime64(lxp_proc_t *proc, const long a[6])
 	int64_t ts[2];
 	if ((int)a[0] != 0)
 		return -LXP_EINVAL;
-	if (lxp_copy_from_guest(proc, ts, (uintptr_t)a[1], sizeof(ts)) != 0)
+	if (lxp_guest_get_timespec64(proc, (uintptr_t)a[1], ts) != 0)
 		return -LXP_EFAULT;
 	return set_realtime(ts[0], ts[1]);
 }

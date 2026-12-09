@@ -1716,6 +1716,17 @@ static void test_conf_variants(void **state)
 	req64[1] = 500000;
 	assert_int_equal(
 		SC(&p, LXP_NR_clock_nanosleep_time64, 0, 0, (long)(uintptr_t)req64, 0, 0, 0), 0);
+	assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+	/* Only the low 32 bits of a time64 tv_nsec count: libc's timespec pads it. */
+	req64[1] = (int64_t)(0xdeadbeefull << 32 | 500000u);
+	uint64_t before = 0, after = 0;
+	lxp_time_us(&before);
+	assert_int_equal(
+		SC(&p, LXP_NR_clock_nanosleep_time64, 0, 0, (long)(uintptr_t)req64, 0, 0, 0), 0);
+	lxp_time_us(&after);
+	assert_int_equal(p.wait.kind, LXP_WAIT_TIMER);
+	assert_true(p.wait.data.timer.deadline_us >= before + 500);
+	assert_true(p.wait.data.timer.deadline_us <= after + 500);
 }
 
 /* =============================== deliberate behaviors ================================ */
