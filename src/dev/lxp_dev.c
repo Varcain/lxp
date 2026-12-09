@@ -303,7 +303,7 @@ long lxp_dev_mmap(lxp_proc_t *p, int oi, size_t len, uint32_t pgoff)
 		return -LXP_EBADF;
 	struct lxp_dev *d = &g_lnx_devs[o->dev];
 	if (!d->ops->mmap)
-		return -LXP_ENODEV; /* not mappable -> caller falls back to the write path */
+		return -LXP_ENODEV; /* not mappable, as on Linux NOMMU: no copy */
 	uintptr_t phys = 0;
 	unsigned attrs = LXP_MAP_NC;
 	long r = d->ops->mmap(d, o, p, len, pgoff, &phys, &attrs);
@@ -591,7 +591,7 @@ static long fop_fstat_dev(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 
 /* A driver with an .mmap op maps its own buffer (/dev/fb0): lxp_dev_mmap parks and
  * the coordinator installs the unprivileged MPU region, then resumes with the
- * address. Without one it returns -ENODEV and the caller copies instead. */
+ * address. Without one, -ENODEV is final, as on Linux NOMMU. */
 static long fop_mmap_dev(lxp_proc_t *p, lxp_ofd_t *s, size_t len, int prot, uint32_t pgoff)
 {
 	(void)prot;

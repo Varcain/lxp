@@ -262,6 +262,8 @@ typedef struct lxp_wait {
 			intptr_t nr;
 			intptr_t args[6];
 			uint64_t owner;
+			uintptr_t map; /**< mmap2: the arena block a parked fill copies into. */
+			size_t done;   /**< mmap2: bytes of it filled so far. */
 		} hostfs;
 	} data;
 } lxp_wait_t;

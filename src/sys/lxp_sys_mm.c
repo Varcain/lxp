@@ -40,7 +40,9 @@ static long sys_brk(lxp_proc_t *p, uintptr_t addr)
  * mmap: a kind with an mmap file operation maps its object directly (the rootfs
  * read-only in place, a device its own buffer). Everything else — anonymous maps
  * (uClibc's malloc), and file maps a kind cannot share (ld.so's writable .so
- * segments) — is a private copy in the process arena, filled from the file.
+ * segments) — is a private copy in the process arena, filled from the file up to
+ * EOF. A /data read returns one provider chunk and may park; the coordinator then
+ * re-runs this call, which resumes the fill recorded in the wait.
  */
 static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int flags, int fd,
 		      uint32_t pgoff)
@@ -55,8 +57,8 @@ static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int f
 		if (!s)
 			return -LXP_EBADF;
 		/* A file map reads the file; a shared writable one would also write it. */
-		if (!lxp_vfs_readable(s) ||
-		    ((flags & LXP_MAP_SHARED) && (prot & LXP_PROT_WRITE) && !lxp_vfs_writable(s)))
+		int shared_write = (flags & LXP_MAP_SHARED) && (prot & LXP_PROT_WRITE);
+		if (!lxp_vfs_readable(s) || (shared_write && !lxp_vfs_writable(s)))
 			return -LXP_EACCES;
 		const lxp_file_ops_t *ops = lxp_vfs_ops(s);
 		if (ops && ops->mmap) {
@@ -64,22 +66,53 @@ static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int f
 			if (r != -LXP_ENODEV)
 				return r;
 		}
+		/* As on Linux NOMMU: a device without an mmap op, or a shared writable map
+		 * of a /data file (a copy would not write back), is not mappable. The 9P
+		 * mount is read-only, so EACCES above covers it. */
+		if (s->kind == LXP_FD_DEV || (shared_write && s->kind == LXP_FD_HOSTFS))
+			return -LXP_ENODEV;
 	}
 
-	void *m = lxp_arena_alloc_tracked(p->mm->arena, len);
+	lxp_wait_t *w = &p->wait;
+	int resume = file && w->kind == LXP_WAIT_HOSTFS && w->data.hostfs.map;
+	uint8_t *m = resume ? (uint8_t *)w->data.hostfs.map
+			    : lxp_arena_alloc_tracked(p->mm->arena, len);
+	size_t done = resume ? w->data.hostfs.done : 0;
 	if (!m)
 		return -LXP_ENOMEM;
-	memset(m, 0, len); /* anon reads as zero; also zero-fills a file map's bss tail */
-	if (file) {
-		/* On NOMMU ld.so loads a .so's read-only segment (the symtab/hash/text) this
-		 * way: read the file's bytes at the page offset into the new block. */
-		long r = lxp_sys_fd_pread(p, fd, m, len, pgoff * 4096u);
-		if (r < 0) {
-			(void)lxp_arena_free_tracked(p->mm->arena, m, len);
+	if (!resume)
+		memset(m, 0, len); /* anon reads as zero; also zero-fills a file map's tail */
+	while (file && done < len) {
+		long r = lxp_sys_fd_pread(p, fd, m + done, len - done,
+					  (uint64_t)pgoff * 4096u + done);
+		if (r == -LXP_EAGAIN && w->kind == LXP_WAIT_HOSTFS) {
+			w->data.hostfs.map = (uintptr_t)m;
+			w->data.hostfs.done = done;
 			return r;
 		}
+		if (r < 0) {
+			(void)lxp_arena_free_tracked(p->mm->arena, m, len);
+			if (resume)
+				w->data.hostfs.map = 0;
+			return r;
+		}
+		if (r == 0)
+			break;
+		done += (size_t)r;
 	}
+	if (resume)
+		w->data.hostfs.map = 0;
 	return (long)(uintptr_t)m;
+}
+
+/* Free the block of an mmap fill parked on /data that will not resume. */
+void lxp_sys_mmap_release(lxp_proc_t *p)
+{
+	if (!p || p->wait.kind != LXP_WAIT_HOSTFS || !p->wait.data.hostfs.map)
+		return;
+	(void)lxp_arena_free_tracked(p->mm->arena, (void *)p->wait.data.hostfs.map,
+				     (size_t)p->wait.data.hostfs.args[1]);
+	p->wait.data.hostfs.map = 0;
 }
 
 /*

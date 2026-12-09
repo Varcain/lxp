@@ -81,6 +81,7 @@ long lxp_sys_chdir(lxp_proc_t *proc, const long a[6]);
 /* ---- memory (src/sys/lxp_sys_mm.c) ---- */
 long lxp_sys_brk(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_mmap2(lxp_proc_t *proc, const long a[6]);
+void lxp_sys_mmap_release(lxp_proc_t *p);
 long lxp_sys_munmap(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_mprotect(lxp_proc_t *proc, const long a[6]);
 

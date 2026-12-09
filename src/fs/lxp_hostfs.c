@@ -22,6 +22,7 @@
 #endif
 
 #include "lxp_provider.h"
+#include "sys/lxp_sys.h"
 
 #include <limits.h>
 #include <string.h>
@@ -98,8 +99,10 @@ static long hostfs_result(lxp_proc_t *proc, int result)
 
 void lxp_hostfs_cancel(lxp_proc_t *proc)
 {
-	if (proc && proc->wait.kind == LXP_WAIT_HOSTFS && g_lxp_fs_ops &&
-	    g_lxp_fs_ops->request_cancel)
+	if (!proc || proc->wait.kind != LXP_WAIT_HOSTFS)
+		return;
+	lxp_sys_mmap_release(proc);
+	if (g_lxp_fs_ops && g_lxp_fs_ops->request_cancel)
 		g_lxp_fs_ops->request_cancel(proc->wait.data.hostfs.owner);
 }
 

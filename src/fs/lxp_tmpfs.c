@@ -26,8 +26,9 @@
 #include "lxp_linux_uapi.h"
 
 /* The tmpfs pool goes through LXP_FAR_BSS (lxp_config.h), like the pipe pool, so a
- * consumer whose on-chip SRAM is tight can place it in external RAM (STM32 Zephyr: SDRAM1)
- * and a large /tmp file a program mmap()s need not fit the SRAM. */
+ * consumer whose on-chip SRAM is tight can place it in external RAM (STM32 Zephyr: SDRAM1).
+ * The pool holds only the files: mmap() of a /tmp file is a private copy in the
+ * process arena, also for MAP_SHARED. */
 
 static lxp_wnode_t g_wnodes[LXP_NWNODE];
 #if defined(LXP_WFS_POOL_BASE)

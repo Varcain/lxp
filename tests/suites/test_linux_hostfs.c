@@ -30,7 +30,7 @@ struct fake_dir {
 
 static struct fake_file g_file;
 static struct fake_dir g_dir;
-static char g_content[64];
+static char g_content[65536];
 static size_t g_content_len;
 static char g_open_path[LXP_FS_NAME_MAX];
 static unsigned g_open_flags;
@@ -45,6 +45,8 @@ static uint64_t g_cancelled_owner;
 static int g_async_once;
 static int g_async_pending;
 static int g_async_ready;
+static int g_async_each;	/* every provider call parks once */
+static size_t g_chunk_cap;	/* provider bytes per call, as the 4 KiB adapter; 0 = no cap */
 static int g_stat_in_flight;	/* path_stat answers WOULD_BLOCK */
 static size_t g_provider_count; /* the count of the last file_read/file_write */
 static lxp_proc_t *g_fast_call_proc;
@@ -192,6 +194,8 @@ static int fake_file_close(lxp_fs_file_t file)
 static int fake_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *bytes_read)
 {
 	g_provider_count = count;
+	if (g_chunk_cap && count > g_chunk_cap)
+		count = g_chunk_cap;
 	if (g_async_pending && !g_async_ready)
 		return LXP_ERR_WOULD_BLOCK;
 	if (g_async_once) {
@@ -205,6 +209,7 @@ static int fake_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *b
 		return LXP_ERR_WOULD_BLOCK;
 	}
 	g_async_pending = 0;
+	g_async_once = g_async_each;
 	struct fake_file *f = (struct fake_file *)file;
 	size_t left = f->position < g_content_len ? g_content_len - f->position : 0;
 	size_t done = count < left ? count : left;
@@ -426,7 +431,7 @@ static const lxp_fs_ops_t g_fake_ops = {
 	.metrics = fake_metrics,
 };
 
-static uint8_t g_pool[8192] __attribute__((aligned(16)));
+static uint8_t g_pool[128 * 1024] __attribute__((aligned(16)));
 static const lxp_file_t g_rootfs[] = {
 	{.path = "/", .mode = LXP_S_IFDIR | 0755u},
 	{.path = "/mnt", .mode = LXP_S_IFDIR | 0755u},
@@ -456,6 +461,8 @@ static void setup(lxp_proc_t *proc, lxp_arena_t *arena)
 	g_async_once = 0;
 	g_async_pending = 0;
 	g_async_ready = 0;
+	g_async_each = 0;
+	g_chunk_cap = 0;
 	g_stat_in_flight = 0;
 	g_fast_call_proc = NULL;
 }
@@ -941,6 +948,148 @@ static void test_hostfs_fast_call_keeps_blocked_snapshot(void **state)
 	assert_int_equal(wait.data.hostfs.args[0], fd);
 }
 
+enum { MM_PROT_R = 0x1, MM_PROT_RW = 0x3, MM_PRIVATE = 0x2 };
+
+/* Re-run a parked call as the coordinator does, then end its wait the same way. */
+static long rerun_parked(lxp_proc_t *proc, long rc, int max_parks)
+{
+	while (rc == -LXP_EAGAIN && proc->wait.kind == LXP_WAIT_HOSTFS) {
+		assert_true(max_parks-- > 0);
+		const intptr_t *a = proc->wait.data.hostfs.args;
+		rc = lxp_syscall(proc, (long)proc->wait.data.hostfs.nr, (long)a[0], (long)a[1],
+				 (long)a[2], (long)a[3], (long)a[4], (long)a[5]);
+	}
+	lxp_hostfs_cancel(proc);
+	(void)lxp_wait_complete(proc, LXP_WAIT_HOSTFS);
+	return rc;
+}
+
+static long mmap_data(lxp_proc_t *proc, size_t len, long prot, long flags, long fd)
+{
+	return lxp_syscall(proc, LXP_NR_mmap2, 0, (long)len, prot, flags, fd, 0);
+}
+
+/* A private map of a /data file holds the whole file however many 4 KiB provider
+ * chunks and parks it takes, with a zero tail and no arena block left behind. */
+static void test_hostfs_mmap_fills_across_parks(void **state)
+{
+	(void)state;
+	static const size_t sizes[] = {10 * 1024, 64 * 1024};
+	for (size_t t = 0; t < 2; t++) {
+		lxp_proc_t proc;
+		lxp_arena_t arena;
+		setup(&proc, &arena);
+		proc.pid = 42;
+		size_t size = sizes[t], len = size + 4096;
+		for (size_t i = 0; i < size; i++)
+			g_content[i] = (char)(i * 7 + i / 4096 + 1);
+		g_content_len = size;
+		long fd = call(&proc, LXP_NR_openat, LXP_AT_FDCWD,
+			       (long)(uintptr_t) "/data/hello.txt", LXP_O_RDONLY);
+		assert_true(fd >= 0);
+		size_t used = lxp_arena_used(&arena);
+		g_chunk_cap = 4096;
+		g_async_ready = g_async_each = g_async_once = 1;
+
+		long m = mmap_data(&proc, len, MM_PROT_R, MM_PRIVATE, fd);
+		assert_int_equal(m, -LXP_EAGAIN);
+		m = rerun_parked(&proc, m, 40);
+		assert_true(m > 0);
+		assert_memory_equal((const void *)(uintptr_t)m, g_content, size);
+		for (size_t i = size; i < len; i++)
+			assert_int_equal(((const uint8_t *)(uintptr_t)m)[i], 0);
+		assert_int_equal(lxp_syscall(&proc, LXP_NR_munmap, m, (long)len, 0, 0, 0, 0), 0);
+		assert_int_equal(lxp_arena_used(&arena), used);
+		assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
+	}
+}
+
+/* A fill interrupted while parked (fatal signal or exit) frees its block; the
+ * restarted call starts over and maps the whole file. */
+static void test_hostfs_mmap_interrupted_fill(void **state)
+{
+	(void)state;
+	lxp_proc_t proc;
+	lxp_arena_t arena;
+	setup(&proc, &arena);
+	proc.pid = 42;
+	for (size_t i = 0; i < 10 * 1024; i++)
+		g_content[i] = (char)(i * 3 + 5);
+	g_content_len = 10 * 1024;
+	long fd = call(&proc, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+		       LXP_O_RDONLY);
+	assert_true(fd >= 0);
+	size_t used = lxp_arena_used(&arena);
+	g_chunk_cap = 4096;
+	g_async_ready = g_async_each = g_async_once = 1;
+
+	long m = mmap_data(&proc, 12 * 1024, MM_PROT_R, MM_PRIVATE, fd);
+	for (int i = 0; i < 2; i++) { /* each re-run moves a chunk and parks on the next */
+		assert_int_equal(m, -LXP_EAGAIN);
+		const intptr_t *a = proc.wait.data.hostfs.args;
+		m = lxp_syscall(&proc, LXP_NR_mmap2, (long)a[0], (long)a[1], (long)a[2], (long)a[3],
+				(long)a[4], (long)a[5]);
+	}
+	assert_int_equal(m, -LXP_EAGAIN);
+	assert_true(proc.wait.data.hostfs.done > 0);
+	lxp_hostfs_cancel(&proc); /* as an interrupt or exit does */
+	assert_int_equal(lxp_wait_interrupt(&proc, LXP_WAIT_HOSTFS), 0);
+	assert_int_equal(lxp_arena_used(&arena), used);
+
+	m = rerun_parked(&proc, mmap_data(&proc, 12 * 1024, MM_PROT_R, MM_PRIVATE, fd), 40);
+	assert_true(m > 0);
+	assert_memory_equal((const void *)(uintptr_t)m, g_content, 10 * 1024);
+	assert_int_equal(lxp_syscall(&proc, LXP_NR_munmap, m, 12 * 1024, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_arena_used(&arena), used);
+
+	/* A page offset past 4 GiB is a 64-bit file offset: past EOF, all zero. */
+	m = lxp_syscall(&proc, LXP_NR_mmap2, 0, 4096, MM_PROT_R, MM_PRIVATE, fd, 0x100001);
+	m = rerun_parked(&proc, m, 4);
+	assert_true(m > 0);
+	for (size_t i = 0; i < 4096; i++)
+		assert_int_equal(((const uint8_t *)(uintptr_t)m)[i], 0);
+	assert_int_equal(lxp_syscall(&proc, LXP_NR_munmap, m, 4096, 0, 0, 0, 0), 0);
+
+	/* A sibling closes the fd while the fill is parked: the retry fails with EBADF
+	 * and frees the block. */
+	m = mmap_data(&proc, 12 * 1024, MM_PROT_R, MM_PRIVATE, fd);
+	assert_int_equal(m, -LXP_EAGAIN);
+	const intptr_t *a = proc.wait.data.hostfs.args;
+	m = lxp_syscall(&proc, LXP_NR_mmap2, (long)a[0], (long)a[1], (long)a[2], (long)a[3],
+			(long)a[4], (long)a[5]);
+	assert_int_equal(m, -LXP_EAGAIN);
+	assert_true(proc.wait.data.hostfs.map != 0);
+	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
+	assert_int_equal(rerun_parked(&proc, m, 4), -LXP_EBADF);
+	assert_int_equal(lxp_arena_used(&arena), used);
+}
+
+/* A copy cannot write back to /data, so a shared writable map of it is ENODEV, as on
+ * Linux NOMMU; a shared read-only or private writable map is a copy. */
+static void test_hostfs_mmap_shared_write_is_enodev(void **state)
+{
+	(void)state;
+	lxp_proc_t proc;
+	lxp_arena_t arena;
+	setup(&proc, &arena);
+	proc.pid = 42;
+	long fd = call(&proc, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+		       LXP_O_RDWR);
+	assert_true(fd >= 0);
+	size_t used = lxp_arena_used(&arena);
+	assert_int_equal(mmap_data(&proc, 4096, MM_PROT_RW, LXP_MAP_SHARED, fd), -LXP_ENODEV);
+	assert_int_equal(lxp_arena_used(&arena), used);
+	assert_int_equal(proc.wait.kind, LXP_WAIT_NONE);
+	long m = mmap_data(&proc, 4096, MM_PROT_R, LXP_MAP_SHARED, fd);
+	assert_true(m > 0);
+	assert_memory_equal((const void *)(uintptr_t)m, "hello", 5);
+	m = mmap_data(&proc, 4096, MM_PROT_RW, MM_PRIVATE, fd);
+	assert_true(m > 0);
+	((char *)(uintptr_t)m)[0] = 'j';
+	assert_memory_equal(g_content, "hello", 5);
+	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
+}
+
 static long readlink_data(lxp_proc_t *proc, const char *path)
 {
 	char out[16];
@@ -1105,6 +1254,9 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_metrics_proc),
 		cmocka_unit_test(test_hostfs_async_wait_is_generation_owned),
 		cmocka_unit_test(test_hostfs_fast_call_keeps_blocked_snapshot),
+		cmocka_unit_test(test_hostfs_mmap_fills_across_parks),
+		cmocka_unit_test(test_hostfs_mmap_interrupted_fill),
+		cmocka_unit_test(test_hostfs_mmap_shared_write_is_enodev),
 		cmocka_unit_test(test_hostfs_readlink_keeps_stat_errors),
 		cmocka_unit_test(test_mount_semantics_read_only_and_proc_reporting),
 		cmocka_unit_test(test_hostfs_record_lock_replay_and_close),

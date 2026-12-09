@@ -420,6 +420,25 @@ static void test_conf_mmap_files(void **state)
 		      LXP_O_WRONLY | LXP_O_CREAT, 0644, 0, 0);
 	assert_true(wfd >= 3);
 	assert_int_equal(SC(&p, LXP_NR_mmap2, 0, 16, prot_r, map_private, wfd, 0), -LXP_EACCES);
+
+	/* A /tmp map is a private copy, also MAP_SHARED|PROT_WRITE (iperf3's stream
+	 * buffers): writes through it do not reach the file. */
+	long rw = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)lxp_conf_str(fx, "/tmp/mm"),
+		     LXP_O_RDWR, 0, 0, 0);
+	assert_int_equal(SC(&p, LXP_NR_write, rw, (long)(uintptr_t)lxp_conf_str(fx, "0123456789"),
+			    10, 0, 0, 0),
+			 10);
+	const long flags[] = {LXP_MAP_SHARED, LXP_MAP_SHARED, map_private};
+	const long prots[] = {prot_rw, prot_r, prot_rw};
+	for (int i = 0; i < 3; i++) {
+		m = SC(&p, LXP_NR_mmap2, 0, 16, prots[i], flags[i], rw, 0);
+		assert_true(m > 0);
+		assert_memory_equal((const void *)(uintptr_t)m, "0123456789", 10);
+		((char *)(uintptr_t)m)[0] = 'x';
+	}
+	char *back = lxp_conf_str(fx, "?");
+	assert_int_equal(SC(&p, LXP_NR_pread64, rw, (long)(uintptr_t)back, 1, 0, 0, 0), 1);
+	assert_int_equal(back[0], '0');
 }
 
 /* =============================== stat family ========================================== */

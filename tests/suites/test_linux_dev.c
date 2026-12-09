@@ -1511,6 +1511,40 @@ static void test_dev_block_wait_releases_request(void **state)
 	lxp_proc_group_put(&p);
 }
 
+/* A device without an mmap op is ENODEV, as on Linux NOMMU: no arena copy and no
+ * read parked to fill one (the block read and the empty input ring would park). */
+static void test_dev_mmap_without_op_is_enodev(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	const lxp_display_ops_t *saved_display = g_lxp_display_ops;
+	lxp_providers_publish(g_lxp_net_ops, saved_display, g_lxp_fs_ops, &g_fake_block_ops);
+	set_one_partition_mbr();
+	lxp_dev_autoreg_block();
+	lxp_dev_autoreg_input();
+	long disk = block_open_path(&p, "/dev/mmcblk0");
+	long input = block_open_path(&p, "/dev/input/event0");
+	assert_true(disk >= 3 && input >= 3);
+	size_t used = lxp_arena_used(&arena);
+	g_block_read_pending = 1;
+	for (int i = 0; i < 2; i++) {
+		long fd = i ? input : disk;
+		assert_int_equal(lxp_syscall(&p, LXP_NR_mmap2, 0, 4096, 0x1, 0x2, fd, 0),
+				 -LXP_ENODEV);
+		assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+		assert_int_equal(lxp_arena_used(&arena), used);
+	}
+	g_block_read_pending = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, input, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, disk, 0, 0, 0, 0, 0), 0);
+	lxp_providers_publish(g_lxp_net_ops, saved_display, g_lxp_fs_ops, NULL);
+	lxp_proc_resources_put(&p);
+	lxp_proc_mm_put(&p);
+	lxp_proc_group_put(&p);
+}
+
 /* A sibling's early answer on the same descriptor releases only its own wait:
  * the BLKRRPART claimant keeps its claim and does not flush again. */
 static void test_dev_block_sibling_answer_keeps_reread_claim(void **state)
@@ -1819,6 +1853,7 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_tick_registration_is_idempotent),
 		cmocka_unit_test(test_dev_block_geometry_partitions_and_64bit_io),
 		cmocka_unit_test(test_dev_block_wait_releases_request),
+		cmocka_unit_test(test_dev_mmap_without_op_is_enodev),
 		cmocka_unit_test(test_dev_block_sibling_answer_keeps_reread_claim),
 		cmocka_unit_test(test_dev_block_full_count),
 		cmocka_unit_test(test_dev_block_full_count_cancel),
