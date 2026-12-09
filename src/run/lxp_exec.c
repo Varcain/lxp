@@ -117,6 +117,12 @@ int lxp_exec_txn_commit(struct exec_txn *tx)
 	 * longer return to the old program; they contain this guest instead. */
 	tx->phase = EXEC_TXN_COMMITTED;
 	tx->old->group->exit_signal = LXP_SIGCHLD; /* as Linux's de_thread() */
+	/* The children now report SIGCHLD, as Linux's self_exec_id check makes them. */
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		lxp_proc_t *child = lxp_slot_proc(s);
+		if (child && child->alive && child->group && child->group->ppid == tx->tgid)
+			child->group->parent_execd = 1;
+	}
 	if (tx->parent_ref.index >= 0 && g_lxp_rt.vfork_guard[tx->slot].shared) {
 		tx->parent_restored = 1; /* the child borrowed the memory: nothing to restore */
 	} else if (tx->parent_ref.index >= 0) {

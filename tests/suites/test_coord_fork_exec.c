@@ -1446,6 +1446,40 @@ static void exit_slot(int slot, int code)
 	(void)lxp_handle_exit(slot);
 }
 
+/* A parent's exec commit marks its children, not its grandchildren, as outliving it. */
+static void test_exec_commit_marks_only_children(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int m = clone_thread_like(0, 0, 20);
+	int t = clone_thread_like(m, 33, 21);
+	uint8_t image[128];
+	struct exec_txn tx;
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_exec_txn_init(&tx, 0);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	assert_int_equal(lxp_exec_txn_commit(&tx), LXP_OK);
+	assert_true(g_lxp_rt.slots[m].proc.group->parent_execd);
+	assert_false(g_lxp_rt.slots[t].proc.group->parent_execd);
+}
+
+/* A parent that exec'd since the clone gets SIGCHLD for the child's exit, as Linux's
+ * do_notify_parent(), but the child stays a clone child for wait4. */
+static void test_clone_exit_after_parent_exec_is_sigchld(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	int m = clone_thread_like(0, 0, 20);
+	g_lxp_rt.slots[m].proc.group->parent_execd = 1; /* as the parent's exec commit leaves it */
+	exit_slot(m, 1);
+	assert_int_equal(parent->pending_sigs, lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(wait_nohang(parent, -1, 0), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(parent, -1, LXP_WCLONE), 20);
+}
+
 /* wait4 sees a child cloned with an exit signal other than SIGCHLD (LinuxThreads' manager)
  * only with __WCLONE, any other child only without it, and both with __WALL. With no such
  * child, or for a pid that is not one, it fails with ECHILD instead of waiting. */
@@ -2337,6 +2371,8 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_process_death_hands_children_to_init, reset_state),
 		cmocka_unit_test_setup(test_adopted_children_keep_init_child_budget, reset_state),
 		cmocka_unit_test_setup(test_clone_exit_signal_reaches_parent, reset_state),
+		cmocka_unit_test_setup(test_exec_commit_marks_only_children, reset_state),
+		cmocka_unit_test_setup(test_clone_exit_after_parent_exec_is_sigchld, reset_state),
 		cmocka_unit_test_setup(test_wait_selects_clone_children, reset_state),
 		cmocka_unit_test_setup(test_wait_reaps_clone_zombie_only_with_wclone, reset_state),
 		cmocka_unit_test_setup(test_blocked_wait_ignores_clone_child_exit, reset_state),
