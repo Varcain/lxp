@@ -79,6 +79,8 @@ struct zephyr_lxp_slot {
 	k_tid_t tid;
 	uint32_t generation;
 	lxp_memory_policy_key_t policy;
+	uint32_t turn_ms;   /* guest ms used of the current LXP quantum */
+	uint32_t queue_seq; /* order in the guest ready queue, oldest first */
 	uint8_t live_validated;
 	uint8_t policy_valid;
 };
@@ -116,7 +118,15 @@ static int current_slot(void)
  * This seam-owned 1 ms sampler accounts only guest threads. Rotation is
  * deferred to a native thread: suspending and resuming the interrupted K_USER
  * thread directly from timer ISR context can race the architecture's exception
- * save and eventually leave an invalid PSP/ready-queue state. */
+ * save and eventually leave an invalid PSP/ready-queue state.
+ *
+ * Each slot counts the ms it has used of its quantum and keeps that count when
+ * it parks or is preempted, or while host work runs. Guests share one native
+ * priority and Zephyr runs them in FIFO order; queue_seq mirrors that order. A
+ * guest resumed from park takes the head from a guest of no greater weight, the
+ * rest keep their order, so the latest guest so preempted runs next; a guest
+ * whose quantum has just expired still goes last through its pending rotation.
+ * Sampling misses a guest that wakes and parks again within the same 1 ms. */
 static struct k_timer g_guest_quantum_timer;
 K_SEM_DEFINE(g_guest_quantum_sem, 0, 1);
 /* This seam worker always runs in supervisor mode. A userspace-capable stack
@@ -125,8 +135,7 @@ K_SEM_DEFINE(g_guest_quantum_sem, 0, 1);
 K_KERNEL_STACK_DEFINE(g_guest_quantum_stack, 1024);
 static struct k_thread g_guest_quantum_thread;
 static k_tid_t g_guest_quantum_tid;
-static uint32_t g_guest_budget_ms;
-static int g_guest_budget_slot = -1;
+static uint32_t g_queue_seq;
 static int g_guest_quantum_target = -1;
 static uint32_t g_guest_quantum_generation;
 static uint8_t g_guest_quantum_stop;
@@ -136,22 +145,15 @@ static void zephyr_guest_quantum_tick(struct k_timer *timer)
 {
 	(void)timer;
 	int current = current_slot();
-	if (!lxp_trap_active() || current < 0) {
-		g_guest_budget_slot = -1;
-		g_guest_budget_ms = 0;
+	if (!lxp_trap_active() || current < 0)
 		return;
-	}
-	if (g_guest_budget_slot != current) {
-		g_guest_budget_slot = current;
-		g_guest_budget_ms = 0;
-	}
 	uint32_t weight = lxp_guest_sched_weight(current);
 	uint32_t quantum_ms = (PORT_CONFIG.guest_quantum_ms * weight + 19u) / 20u;
 	if (quantum_ms == 0u)
 		quantum_ms = 1u;
-	if (++g_guest_budget_ms < quantum_ms)
+	if (++g_slots[current].turn_ms < quantum_ms)
 		return;
-	g_guest_budget_ms = 0;
+	g_slots[current].turn_ms = 0;
 
 	for (int s = 0; s < LXP_NSLOT; s++) {
 		if (s == current || !g_slots[s].tid || lxp_guest_sched_weight(s) == 0u)
@@ -161,6 +163,42 @@ static void zephyr_guest_quantum_tick(struct k_timer *timer)
 		k_sem_give(&g_guest_quantum_sem);
 		return;
 	}
+}
+
+/* Thread context with IRQs locked, so no guest is mid exception save. */
+static void zephyr_guest_requeue(int s)
+{
+	k_thread_suspend(g_slots[s].tid);
+	k_thread_resume(g_slots[s].tid);
+	g_slots[s].queue_seq = ++g_queue_seq;
+}
+
+/* The ready guest queued longest ahead of `before`, ignoring `ignore`. */
+static int zephyr_guest_oldest(int ignore, uint32_t before)
+{
+	int best = -1;
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		if (s == ignore || !g_slots[s].tid || !lxp_slot_ref_is_runnable(task_slot_ref(s)) ||
+		    (int32_t)(g_slots[s].queue_seq - before) >= 0)
+			continue;
+		if (best < 0 || (int32_t)(g_slots[s].queue_seq - g_slots[best].queue_seq) < 0)
+			best = s;
+	}
+	return best;
+}
+
+/* Coordinator, IRQs locked: move the just-resumed guest to the queue head. A
+ * head whose quantum has just expired still has its rotation pending, so the
+ * quantum worker moves it last, and a waker on the same tick cannot hand it a
+ * fresh quantum. */
+static void zephyr_guest_take_turn(int sidx)
+{
+	uint32_t mine = g_slots[sidx].queue_seq;
+	int cur = zephyr_guest_oldest(sidx, mine);
+	if (cur < 0 || lxp_guest_sched_weight(sidx) < lxp_guest_sched_weight(cur))
+		return;
+	for (int s = cur; s >= 0; s = zephyr_guest_oldest(sidx, mine))
+		zephyr_guest_requeue(s);
 }
 
 static void zephyr_guest_quantum_worker(void *unused1, void *unused2, void *unused3)
@@ -193,8 +231,7 @@ static void zephyr_guest_quantum_worker(void *unused1, void *unused2, void *unus
 				 * peer without touching an in-flight exception save. The
 				 * outer IRQ lock defers the resulting context switch until
 				 * both operations and the lifecycle check are complete. */
-				k_thread_suspend(g_slots[target].tid);
-				k_thread_resume(g_slots[target].tid);
+				zephyr_guest_requeue(target);
 				break;
 			}
 		}
@@ -732,6 +769,8 @@ static int zephyr_spawn_launch(lxp_slot_ref_t slot, int ridx, const lxp_guest_la
 		return -1;
 	}
 	g_slots[sidx].generation = generation;
+	g_slots[sidx].turn_ms = 0;
+	g_slots[sidx].queue_seq = ++g_queue_seq;
 	k_thread_start(g_slots[sidx].tid);
 	return 0;
 }
@@ -784,7 +823,11 @@ static int zephyr_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_m
 		}
 #endif
 		g_slots[sidx].live_validated = 0u;
+		unsigned int key = irq_lock();
 		k_thread_resume(g_slots[sidx].tid);
+		g_slots[sidx].queue_seq = ++g_queue_seq;
+		zephyr_guest_take_turn(sidx);
+		irq_unlock(key);
 		return 0;
 	}
 	if (mode != LXP_SPAWN_RESUME_START || g_slots[sidx].tid)
@@ -815,6 +858,8 @@ static int zephyr_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_m
 		return -1;
 	}
 	g_slots[sidx].generation = generation;
+	g_slots[sidx].turn_ms = 0;
+	g_slots[sidx].queue_seq = ++g_queue_seq;
 	k_thread_start(g_slots[sidx].tid);
 	return 0;
 }
@@ -1026,8 +1071,6 @@ static int zephyr_prepare(void)
 		g_regions[r].policy_valid = 0;
 	for (int s = 0; s < LXP_NSLOT; s++)
 		g_slots[s].policy_valid = 0;
-	g_guest_budget_slot = -1;
-	g_guest_budget_ms = 0;
 	g_guest_quantum_target = -1;
 	g_guest_quantum_generation = 0u;
 	g_guest_quantum_stop = 0u;
@@ -1055,8 +1098,6 @@ static void zephyr_teardown(void)
 		(void)k_thread_join(g_guest_quantum_tid, K_FOREVER);
 		g_guest_quantum_tid = NULL;
 	}
-	g_guest_budget_slot = -1;
-	g_guest_budget_ms = 0;
 	g_guest_quantum_target = -1;
 }
 

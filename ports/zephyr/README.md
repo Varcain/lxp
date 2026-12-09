@@ -27,3 +27,13 @@ port therefore intentionally interposes `z_do_kernel_oops` with
 `-Wl,--wrap=z_do_kernel_oops`, recognizes only an unprivileged guest's
 `svc #0`, and forwards every other oops to the real Zephyr handler. This single
 link option is part of the port integration contract; it is not host policy.
+
+Guests share one native priority and rotate when their weighted LXP quantum
+expires. Each guest keeps the ms it has used of its quantum across parks and
+preemptions, and the count pauses while host work runs. A guest resumed from
+park (a wakeup or a deferred syscall) moves to the head of the guest queue
+ahead of a guest of no greater weight, the others keeping their order, so the
+guest preempted last runs next; a guest whose quantum has just expired goes
+last, as its pending rotation still runs. The limits are those of the FreeRTOS
+port: a guest that wakes and parks within one 1 ms sample is never charged, and
+a deferred syscall that completes at once counts as a wakeup.
