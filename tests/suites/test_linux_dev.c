@@ -1561,6 +1561,234 @@ static void test_dev_block_sibling_answer_keeps_reread_claim(void **state)
 	lxp_proc_group_put(&p);
 }
 
+/* An asynchronous provider: each chunk of at most 4 KiB parks once, and the
+ * retry must repeat the same arguments to collect it. */
+static struct {
+	int pending;
+	uint64_t offset;
+	size_t count;
+	unsigned chunks;     /* chunks completed */
+	unsigned fail_at;    /* the chunk that fails with EIO, 0 = none */
+	unsigned short_at;   /* the chunk that moves only 1536 bytes, 0 = none */
+	unsigned mismatches; /* oversized calls, retries with other arguments, bad data */
+} g_async;
+
+static uint8_t disk_byte(uint64_t offset)
+{
+	return (uint8_t)(offset * 7u + (offset >> 12));
+}
+
+static int async_chunk(uint64_t offset, size_t *count)
+{
+	if (*count > 4096u)
+		g_async.mismatches++;
+	if (!g_async.pending) {
+		g_async.pending = 1;
+		g_async.offset = offset;
+		g_async.count = *count;
+		return LXP_ERR_WOULD_BLOCK;
+	}
+	g_async.pending = 0;
+	if (offset != g_async.offset || *count != g_async.count)
+		g_async.mismatches++;
+	if (++g_async.chunks == g_async.short_at)
+		*count = 1536u;
+	return g_async.chunks == g_async.fail_at ? LXP_ERR_IO : LXP_OK;
+}
+
+static int async_block_read(uint64_t offset, void *buf, size_t count, size_t *done)
+{
+	*done = 0;
+	int rc = async_chunk(offset, &count);
+	if (rc != LXP_OK)
+		return rc;
+	for (size_t i = 0; i < count; i++)
+		((uint8_t *)buf)[i] = disk_byte(offset + i);
+	*done = count;
+	return LXP_OK;
+}
+
+static int async_block_write(uint64_t offset, const void *buf, size_t count, size_t *done)
+{
+	*done = 0;
+	int rc = async_chunk(offset, &count);
+	if (rc != LXP_OK)
+		return rc;
+	for (size_t i = 0; i < count; i++)
+		if (((const uint8_t *)buf)[i] != disk_byte(offset + i))
+			g_async.mismatches++;
+	*done = count;
+	return LXP_OK;
+}
+
+static void async_block_cancel(uint64_t owner)
+{
+	g_async.pending = 0;
+	fake_block_cancel(owner);
+}
+
+static const lxp_block_ops_t g_async_block_ops = {
+	.request_owner = fake_block_owner,
+	.request_cancel = async_block_cancel,
+	.get_info = fake_block_info,
+	.open = fake_block_open,
+	.close = fake_block_close,
+	.read = async_block_read,
+	.write = async_block_write,
+	.sync = fake_block_sync,
+};
+
+#define P1_BASE (UINT64_C(2048) * 512u) /* set_one_partition_mbr: 2 MiB from here */
+#define P1_SIZE (4096u * 512u)
+
+static uint8_t g_big[1u << 20];
+
+/* Retry a parked call to its answer, as the coordinator does. */
+static long block_finish(lxp_proc_t *p, long first)
+{
+	if (p->wait.kind != LXP_WAIT_DEVICE)
+		return first;
+	long r = -LXP_EAGAIN;
+	for (int i = 0; i < 1000 && r == -LXP_EAGAIN; i++)
+		r = lxp_dev_retry(p);
+	(void)lxp_wait_complete(p, LXP_WAIT_DEVICE);
+	return r;
+}
+
+static long block_io(lxp_proc_t *p, long nr, long fd, size_t count, uint64_t off)
+{
+	return block_finish(p, lxp_syscall(p, nr, fd, (long)(uintptr_t)g_big, (long)count, 0,
+					   (long)(uint32_t)off, (long)(off >> 32)));
+}
+
+static int big_matches(uint64_t offset, size_t count)
+{
+	for (size_t i = 0; i < count; i++)
+		if (g_big[i] != disk_byte(offset + i))
+			return 0;
+	return 1;
+}
+
+static long block_async_setup(lxp_proc_t *p, lxp_arena_t *arena)
+{
+	setup(p, arena);
+	set_one_partition_mbr();
+	lxp_providers_publish(g_lxp_net_ops, g_lxp_display_ops, g_lxp_fs_ops, &g_fake_block_ops);
+	lxp_dev_autoreg_block(); /* the MBR scan reads synchronously */
+	lxp_providers_publish(g_lxp_net_ops, g_lxp_display_ops, g_lxp_fs_ops, &g_async_block_ops);
+	memset(&g_async, 0, sizeof(g_async));
+	g_block_cancels = g_block_write_opens = 0;
+	static const char path[] = "/dev/mmcblk0p1";
+	return lxp_syscall(p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_RDWR, 0, 0,
+			   0);
+}
+
+static void block_async_teardown(lxp_proc_t *p)
+{
+	lxp_providers_publish(g_lxp_net_ops, g_lxp_display_ops, g_lxp_fs_ops, NULL);
+	lxp_proc_resources_put(p);
+	lxp_proc_mm_put(p);
+	lxp_proc_group_put(p);
+}
+
+/* Linux block devices move the full count; the provider moves 4 KiB per call. */
+static void test_dev_block_full_count(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	long fd = block_async_setup(&p, &arena);
+	assert_true(fd >= 3);
+
+	memset(g_big, 0, sizeof(g_big));
+	assert_int_equal(block_io(&p, LXP_NR_read, fd, 65536u, 0), 65536);
+	assert_true(big_matches(P1_BASE, 65536u));
+	assert_int_equal(g_async.chunks, 16u);
+	memset(g_big, 0, sizeof(g_big));
+	assert_int_equal(block_io(&p, LXP_NR_read, fd, sizeof(g_big), 0), (long)sizeof(g_big));
+	assert_true(big_matches(P1_BASE + 65536u, sizeof(g_big)));
+	assert_int_equal(g_async.chunks, 16u + 256u);
+
+	/* Positioned I/O at an unaligned offset leaves the cursor alone. */
+	memset(g_big, 0, sizeof(g_big));
+	assert_int_equal(block_io(&p, LXP_NR_pread64, fd, 65536u, 100), 65536);
+	assert_true(big_matches(P1_BASE + 100u, 65536u));
+	for (size_t i = 0; i < sizeof(g_big); i++)
+		g_big[i] = disk_byte(P1_BASE + 300000u + i);
+	assert_int_equal(block_io(&p, LXP_NR_pwrite64, fd, sizeof(g_big), 300000u),
+			 (long)sizeof(g_big));
+	for (size_t i = 0; i < 65536u; i++)
+		g_big[i] = disk_byte(P1_BASE + 65536u + sizeof(g_big) + i);
+	assert_int_equal(block_io(&p, LXP_NR_write, fd, 65536u, 0), 65536);
+	assert_int_equal(g_async.mismatches, 0u);
+
+	/* The end of the device shortens the count. */
+	memset(g_big, 0, sizeof(g_big));
+	assert_int_equal(block_io(&p, LXP_NR_pread64, fd, 65536u, P1_SIZE - 6000u), 6000);
+	assert_true(big_matches(P1_BASE + P1_SIZE - 6000u, 6000u));
+
+	/* A short chunk mid-device: the next one starts where it ended. */
+	unsigned chunks = g_async.chunks;
+	g_async.short_at = chunks + 2u;
+	memset(g_big, 0, sizeof(g_big));
+	assert_int_equal(block_io(&p, LXP_NR_pread64, fd, 65536u, 0), 65536);
+	assert_true(big_matches(P1_BASE, 65536u));
+	assert_int_equal(g_async.chunks, chunks + 17u);
+
+	/* An error after two chunks returns their bytes; on the first, the error. */
+	g_async.fail_at = g_async.chunks + 3u;
+	assert_int_equal(block_io(&p, LXP_NR_pread64, fd, 65536u, 0), 8192);
+	g_async.fail_at = g_async.chunks + 1u;
+	assert_int_equal(block_io(&p, LXP_NR_pread64, fd, 65536u, 0), -LXP_EIO);
+	assert_int_equal(g_async.mismatches, 0u);
+
+	/* Linux ignores O_NONBLOCK on a block device: the read parks to completion. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, fd, LXP_F_SETFL, LXP_O_NONBLOCK, 0, 0, 0),
+			 0);
+	long r = lxp_syscall(&p, LXP_NR_read, fd, (long)(uintptr_t)g_big, 8192, 0, 0, 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_DEVICE);
+	assert_int_equal(block_finish(&p, r), 8192);
+	assert_int_equal(g_async.pending, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	block_async_teardown(&p);
+}
+
+/* A transfer in progress holds caught signals; exit or a sibling's close ends it
+ * by cancelling the in-flight chunk by owner, keeping the bytes already moved. */
+static void test_dev_block_full_count_cancel(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	long fd = block_async_setup(&p, &arena);
+	assert_true(fd >= 3);
+	unsigned closes = g_block_read_close_calls;
+
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, fd, (long)(uintptr_t)g_big, 65536, 0, 0, 0),
+			 0);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EAGAIN);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EAGAIN);
+	assert_int_equal(lxp_dev_defer_caught_signal(&p), 1);
+	lxp_dev_cancel(&p); /* exit or a fatal signal */
+	assert_int_equal(g_block_cancels, 1u);
+	assert_int_equal(g_block_cancel_owner, g_block_owner);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+
+	assert_int_equal(
+		lxp_syscall(&p, LXP_NR_pread64, fd, (long)(uintptr_t)g_big, 65536, 0, 0, 0), 0);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EAGAIN);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EAGAIN);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_dev_defer_caught_signal(&p), 1);
+	assert_int_equal(g_block_read_close_calls, closes); /* a writable open */
+	assert_int_equal(g_block_write_opens, 0u);
+	assert_int_equal(lxp_dev_retry(&p), 8192);
+	assert_int_equal(g_block_cancels, 2u);
+	assert_int_equal(g_async.pending, 0);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+	block_async_teardown(&p);
+}
+
 int test_linux_dev_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1592,6 +1820,8 @@ int test_linux_dev_run(void)
 		cmocka_unit_test(test_dev_block_geometry_partitions_and_64bit_io),
 		cmocka_unit_test(test_dev_block_wait_releases_request),
 		cmocka_unit_test(test_dev_block_sibling_answer_keeps_reread_claim),
+		cmocka_unit_test(test_dev_block_full_count),
+		cmocka_unit_test(test_dev_block_full_count_cancel),
 		cmocka_unit_test(test_dev_run_lifecycle_clears_ticks_not_static_nodes),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

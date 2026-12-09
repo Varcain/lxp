@@ -39,6 +39,10 @@ typedef void (*lxp_block_ready_fn)(const void *context);
  * Run-scoped host block provider. Data operations may complete asynchronously:
  * return LXP_ERR_WOULD_BLOCK, invoke the run-scoped readiness callback, then
  * return the saved completion when the same generation-qualified owner retries.
+ * LXP moves a Linux read or write in calls of at most 4 KiB until the full
+ * count: a synchronous provider completes it in one coordinator pass, while an
+ * asynchronous one holds its request slot for the whole transfer, one call per
+ * pass.
  */
 typedef struct lxp_block_ops {
 	/** An asynchronous provider retains @p ready and @p context only between a

@@ -175,17 +175,19 @@ void lxp_dev_close(int oi)
 
 /* ---- read / write / ioctl / positioned I/O / sync (with deferred-block park) ---- */
 
+#define LXP_DEVW_F_FULL 0x01u /* wait flag: a block transfer moves the full count */
+
 /* One device call, described by the wait record that would retry it: the driver's
  * answer, or -EAGAIN when it would block. The first attempt and the coordinator's retry
  * both run it, so a parked call resumes exactly as it started. */
-static long dev_attempt(lxp_proc_t *p, const lxp_wait_t *call)
+static long dev_attempt_once(lxp_proc_t *p, const lxp_wait_t *call)
 {
 	struct lxp_dev_open *o = open_slot(call->data.io.object);
 	if (!o)
 		return -LXP_EBADF;
 	struct lxp_dev *d = &g_lnx_devs[o->dev];
-	void *buf = (void *)call->data.io.buffer;
-	size_t len = call->data.io.length;
+	void *buf = (uint8_t *)call->data.io.buffer + call->data.io.done;
+	size_t len = call->data.io.length - call->data.io.done;
 	switch (call->op) {
 	case LXP_DEVW_READ:
 		return d->ops->read ? d->ops->read(d, o, p, buf, len) : -LXP_EINVAL;
@@ -202,7 +204,7 @@ static long dev_attempt(lxp_proc_t *p, const lxp_wait_t *call)
 		if ((write && !d->ops->write) || (!write && !d->ops->read))
 			return -LXP_EINVAL;
 		uint64_t save = o->pos;
-		o->pos = call->data.io.offset;
+		o->pos = call->data.io.offset + call->data.io.done;
 		long r = write ? d->ops->write(d, o, p, buf, len) : d->ops->read(d, o, p, buf, len);
 		o->pos = save;
 		return r;
@@ -214,15 +216,33 @@ static long dev_attempt(lxp_proc_t *p, const lxp_wait_t *call)
 	}
 }
 
+/* Linux block devices move the full count. The driver moves one provider chunk
+ * per call; the bytes done ride in the wait record, so a parked retry resumes
+ * where the last chunk ended. An error after some bytes returns those bytes. */
+static long dev_attempt(lxp_proc_t *p, lxp_wait_t *call)
+{
+	if (!(call->flags & LXP_DEVW_F_FULL))
+		return dev_attempt_once(p, call);
+	do {
+		long r = dev_attempt_once(p, call);
+		if (r == -LXP_EAGAIN || (r < 0 && call->data.io.done == 0u))
+			return r;
+		if (r <= 0)
+			break;
+		call->data.io.done += (size_t)r;
+	} while (call->data.io.done < call->data.io.length);
+	return (long)call->data.io.done;
+}
+
 /* Run a device call, parking it for the coordinator's retry when the driver would block
- * and the descriptor is not O_NONBLOCK. */
-static long dev_call(lxp_proc_t *p, const lxp_wait_t *call)
+ * and the descriptor is not O_NONBLOCK. Linux ignores O_NONBLOCK on a block device. */
+static long dev_call(lxp_proc_t *p, lxp_wait_t *call)
 {
 	long r = dev_attempt(p, call);
 	if (r != -LXP_EAGAIN)
 		return r;
 	const struct lxp_dev_open *o = open_slot(call->data.io.object);
-	if (o->oflags & LXP_O_NONBLOCK)
+	if ((o->oflags & LXP_O_NONBLOCK) && !lxp_dev_is_block(call->data.io.object))
 		return -LXP_EAGAIN;
 	return lxp_wait_park(p, call);
 }
@@ -237,6 +257,8 @@ static lxp_wait_t dev_request(uint8_t op, int oi, uintptr_t buffer, size_t lengt
 		.data.io.buffer = buffer,
 		.data.io.length = length,
 	};
+	if (op != LXP_DEVW_IOCTL && op != LXP_DEVW_SYNC && lxp_dev_is_block(oi))
+		call.flags = LXP_DEVW_F_FULL;
 	return call;
 }
 
@@ -393,10 +415,14 @@ int lxp_dev_defer_caught_signal(const lxp_proc_t *p)
 {
 	if (!p || p->wait.kind != LXP_WAIT_DEVICE)
 		return 0;
-	struct lxp_dev_open *o = open_slot(p->wait.data.io.object);
-	if (!o)
-		return 0;
-	return (dev_mode(&g_lnx_devs[o->dev]) & LXP_S_IFMT) == LXP_S_IFBLK;
+	/* The flag outlives a sibling's close, which frees the open slot. */
+	return (p->wait.flags & LXP_DEVW_F_FULL) || lxp_dev_is_block(p->wait.data.io.object);
+}
+
+int lxp_dev_is_block(int oi)
+{
+	const struct lxp_dev_open *o = open_slot(oi);
+	return o && (dev_mode(&g_lnx_devs[o->dev]) & LXP_S_IFMT) == LXP_S_IFBLK;
 }
 
 /* ---- stat / getdents helpers ----------------------------------------------- */

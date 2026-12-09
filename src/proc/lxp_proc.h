@@ -213,7 +213,7 @@ typedef enum lxp_wait_kind {
 typedef struct lxp_wait {
 	lxp_wait_kind_t kind;
 	uint8_t op;    /**< Subsystem-specific LXP_*W_* operation. */
-	uint8_t flags; /**< Wait-kind-specific flags (socket select currently uses bit 0). */
+	uint8_t flags; /**< Wait-kind-specific flags (bit 0: poll's select, device full count). */
 	uint16_t _pad;
 	uint64_t enqueued_us; /**< Coordinator-service aging timestamp. */
 	union {
@@ -237,6 +237,7 @@ typedef struct lxp_wait {
 			size_t length;
 			uint64_t offset;
 			unsigned long command;
+			size_t done; /**< Bytes a full-count block transfer has moved. */
 			uint64_t deadline_us;
 		} io;
 		struct {

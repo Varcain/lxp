@@ -36,7 +36,8 @@ long lxp_syscall(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3,
 /* Syscall-table flags. A clamp caps a guest-controlled byte count before the handler
  * runs: each interface permits a short result, and the finite quantum keeps one
  * deferred request preemptible and bounded. LXP_SYS_WHOLE_FILE lifts the clamp
- * for an in-memory regular file (rootfs, tmpfs), which Linux never shortens. */
+ * for an in-memory regular file (rootfs, tmpfs) and a block device, which Linux
+ * never shortens. */
 #define LXP_SYS_CLAMP_A1 0x01u	    /**< a[1] to LXP_SYSCALL_QUANTUM_BYTES */
 #define LXP_SYS_CLAMP_A2 0x02u	    /**< a[2] to LXP_SYSCALL_QUANTUM_BYTES */
 #define LXP_SYS_CLAMP_A2_FILE 0x04u /**< a[2] to LXP_SYSCALL_FILE_QUANTUM_BYTES */

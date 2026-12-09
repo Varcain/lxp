@@ -195,6 +195,8 @@ long lxp_dev_sync(lxp_proc_t *p, int oi);
 void lxp_dev_cancel(lxp_proc_t *p);
 /** A block request may already have mutated media when its completion arrives. */
 int lxp_dev_defer_caught_signal(const lxp_proc_t *p);
+/** Whether open @p oi is a block device (its transfers move the full count). */
+int lxp_dev_is_block(int oi);
 /** Fill node mode / st_rdev / size for fstat/statx of open @p oi. */
 void lxp_dev_fstat(int oi, uint32_t *mode, uint64_t *rdev, uint64_t *size);
 /** Path-based stat: fill mode/rdev for a device @p abspath and return its registry

@@ -177,7 +177,8 @@
 #endif
 /* pread/pwrite quantum for devices, hostfs and /proc. Rootfs and tmpfs files
  * are exempt from both quanta: an in-memory copy transfers whole, as Linux
- * regular files do (uClibc's FDPIC loader needs one pread to complete). */
+ * regular files do (uClibc's FDPIC loader needs one pread to complete). Block
+ * devices are exempt too: they park per bounded chunk until the full count. */
 #ifndef LXP_SYSCALL_FILE_QUANTUM_BYTES
 #define LXP_SYSCALL_FILE_QUANTUM_BYTES 65536u
 #endif

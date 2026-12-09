@@ -202,6 +202,9 @@ static long block_transfer(struct lxp_dev *dev, struct lxp_dev_open *open, lxp_p
 		return write && count ? -LXP_ENOSPC : 0;
 	if ((uint64_t)count > extent - open->pos)
 		count = (size_t)(extent - open->pos);
+	/* One bounded provider call; the device core loops for the full count. */
+	if (count > LXP_SYSCALL_QUANTUM_BYTES)
+		count = LXP_SYSCALL_QUANTUM_BYTES;
 	if (count == 0u)
 		return 0;
 	uint64_t base;

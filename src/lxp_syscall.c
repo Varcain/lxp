@@ -18,6 +18,9 @@
 #include "lxp/lxp_config.h"
 #include "lxp/lxp_types.h"
 #include "sys/lxp_sys.h"
+#if LXP_ENABLE_BLOCK
+#include "dev/lxp_dev.h" /* lxp_dev_is_block */
+#endif
 #if LXP_ENABLE_FS
 #include "fs/lxp_hostfs.h" /* lxp_hostfs_syscall_enter */
 #endif
@@ -217,6 +220,12 @@ long lxp_syscall(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3, 
 		uint8_t kind = lxp_fd_kind(proc, (int)a[0]);
 		if (kind == LXP_FD_FILE || kind == LXP_FD_TMPFS)
 			return e->fn(proc, a);
+#if LXP_ENABLE_BLOCK
+		/* A block device moves the full count in bounded, parked chunks. */
+		if (kind == LXP_FD_DEV &&
+		    lxp_dev_is_block(lxp_fd_description(proc, (int)a[0])->file_idx))
+			return e->fn(proc, a);
+#endif
 	}
 	/* Cast via uint32_t: this is the 32-bit ARM syscall ABI even in host tests. */
 	if ((e->flags & LXP_SYS_CLAMP_A1) && (uint32_t)a[1] > LXP_SYSCALL_QUANTUM_BYTES)
