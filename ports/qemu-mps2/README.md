@@ -27,6 +27,7 @@ dependency on any OS, so `scripts/check-decoupled.sh` still passes.
 | `guest/spin.c` | the M4 helper — blocks forever so the parent can kill a live process |
 | `guest/fpcheck.c` | the M7 hard-float guest (all VFP registers + FPSCR across deferred/blocking syscalls) |
 | `guest/schedtest.c` | the M9 nice-weighted CPU workers (with a 1 kHz higher-priority native preemptor) |
+| `guest/wakelat.c` | the M10 wakeup-latency and syscall-heavy share guest |
 | `guest/rootfs.cpio` | **M1/M2 pinned fixture** — the built hand-written guests (embedded in flash) |
 | `guest/mkrootfs_m3.sh` | rebuilds the minimal busybox rootfs from a Buildroot FDPIC target tree |
 | `guest/rootfs_m3.cpio` | **M3 pinned fixture** — minimal dynamic-FDPIC busybox (busybox + ld.so + libc, ~620 KiB) |
@@ -55,6 +56,7 @@ M=3 bash run.sh             # M3: /bin/busybox echo  -> asserts "lxp-m3-ok"  (bu
 M=4 bash run.sh             # M4: /syscheck          -> asserts "lxp-m4-ok"  (syscall conformance)
 M=7 bash run.sh             # M7: hard-float /fpcheck -> asserts "lxp-m7-ok" (needs FDPIC gcc)
 M=9 bash run.sh             # M9: weighted CPU guests under native preemption -> "lxp-m9-ok"
+M=10 bash run.sh            # M10: wakeup latency beside a spinning peer -> "lxp-m10-ok"
 REGEN_GUEST=1 bash run.sh   # rebuild guest/rootfs.cpio from guest/*.c first (needs FDPIC gcc)
 ```
 
@@ -92,6 +94,14 @@ rootfs (~11 MiB) instead of the minimal fixture.
   bypassing the LXP weighted gate. A one-off high-water probe measured the
   selector at 33 words under this stress; its production stack retains 128 words
   (512 bytes), nearly four times that peak. **Done.**
+- **M10** — a guest resumed from park preempts an equal-weight peer. `/wakelat`
+  times a pipe read woken by a writer that then spins for 50 ticks (at most 3
+  ticks late, not a 10-tick quantum), and compares a pure spinner with a worker
+  that makes a deferred syscall after every block (within 3:1 either way, so
+  per-guest quantum accounting survives the frequent resumes). Beside that
+  worker, 100 pipe round trips with an echo worker must take at most 400
+  ticks. Last, three spinners beside a 1 ms sleep loop must each get at least
+  a third of the largest share. **Done.**
 
 ## Gotchas (learned the hard way)
 

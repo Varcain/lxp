@@ -202,7 +202,13 @@ static void coordinator_task(void *arg)
 	/* The initial program + argv, selected at build time per milestone:
 	 *   M1 = /hello           M2 = /init (execs /child)
 	 *   M3 = /bin/busybox echo lxp-m3-ok  (dynamic-FDPIC: ld.so + libc.so + busybox) */
-#if LXP_MILESTONE == 9
+#if LXP_MILESTONE == 10
+	/* M10 = wakeup latency beside a CPU-bound peer, and a syscall-heavy guest's
+	 * share against a pure spinner. */
+	const char *entry = "/wakelat";
+	const char *const argv[] = {"wakelat", NULL};
+	int argc = 1;
+#elif LXP_MILESTONE == 9
 	/* M9 = two CPU-bound CLONE_VM workers at nice -20/+19 while a native,
 	 * higher-priority task wakes at 1 kHz. */
 	const char *entry = "/schedtest";

@@ -5,7 +5,7 @@ Buildroot toolchain.
 
 ## `rootfs.cpio`: this repository's test guests
 
-`child`, `futex`, `hello`, `init`, `schedtest`, `spin` and `syscheck`, built from the
+`child`, `futex`, `hello`, `init`, `schedtest`, `spin`, `syscheck` and `wakelat`, built from the
 `guest/*.c` files next to this document with `-nostdlib`. They contain no third-party code.
 `REGEN_GUEST=1 bash run.sh` rebuilds the archive (requires `FDCC`, see the port README).
 

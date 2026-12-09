@@ -62,15 +62,16 @@ struct freertos_lxp_slot {
 	uint32_t generation;
 	struct freertos_prepared_profile profile;
 	struct resume_desc *park_desc;
+	uint32_t turn_ticks;  /* guest ticks used of the current LXP quantum */
+	uint32_t preempt_seq; /* nonzero while preempted by a resumed guest */
 	uint8_t sched_blocked;
 };
 static struct freertos_lxp_slot g_slots[LXP_NSLOT];
 /* FreeRTOS owns the opaque task control-block storage; this port owns g_slots. */
 static StaticTask_t g_tcb[LXP_NSLOT];
-static uint32_t g_tick_budget_ticks;
-static TaskHandle_t g_tick_budget_owner;
 static uint8_t g_tick_subscribed;
 static int g_selected_slot = -1;
+static uint32_t g_preempt_seq;
 static TaskHandle_t g_rotate_owner;
 static uint32_t g_rotate_generation;
 static uint8_t g_rotate_pending;
@@ -121,12 +122,16 @@ static int current_slot(void)
  * rotate guests independently of their LXP quantum. Keep exactly one guest
  * native-runnable and defer weighted rotation from SysTick to a small
  * privileged task. All guests remain at guest_priority; this gate cannot raise a
- * Linux process above host service or real-time work. */
-static void freertos_tick_budget_reset(void)
-{
-	g_tick_budget_ticks = 0;
-	g_tick_budget_owner = NULL;
-}
+ * Linux process above host service or real-time work.
+ *
+ * Each slot counts the ticks it has used of its quantum and keeps that count
+ * when it parks or is preempted, so a guest that syscalls often cannot restart
+ * its quantum. A guest resumed from park takes the turn from a peer of no
+ * greater weight, so a woken reader does not wait out the peer's quantum.
+ * The latest guest so preempted gets the turn back first, so a chain of
+ * wakeups (a pipe ping-pong) cannot hand it to an unrelated spinner.
+ * Ticks are sampled: a guest that wakes on tick boundaries and parks again
+ * within the same tick is never charged. */
 
 static int freertos_sched_slot_runnable(int sidx)
 {
@@ -142,16 +147,22 @@ static void freertos_sched_cancel_rotation_locked(void)
 }
 
 /* Called with the FreeRTOS critical section held. The ignored slot can still
- * be core-runnable while its synchronous park/abort callback is committing. */
+ * be core-runnable while its synchronous park/abort callback is committing.
+ * Picks the most recently preempted waiting guest, else the next by slot. */
 static int freertos_sched_find_next_locked(int after, int ignore)
 {
+	int best = -1;
 	for (int n = 1; n <= LXP_NSLOT; n++) {
 		int sidx = (after + n + LXP_NSLOT) % LXP_NSLOT;
-		if (sidx != ignore && freertos_sched_slot_runnable(sidx) &&
-		    g_slots[sidx].sched_blocked)
-			return sidx;
+		if (sidx == ignore || !freertos_sched_slot_runnable(sidx) ||
+		    !g_slots[sidx].sched_blocked)
+			continue;
+		uint32_t seq = g_slots[sidx].preempt_seq;
+		uint32_t best_seq = best >= 0 ? g_slots[best].preempt_seq : 0u;
+		if (best < 0 || (seq != 0u && (best_seq == 0u || (int32_t)(seq - best_seq) > 0)))
+			best = sidx;
 	}
-	return -1;
+	return best;
 }
 
 static void freertos_sched_activate_locked(int sidx)
@@ -159,8 +170,8 @@ static void freertos_sched_activate_locked(int sidx)
 	if (sidx < 0)
 		return;
 	g_slots[sidx].sched_blocked = 0u;
+	g_slots[sidx].preempt_seq = 0u;
 	g_selected_slot = sidx;
-	freertos_tick_budget_reset();
 	vTaskResume(g_slots[sidx].tid);
 }
 
@@ -169,14 +180,31 @@ static void freertos_sched_activate_locked(int sidx)
 static void freertos_sched_register_ready(int sidx, int native_suspended)
 {
 	taskENTER_CRITICAL();
-	if (!freertos_sched_slot_runnable(g_selected_slot) ||
-	    g_slots[g_selected_slot].sched_blocked) {
+	int cur = g_selected_slot;
+	if (!freertos_sched_slot_runnable(cur) || g_slots[cur].sched_blocked) {
 		g_selected_slot = sidx;
 		g_slots[sidx].sched_blocked = 0u;
-		freertos_tick_budget_reset();
 		if (native_suspended)
 			vTaskResume(g_slots[sidx].tid);
-	} else if (g_selected_slot != sidx) {
+	} else if (cur != sidx && native_suspended &&
+		   lxp_guest_sched_weight(sidx) >= lxp_guest_sched_weight(cur)) {
+		/* A guest whose quantum just expired yields to its successor, not
+		 * back to itself with a fresh quantum. */
+		int back = cur;
+		if (g_rotate_pending && g_rotate_owner == g_slots[cur].tid &&
+		    g_rotate_generation == g_slots[cur].generation) {
+			int next = freertos_sched_find_next_locked(cur, sidx);
+			if (next >= 0)
+				back = next;
+			freertos_sched_cancel_rotation_locked();
+		}
+		g_slots[cur].sched_blocked = 1u;
+		if (++g_preempt_seq == 0u)
+			g_preempt_seq = 1u;
+		g_slots[back].preempt_seq = g_preempt_seq;
+		vTaskSuspend(g_slots[cur].tid);
+		freertos_sched_activate_locked(sidx);
+	} else if (cur != sidx) {
 		g_slots[sidx].sched_blocked = 1u;
 		if (!native_suspended)
 			vTaskSuspend(g_slots[sidx].tid);
@@ -209,21 +237,15 @@ static void freertos_sched_task_entry(void *arg)
 
 static void lxp_freertos_tick(void)
 {
-	if (!lxp_trap_active()) {
-		freertos_tick_budget_reset();
+	if (!lxp_trap_active())
 		return;
-	}
 	/* A tick that finds host work running (a higher-priority task, the coordinator) pauses
-	 * the guest's budget. Resetting it instead let a frequent host wakeup keep a heavily
+	 * the guest's quantum. Resetting it instead let a frequent host wakeup keep a heavily
 	 * weighted guest from ever using up its quantum, so it never rotated out and starved
 	 * every other guest. */
 	int current = current_slot();
 	if (current < 0)
 		return;
-	if (g_tick_budget_owner != g_slots[current].tid) {
-		g_tick_budget_owner = g_slots[current].tid;
-		g_tick_budget_ticks = 0;
-	}
 	uint32_t quantum_ms = PORT_CONFIG.guest_quantum_ms ? PORT_CONFIG.guest_quantum_ms : 10u;
 	uint32_t base_ticks = (quantum_ms * (uint32_t)configTICK_RATE_HZ + 999u) / 1000u;
 	if (base_ticks == 0)
@@ -232,9 +254,9 @@ static void lxp_freertos_tick(void)
 	uint32_t quantum_ticks = (base_ticks * weight + 19u) / 20u;
 	if (quantum_ticks == 0)
 		quantum_ticks = 1;
-	if (++g_tick_budget_ticks < quantum_ticks)
+	if (++g_slots[current].turn_ticks < quantum_ticks)
 		return;
-	g_tick_budget_ticks = 0;
+	g_slots[current].turn_ticks = 0;
 	for (int s = 0; s < LXP_NSLOT; s++) {
 		if (s != current && freertos_sched_slot_runnable(s) && g_slots[s].sched_blocked &&
 		    !g_rotate_pending && g_sched_task) {
@@ -786,6 +808,8 @@ static int freertos_spawn_common(int sidx, uint32_t generation, int ridx, struct
 	 * Publish its generation first so an immediate SVC resolves the current
 	 * slot against the core's already-published runnable capability. */
 	g_slots[sidx].generation = generation;
+	g_slots[sidx].turn_ticks = 0;
+	g_slots[sidx].preempt_seq = 0u;
 	BaseType_t ok = xTaskCreateRestrictedStatic(&tp, &g_slots[sidx].tid);
 	if (ok != pdPASS) {
 		g_slots[sidx].generation = 0;
@@ -998,10 +1022,11 @@ static int freertos_abort_slot(lxp_slot_ref_t slot)
 	g_slots[sidx].generation = 0;
 	g_slots[sidx].profile.valid = 0;
 	g_slots[sidx].sched_blocked = 0u;
+	g_slots[sidx].turn_ticks = 0;
+	g_slots[sidx].preempt_seq = 0u;
 	if (was_selected) {
 		g_selected_slot = -1;
 		freertos_sched_cancel_rotation_locked();
-		freertos_tick_budget_reset();
 		freertos_sched_activate_locked(freertos_sched_find_next_locked(sidx, sidx));
 	}
 	taskEXIT_CRITICAL();
@@ -1020,10 +1045,10 @@ static int freertos_park_slot(lxp_slot_ref_t slot)
 	if (!g_slots[sidx].sched_blocked)
 		vTaskSuspend(g_slots[sidx].tid);
 	g_slots[sidx].sched_blocked = 0u; /* now suspended by lifecycle ownership */
+	g_slots[sidx].preempt_seq = 0u;
 	if (was_selected) {
 		g_selected_slot = -1;
 		freertos_sched_cancel_rotation_locked();
-		freertos_tick_budget_reset();
 		freertos_sched_activate_locked(freertos_sched_find_next_locked(sidx, sidx));
 	}
 	taskEXIT_CRITICAL();
@@ -1148,7 +1173,6 @@ static int freertos_prepare(void)
 	(void)xSemaphoreTake(g_sched_ev, 0);
 	g_selected_slot = -1;
 	freertos_sched_cancel_rotation_locked();
-	freertos_tick_budget_reset();
 	g_sched_task = xTaskCreateStatic(freertos_sched_task_entry, "lxp-sched",
 					 GUEST_SCHED_STACK_WORDS, NULL,
 					 PORT_CONFIG.scheduler_priority | portPRIVILEGE_BIT, g_sched_stack,
@@ -1186,7 +1210,6 @@ static void freertos_teardown(void)
 	}
 	g_selected_slot = -1;
 	freertos_sched_cancel_rotation_locked();
-	freertos_tick_budget_reset();
 }
 
 static void freertos_rootfs_window(const void *base, size_t len);

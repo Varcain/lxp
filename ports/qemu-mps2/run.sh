@@ -7,6 +7,7 @@
 #   M=3 bash run.sh              -> /bin/busybox echo ...  -> "lxp-m3-ok"
 #   M=7 bash run.sh              -> hard-float /fpcheck     -> "lxp-m7-ok"
 #   M=9 bash run.sh              -> nice-weighted workers   -> "lxp-m9-ok"
+#   M=10 bash run.sh             -> wakeup latency, shares  -> "lxp-m10-ok"
 #
 # Static-fixture milestones embed a small cpio in flash (pinned guest/rootfs.cpio; CI needs only
 # arm-none-eabi-gcc + qemu). M3 XIPs a big dynamic-FDPIC busybox cpio from PSRAM
@@ -38,7 +39,8 @@ case "$M" in
     7) MARK="lxp-m7-ok" ;;
     8) MARK="lxp-m8-ok" ;;
     9) MARK="lxp-m9-ok" ;;
-    *) echo "unknown milestone M=$M (use 1..9)"; exit 2 ;;
+    10) MARK="lxp-m10-ok" ;;
+    *) echo "unknown milestone M=$M (use 1..10)"; exit 2 ;;
 esac
 
 mkdir -p build
@@ -47,7 +49,7 @@ LOG="$HERE/build/m$M.log"
 # The dynamic busybox milestones (M3, M6) XIP the cpio from PSRAM; the rest embed it in flash.
 if [ "$M" != 3 ] && [ "$M" != 6 ]; then
     # ---- flash-embedded fixture --------------------------------------------
-    GUESTS="hello init child syscheck spin futex schedtest"
+    GUESTS="hello init child syscheck spin futex schedtest wakelat"
     CPIO_IMAGE="guest/rootfs.cpio"
     if [ "$M" = 7 ]; then
         [ -x "$FDCC" ] || { echo "M7 needs an FDPIC gcc: set FDCC=/path/to/arm-buildroot-uclinuxfdpiceabi-gcc"; exit 1; }
@@ -92,9 +94,10 @@ if [ "$M" != 3 ] && [ "$M" != 6 ]; then
 
     # M9 sleeps 2000 guest ticks while its workers spin. QEMU delivers SysTick more slowly
     # while a guest runs a tight loop, and how much slower moves with code layout (90 to 500
-    # ticks/s observed), so M9 gets the time for 2000 of the slowest ticks.
+    # ticks/s observed), so M9 gets the time for 2000 of the slowest ticks; M10 needs ~1300.
     RUN_TIMEOUT=10
     [ "$M" = 9 ] && RUN_TIMEOUT=90
+    [ "$M" = 10 ] && RUN_TIMEOUT=90
     echo "=== M$M QEMU run ==="
     timeout "${TIMEOUT:-$RUN_TIMEOUT}" "$QEMU" -M mps2-an500 -m 16 -nographic -no-reboot $QEMU_MPU \
         -semihosting-config enable=on -kernel firmware.elf > "$LOG" 2>&1 || true

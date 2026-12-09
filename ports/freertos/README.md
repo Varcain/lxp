@@ -40,6 +40,17 @@ The selector runs one native level above the guest class and no higher than the
 coordinator; `prepare()` rejects an embedding whose coordinator cannot provide
 that separation. Higher-priority host work stays immediately preemptive, and
 unrelated FreeRTOS tasks never participate in the Linux guest rotation.
+Each guest keeps the ticks it has used of its quantum across parks and
+preemptions. A guest resumed from park (a wakeup or a deferred syscall) takes
+the turn at once from a guest of no greater weight instead of waiting out that
+guest's quantum. The guest preempted last gets the turn back first, and a
+guest whose quantum has just expired yields to its successor.
+
+Known limits: ticks are sampled, so a guest that wakes on a tick boundary and
+parks again within that tick is never charged. A deferred syscall that
+completes at once counts as a wakeup, so a syscall-heavy guest keeps the turn
+through its quantum; beside such a peer a pipe round trip occasionally waits
+several quanta. Zephyr and NuttX still rotate guests only at quantum expiry.
 
 The selector, its 192-word stack, and its binary wake semaphore are owned by
 this port. They are created for a run after host preparation, while the tick
