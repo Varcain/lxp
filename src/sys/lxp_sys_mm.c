@@ -42,7 +42,8 @@ static long sys_brk(lxp_proc_t *p, uintptr_t addr)
  * (uClibc's malloc), and file maps a kind cannot share (ld.so's writable .so
  * segments) — is a private copy in the process arena, filled from the file up to
  * EOF. A /data read returns one provider chunk and may park; the coordinator then
- * re-runs this call, which resumes the fill recorded in the wait.
+ * re-runs this call, which resumes the fill recorded in the wait. An arena map is
+ * 16-byte aligned, not page aligned; the address hint, MAP_FIXED included, is ignored.
  */
 static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int flags, int fd,
 		      uint32_t pgoff)

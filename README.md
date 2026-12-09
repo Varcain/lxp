@@ -51,6 +51,12 @@ space:
   stack is a fixed slice of that region: W^X stops a stray *execute*, but a stack that grows
   into the heap corrupts rather than page-faults. Arena block links are never guest-controlled,
   and `munmap` reclaims memory only for an exact live extent recorded in privileged metadata.
+  Arena mappings (anonymous maps and private file copies) are 16-byte aligned, not page
+  aligned: each block's header sits just before its data, so page alignment would about double
+  the cost of every 4 KiB malloc heap grow. Unmapping one needs its exact address and
+  length; a partial unmap fails with `EINVAL`. Read-only rootfs maps and device maps point at
+  their backing memory. uClibc's NOMMU malloc, its loader and LinuxThreads do not rely on
+  page-aligned mappings.
 - **Software-checked user pointers.** With no hardware user/kernel split, every syscall
   validates guest pointers against the program's region bounds; on target the Cortex-M MPU
   adds per-task W^X isolation, so guests still run unprivileged.

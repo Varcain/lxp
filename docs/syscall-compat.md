@@ -52,7 +52,7 @@ Surface: 156 LXP_NR_* — 112 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 83 | symlink | implemented |  |
 | 85 | readlink | implemented |  |
 | 88 | reboot | implemented | HALT/POWEROFF/RESTART latch the run |
-| 91 | munmap | implemented | exact arena-backed live extents; zero-copy/device maps are no-op |
+| 91 | munmap | implemented | exact arena-backed live extents (partial unmap EINVAL); zero-copy/device maps are no-op |
 | 94 | fchmod | benign-stub | modes not tracked |
 | 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table |
 | 97 | setpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table, nice clamped to [-20, 19] |
@@ -88,7 +88,7 @@ Surface: 156 LXP_NR_* — 112 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 183 | getcwd | implemented |  |
 | 190 | vfork | run-loop-handled | parent parks until the child execs/exits |
 | 191 | ugetrlimit | benign-stub | getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL) |
-| 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps; read-only rootfs zero-copy; device hook |
+| 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook |
 | 194 | ftruncate64 | implemented |  |
 | 195 | stat64 | implemented |  |
 | 196 | lstat64 | implemented |  |
