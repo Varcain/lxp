@@ -27,7 +27,7 @@ is not classified.
 |---|---|
 | `src/` | Syscall dispatch (`lxp_syscall.c`), provider wrappers, the loader, the arena allocator, bootstrap (CPIO to rootfs table), error translation, host facade, run loop. |
 | `src/sys/` | Syscall handlers by area: fd, path, memory, process, time, signal, exec. |
-| `src/fs/` | The VFS: fd table, per-kind file operations, mount table, path resolution, rootfs, tmpfs overlay, hostfs, pipes, console, tty, poll, stat, advisory record locks. |
+| `src/fs/` | The VFS: fd table, per-kind file operations, mount table, path resolution, rootfs, tmpfs overlay, hostfs, pipes, console, tty, poll, stat, advisory record and flock locks. |
 | `src/proc/` | The process model (`lxp_proc_t` and its shared parts), `/proc`, `#!` scripts, exec staging. |
 | `src/run/` | The coordinator's units: trap top half, fork, exec, exit, image launch, regions, futex, blocked-wait scan, signal routing, diagnostics, validation, the runtime record. |
 | `src/signal/` | Signal policy: which signal is deliverable, and termination. |

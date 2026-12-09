@@ -484,6 +484,16 @@ long lxp_sys_syncfs(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
+/* (fd, operation): the operation is checked first, as Linux does */
+long lxp_sys_flock(lxp_proc_t *proc, const long a[6])
+{
+	int op = (int)a[1] & ~LXP_LOCK_NB; /* never waits, so LOCK_NB changes nothing */
+	if (op != LXP_LOCK_SH && op != LXP_LOCK_EX && op != LXP_LOCK_UN)
+		return -LXP_EINVAL;
+	lxp_ofd_t *s = lxp_fd_description(proc, (int)a[0]);
+	return s ? lxp_lock_flock(s, op) : -LXP_EBADF;
+}
+
 /* old 32-bit fcntl: same dispatch as fcntl64 here */
 long lxp_sys_fcntl(lxp_proc_t *proc, const long a[6])
 {

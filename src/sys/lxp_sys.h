@@ -38,6 +38,7 @@ long lxp_sys_fsync(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_sync(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_syncfs(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_fcntl(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_flock(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_ioctl(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getdents(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getdents64(lxp_proc_t *proc, const long a[6]);

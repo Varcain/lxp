@@ -29,6 +29,7 @@ dup3	implemented
 pipe	implemented
 pipe2	implemented
 fcntl	implemented	record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL
+flock	implemented	owned by the open file description; a conflict fails with EWOULDBLOCK even without LOCK_NB
 fcntl64	implemented	record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL
 ioctl	implemented
 ftruncate64	implemented

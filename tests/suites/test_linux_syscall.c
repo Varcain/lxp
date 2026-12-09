@@ -839,6 +839,56 @@ static void test_record_locks(void **state)
 	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
 }
 
+static long fl(lxp_proc_t *p, long fd, int op)
+{
+	return lxp_syscall(p, LXP_NR_flock, fd, op, 0, 0, 0, 0);
+}
+
+/* flock: owned by the open file description, so a dup'd or forked descriptor shares
+ * the lock and only the description's last close drops it; a conversion drops the old
+ * lock first; nothing waits; record locks are independent. */
+static void test_flock_locks(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	static const char path[] = "/tmp/fl";
+	const long o = (long)(uintptr_t)path;
+	long a = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, o, LXP_O_RDWR | LXP_O_CREAT, 0644, 0,
+			     0);
+	long b = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, o, LXP_O_RDONLY, 0, 0, 0);
+	assert_true(a >= 3 && b >= 3);
+	assert_int_equal(fl(&p, a, LXP_LOCK_EX), 0);
+	assert_int_equal(fl(&p, b, LXP_LOCK_SH | LXP_LOCK_NB), -LXP_EAGAIN);
+	assert_int_equal(fl(&p, b, LXP_LOCK_SH), -LXP_EAGAIN); /* does not wait */
+	assert_int_equal(lk(&p, a, LXP_F_SETLK64, LXP_F_WRLCK, 0, 0, NULL), 0);
+	lxp_proc_t c = p;
+	assert_int_equal(lxp_proc_resources_fork(&c, &p, 0), 0);
+	assert_int_equal(fl(&c, b, LXP_LOCK_SH | LXP_LOCK_NB), -LXP_EAGAIN);
+
+	long d = lxp_syscall(&p, LXP_NR_dup, a, 0, 0, 0, 0, 0);
+	assert_int_equal(fl(&c, a, LXP_LOCK_EX | LXP_LOCK_NB), 0); /* the shared description */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, a, 0, 0, 0, 0, 0), 0);
+	lxp_proc_resources_put(&c);
+	assert_int_equal(fl(&p, b, LXP_LOCK_SH | LXP_LOCK_NB), -LXP_EAGAIN);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, d, 0, 0, 0, 0, 0), 0); /* the last */
+	assert_int_equal(fl(&p, b, LXP_LOCK_SH | LXP_LOCK_NB), 0);
+
+	long e = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, o, LXP_O_RDONLY, 0, 0, 0);
+	assert_int_equal(fl(&p, e, LXP_LOCK_SH), 0);
+	assert_int_equal(fl(&p, b, LXP_LOCK_EX | LXP_LOCK_NB), -LXP_EAGAIN);
+	assert_int_equal(fl(&p, e, LXP_LOCK_EX | LXP_LOCK_NB), 0); /* b's SH is gone */
+	assert_int_equal(fl(&p, e, LXP_LOCK_UN), 0);
+	assert_int_equal(fl(&p, b, LXP_LOCK_EX), 0);
+
+	assert_int_equal(fl(&p, b, LXP_LOCK_SH | LXP_LOCK_UN), -LXP_EINVAL);
+	assert_int_equal(fl(&p, 99, 0), -LXP_EINVAL);
+	assert_int_equal(fl(&p, 99, LXP_LOCK_UN), -LXP_EBADF);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, b, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, e, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_clone_resource_sharing_flags(void **state)
 {
 	(void)state;
@@ -1799,6 +1849,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_file),
 		cmocka_unit_test(test_dup_and_fork_share_file_offset),
 		cmocka_unit_test(test_record_locks),
+		cmocka_unit_test(test_flock_locks),
 		cmocka_unit_test(test_clone_resource_sharing_flags),
 		cmocka_unit_test(test_eventfd_alias_survives_peer_close),
 		cmocka_unit_test(test_maximum_descriptor_aliases_keep_last_reference_live),

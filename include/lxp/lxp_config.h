@@ -259,8 +259,9 @@
 #if LXP_MAX_FDS < 3 || LXP_MAX_FDS > 1024
 #error "LXP_MAX_FDS must be in [3, 1024]"
 #endif
-/* fcntl record locks held at once, system-wide (32 bytes each); a full table fails a
- * new lock with ENOLCK. An sqlite connection holds at most three. */
+/* Advisory locks (fcntl record locks and flock) held at once, system-wide (32 bytes
+ * each); a full table fails a new lock with ENOLCK. An sqlite connection holds at most
+ * three record locks. */
 #ifndef LXP_MAX_LOCKS
 #define LXP_MAX_LOCKS 16
 #endif

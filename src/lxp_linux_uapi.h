@@ -77,6 +77,7 @@
 #define LXP_NR_geteuid32 201
 #define LXP_NR_getegid32 202
 #define LXP_NR_getdents 141
+#define LXP_NR_flock 143
 #define LXP_NR_getdents64 217
 #define LXP_NR_fcntl64 221
 #define LXP_NR_exit_group 248
@@ -323,6 +324,10 @@
 #define LXP_F_RDLCK 0
 #define LXP_F_WRLCK 1
 #define LXP_F_UNLCK 2
+#define LXP_LOCK_SH 1
+#define LXP_LOCK_EX 2
+#define LXP_LOCK_NB 4
+#define LXP_LOCK_UN 8
 #define LXP_WNOHANG 1
 #define LXP_WUNTRACED 2
 #define LXP_WCONTINUED 8

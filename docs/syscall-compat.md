@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 156 LXP_NR_* — 111 implemented, 28 benign-stub, 1 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -66,6 +66,7 @@ Surface: 155 LXP_NR_* — 110 implemented, 28 benign-stub, 1 refused-eopnotsupp,
 | 125 | mprotect | benign-stub | no-op (NOMMU: no page protection) |
 | 140 | _llseek | implemented |  |
 | 141 | getdents | implemented | 32-bit dirent (uClibc readdir) |
+| 143 | flock | implemented | owned by the open file description; a conflict fails with EWOULDBLOCK even without LOCK_NB |
 | 146 | writev | implemented |  |
 | 148 | fdatasync | implemented | same provider-backed durability path as fsync |
 | 154 | sched_setparam | run-loop-handled | keeps priority 0 |

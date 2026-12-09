@@ -122,7 +122,7 @@ int lxp_fd_close(lxp_proc_t *proc, int fd)
 	if (!ofd)
 		return -LXP_EBADF;
 	proc->files->fd[fd] = (lxp_fd_t){0};
-	lxp_lock_close(proc->files, ofd);
+	lxp_lock_close(proc->files, ofd, ofd->refs == 1);
 	if (--ofd->refs == 0) {
 		const lxp_file_ops_t *ops = lxp_vfs_ops(ofd);
 		if (ops && ops->close)

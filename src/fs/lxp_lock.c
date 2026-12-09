@@ -4,10 +4,11 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * Advisory record locks (fcntl) in one bounded table. As on Linux, a lock belongs to a
+ * Advisory locks in one bounded table. As on Linux, a record lock (fcntl) belongs to a
  * descriptor table (threads sharing one share its locks) and is dropped when that
- * table closes any descriptor of the file. A conflicting F_SETLKW does not wait: it
- * fails with EAGAIN like F_SETLK.
+ * table closes any descriptor of the file; a flock lock belongs to an open file
+ * description and is dropped at its last close. The two kinds never conflict. Nothing
+ * waits: a conflicting F_SETLKW, or flock without LOCK_NB, fails with EAGAIN.
  */
 #include "fs/lxp_lock.h"
 #include "fs/lxp_stat.h"
@@ -27,10 +28,10 @@
 
 struct lxp_lock {
 	int64_t start, end; /* inclusive; end LOCK_EOF reaches past any end of file */
-	const void *owner;  /* the lxp_files_t; NULL = free slot */
+	const void *owner;  /* the lxp_files_t, or the lxp_ofd_t of a flock; NULL = free */
 	uint32_t id;	    /* the file, within its descriptor kind */
 	int32_t pid;	    /* reported by F_GETLK */
-	uint8_t kind, type;
+	uint8_t kind, type, flock;
 };
 
 static struct lxp_lock g_locks[LXP_MAX_LOCKS];
@@ -56,7 +57,7 @@ static uint32_t lock_file(const lxp_ofd_t *f)
 /* Whether @p l is a lock on @p req's file, and (mine) held by @p req's owner. */
 static int lock_on(const struct lxp_lock *l, const struct lxp_lock *req, int mine)
 {
-	return l->owner && l->kind == req->kind && l->id == req->id &&
+	return l->owner && l->kind == req->kind && l->id == req->id && l->flock == req->flock &&
 	       (l->owner == req->owner) == mine;
 }
 
@@ -240,11 +241,44 @@ long lxp_lock_fcntl(lxp_proc_t *p, lxp_ofd_t *f, int cmd, uintptr_t arg)
 	return lxp_copy_to_guest(p, arg, &a, size) != 0 ? -LXP_EFAULT : 0;
 }
 
-void lxp_lock_close(const lxp_files_t *files, const lxp_ofd_t *f)
+/* As flock_lock_inode(): a held lock of the same type stays; one of the other type is
+ * dropped before the new one is tried, so a failed conversion leaves none. */
+long lxp_lock_flock(const lxp_ofd_t *f, int op)
 {
-	struct lxp_lock req = {.owner = files, .id = lock_file(f), .kind = f->kind};
+	struct lxp_lock req = {
+		.end = LOCK_EOF,
+		.owner = f,
+		.id = lock_file(f),
+		.kind = f->kind,
+		.type = op == LXP_LOCK_SH ? LXP_F_RDLCK : LXP_F_WRLCK,
+		.flock = 1,
+	};
+	for (int i = 0; i < LXP_MAX_LOCKS; i++) {
+		if (lock_on(&g_locks[i], &req, 1)) {
+			if (op != LXP_LOCK_UN && g_locks[i].type == req.type)
+				return 0;
+			g_locks[i].owner = NULL;
+		}
+	}
+	if (op == LXP_LOCK_UN)
+		return 0;
+	if (lock_conflict(&req))
+		return -LXP_EAGAIN;
+	struct lxp_lock *slot = lock_slot();
+	if (!slot)
+		return -LXP_ENOLCK;
+	*slot = req;
+	return 0;
+}
+
+void lxp_lock_close(const lxp_files_t *files, const lxp_ofd_t *f, int last)
+{
+	struct lxp_lock rec = {.owner = files, .id = lock_file(f), .kind = f->kind};
+	struct lxp_lock fl = rec;
+	fl.owner = f;
+	fl.flock = 1;
 	for (int i = 0; i < LXP_MAX_LOCKS; i++)
-		if (lock_on(&g_locks[i], &req, 1))
+		if (lock_on(&g_locks[i], &rec, 1) || (last && lock_on(&g_locks[i], &fl, 1)))
 			g_locks[i].owner = NULL;
 }
 

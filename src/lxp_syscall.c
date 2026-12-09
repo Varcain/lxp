@@ -103,6 +103,7 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_sysinfo] = {lxp_sys_sysinfo, 0},
 	[LXP_NR_fcntl] = {lxp_sys_fcntl, 0},
 	[LXP_NR_fcntl64] = {lxp_sys_fcntl, 0},
+	[LXP_NR_flock] = {lxp_sys_flock, 0},
 	[LXP_NR_getdents] = {lxp_sys_getdents, LXP_SYS_CLAMP_A2},
 	[LXP_NR_getdents64] = {lxp_sys_getdents64, LXP_SYS_CLAMP_A2},
 	[LXP_NR_statx] = {lxp_sys_statx, 0},
