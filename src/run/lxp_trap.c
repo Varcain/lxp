@@ -297,6 +297,11 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 	 * table + event_post, so it is coordinator-handled, not a plain dispatch case). */
 	if (nr == LXP_NR_futex || nr == LXP_NR_futex_time64) {
 		lxp_futex(f, proc, nr == LXP_NR_futex_time64);
+		/* A call that did not park is a signal boundary too: a lock retry loop on -EAGAIN
+		 * re-enters only futex, and must still take a latched SIGINT or SIGKILL. */
+		int psig = proc->wait.kind == LXP_WAIT_NONE ? lxp_pending_take(proc) : 0;
+		if (psig)
+			lxp_deliver_signal(f, proc, psig, (int32_t)f->r[0]);
 		return;
 	}
 	if (!(lxp_syscall_flags(nr) & LXP_SYS_FAST)) {

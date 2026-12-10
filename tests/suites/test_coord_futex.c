@@ -4,7 +4,8 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * Coordinator tests for futex co-runner detection and FUTEX_WAKE bookkeeping.
+ * Coordinator tests for futex co-runner detection, FUTEX_WAKE bookkeeping and signal delivery
+ * at a futex call that does not park.
  */
 #include <setjmp.h> /* cmocka ordering */
 #include <stdarg.h>
@@ -12,6 +13,9 @@
 
 #include <cmocka.h>
 
+#include "lxp_run_internal.h"
+#include "lxp_syscall.h"
+#include "signal/lxp_signal_policy.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_mock_engine.h"
@@ -229,6 +233,70 @@ static void test_futex_time64_ignores_nsec_padding(void **state)
 	assert_int_equal(p->wait.data.futex.deadline_us, 1 + 200000);
 }
 
+/* futex(2) @p op on @p word with value @p val, trapped as a guest svc; returns r0 after it. */
+static long trap_futex(lxp_proc_t *p, int op, uint32_t *word, uint32_t val, struct lxp_frame *f)
+{
+	memset(f, 0, sizeof(*f));
+	f->r[7] = LXP_NR_futex;
+	f->r[0] = (uint32_t)(uintptr_t)word;
+	f->r[1] = (uint32_t)op | 128; /* FUTEX_PRIVATE_FLAG */
+	f->r[2] = val;
+	lxp_trap_dispatch(f, p);
+	return (int32_t)f->r[0];
+}
+
+/* A lone wait returns -EAGAIN without parking, so a lock retry loop re-enters only futex: a
+ * latched SIGINT must still be taken there, or the loop can never be interrupted or killed. */
+static void test_futex_without_park_takes_pending_signal(void **state)
+{
+	(void)state;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	struct lxp_frame f;
+	m[0] = 5;
+	lxp_signal_latch(p, LXP_SIGINT);
+	(void)trap_futex(p, 0, m, 5, &f);
+	assert_int_equal(p->intent.kind, LXP_INTENT_EXIT);
+	assert_int_equal(p->exit_status, 128 + LXP_SIGINT);
+	assert_int_equal(p->pending_sigs, 0);
+	assert_int_equal(g_mock.park_prepare_calls, 1); /* parked for the coordinator's reap */
+}
+
+/* A caught signal enters its handler with the call's own result saved (-EAGAIN, WAKE's woken
+ * count); a wait that parks leaves the signal pending for the coordinator. */
+static void test_futex_without_park_runs_handler_with_result(void **state)
+{
+	(void)state;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	struct lxp_frame f;
+	p->sighand->handler[LXP_SIGUSR1] = 0x1234u;
+	p->sighand->restorer = 0x5678u;
+	m[0] = 5;
+	lxp_signal_latch(p, LXP_SIGUSR1);
+	assert_int_equal(trap_futex(p, 0, m, 5, &f), LXP_SIGUSR1);
+	assert_int_equal(f.r[15], 0x1234u);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, (uint32_t)-LXP_EAGAIN);
+
+	p->sig_blocked = 0; /* unblock SIGUSR1 again, as the handler's sigreturn would */
+	g_lxp_rt.slots[1].proc.alive = 1;
+	g_lxp_rt.slots[1].proc.wait.kind = LXP_WAIT_FUTEX;
+	g_lxp_rt.slots[1].proc.wait.data.futex.uaddr = (uintptr_t)m;
+	lxp_signal_latch(p, LXP_SIGUSR1);
+	assert_int_equal(trap_futex(p, 1, m, 1, &f), LXP_SIGUSR1); /* FUTEX_WAKE one */
+	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 1);
+
+	p->sig_blocked = 0;
+	lxp_proc_mm_put(&g_lxp_rt.slots[2].proc);
+	assert_int_equal(lxp_proc_mm_fork(&g_lxp_rt.slots[2].proc, p, LXP_CLONE_VM), 0);
+	g_lxp_rt.slots[2].proc.alive = 1; /* a co-runner: the wait now parks */
+	lxp_signal_latch(p, LXP_SIGUSR1);
+	(void)trap_futex(p, 0, m, 5, &f);
+	assert_int_equal(p->wait.kind, LXP_WAIT_FUTEX);
+	assert_true(p->pending_sigs & lxp_sig_bit(LXP_SIGUSR1));
+	assert_int_not_equal(f.r[15], 0x1234u);
+}
+
 int test_coord_futex_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -238,6 +306,9 @@ int test_coord_futex_run(void)
 		cmocka_unit_test_setup(test_futex_wait_alone_without_parking, reset_state),
 		cmocka_unit_test_setup(test_futex_timed_wait_alone_times_out, reset_state),
 		cmocka_unit_test_setup(test_futex_time64_ignores_nsec_padding, reset_state),
+		cmocka_unit_test_setup(test_futex_without_park_takes_pending_signal, reset_state),
+		cmocka_unit_test_setup(test_futex_without_park_runs_handler_with_result,
+				       reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: futex", tests, NULL, NULL);
 }
