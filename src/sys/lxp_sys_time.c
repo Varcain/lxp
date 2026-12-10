@@ -110,6 +110,33 @@ long lxp_sys_clock_gettime64(lxp_proc_t *proc, const long a[6])
 	return lxp_copy_to_guest(proc, (uintptr_t)a[1], ts, sizeof(ts)) != 0 ? -LXP_EFAULT : 0;
 }
 
+/* (clockid, struct timespec*) — 32-bit time_t. Every served clock reports 1 ns, the
+ * Linux high-resolution answer; a NULL res only checks the id. */
+long lxp_sys_clock_getres(lxp_proc_t *proc, const long a[6])
+{
+	uint64_t sec;
+	uint32_t nsec;
+	if (now_sec_nsec((int)a[0], &sec, &nsec) != 0)
+		return -LXP_EINVAL;
+	const int32_t res[2] = {0, 1};
+	if (a[1] && lxp_copy_to_guest(proc, (uintptr_t)a[1], res, sizeof(res)) != 0)
+		return -LXP_EFAULT;
+	return 0;
+}
+
+/* (clockid, struct __kernel_timespec*) — 64-bit */
+long lxp_sys_clock_getres_time64(lxp_proc_t *proc, const long a[6])
+{
+	uint64_t sec;
+	uint32_t nsec;
+	if (now_sec_nsec((int)a[0], &sec, &nsec) != 0)
+		return -LXP_EINVAL;
+	const int64_t res[2] = {0, 1};
+	if (a[1] && lxp_copy_to_guest(proc, (uintptr_t)a[1], res, sizeof(res)) != 0)
+		return -LXP_EFAULT;
+	return 0;
+}
+
 /* (struct timeval*, tz) */
 long lxp_sys_gettimeofday(lxp_proc_t *proc, const long a[6])
 {

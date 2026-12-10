@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 156 LXP_NR_* — 112 implemented, 28 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 158 LXP_NR_* — 114 implemented, 28 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -117,6 +117,7 @@ Surface: 156 LXP_NR_* — 112 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
 | 263 | clock_gettime | implemented | 32-bit time_t; REALTIME, REALTIME_COARSE and TAI read the wall clock, the monotonic, boottime and CPU-time ids uptime, other ids EINVAL |
+| 264 | clock_getres | implemented | 32-bit time_t; 1 ns for the clock_gettime ids, other ids EINVAL |
 | 265 | clock_nanosleep | implemented | parks via the run loop |
 | 266 | statfs64 | implemented | provider-backed mounted-volume capacity; synthetic local namespaces |
 | 267 | fstatfs64 | implemented | provider-backed mounted-volume capacity; validates descriptor |
@@ -161,6 +162,7 @@ Surface: 156 LXP_NR_* — 112 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 397 | statx | implemented | mask arg ignored |
 | 403 | clock_gettime64 | implemented | 64-bit time_t; clock ids as clock_gettime |
 | 404 | clock_settime64 | implemented | CLOCK_REALTIME only |
+| 406 | clock_getres_time64 | implemented | 64-bit time_t; as clock_getres |
 | 407 | clock_nanosleep_time64 | implemented | parks via the run loop |
 | 412 | utimensat_time64 | benign-stub | times not tracked |
 | 413 | pselect6_time64 | implemented | one fd_set word (fds below 32); sigmask not applied |

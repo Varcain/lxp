@@ -1381,6 +1381,42 @@ static void test_conf_clock_ids(void **state)
 	}
 }
 
+/* clock_getres reports 1 ns for every id clock_gettime serves, -EINVAL with nothing written
+ * for the rest, accepts a NULL res and faults a bad pointer. uClibc's
+ * pthread_condattr_setclock probes it before it accepts CLOCK_MONOTONIC. */
+static void test_conf_clock_getres(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	int64_t *ts64 = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	int32_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	const long u64 = (long)(uintptr_t)ts64, u32 = (long)(uintptr_t)ts;
+	static const long good[] = {0, 1, 2, 3, 4, 5, 6, 7, 11};
+	for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+		ts64[0] = ts64[1] = ts[0] = ts[1] = 7;
+		assert_int_equal(SC(&p, LXP_NR_clock_getres_time64, good[i], u64, 0, 0, 0, 0), 0);
+		assert_int_equal(SC(&p, LXP_NR_clock_getres, good[i], u32, 0, 0, 0, 0), 0);
+		assert_true(ts64[0] == 0 && ts64[1] == 1 && ts[0] == 0 && ts[1] == 1);
+		assert_int_equal(SC(&p, LXP_NR_clock_getres_time64, good[i], 0, 0, 0, 0, 0), 0);
+		assert_int_equal(SC(&p, LXP_NR_clock_getres, good[i], 0, 0, 0, 0, 0), 0);
+	}
+	static const long bad[] = {8, 9, 10, 12, -1};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		ts64[0] = ts64[1] = ts[0] = ts[1] = 7;
+		assert_int_equal(SC(&p, LXP_NR_clock_getres_time64, bad[i], u64, 0, 0, 0, 0),
+				 -LXP_EINVAL);
+		assert_int_equal(SC(&p, LXP_NR_clock_getres, bad[i], u32, 0, 0, 0, 0), -LXP_EINVAL);
+		assert_true(ts64[0] == 7 && ts64[1] == 7 && ts[0] == 7 && ts[1] == 7);
+		assert_int_equal(SC(&p, LXP_NR_clock_getres_time64, bad[i], 0, 0, 0, 0, 0),
+				 -LXP_EINVAL);
+		assert_int_equal(SC(&p, LXP_NR_clock_getres, bad[i], 0, 0, 0, 0, 0), -LXP_EINVAL);
+	}
+	const long badp = (long)(uintptr_t)lxp_conf_bad_ptr(fx);
+	assert_int_equal(SC(&p, LXP_NR_clock_getres_time64, 1, badp, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, LXP_NR_clock_getres, 1, badp, 0, 0, 0, 0), -LXP_EFAULT);
+}
+
 /* Linux priority ranges: 1..99 for the real-time policies, 0 for the rest; an unknown
  * policy is -EINVAL. */
 static void test_conf_sched_priority_range(void **state)
@@ -1866,6 +1902,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
 		cmocka_unit_test(test_conf_clock_ids),
+		cmocka_unit_test(test_conf_clock_getres),
 		cmocka_unit_test(test_conf_sched_priority_range),
 		cmocka_unit_test(test_conf_identity),
 		cmocka_unit_test(test_conf_signal),
