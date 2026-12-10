@@ -36,7 +36,7 @@ ioctl	implemented
 ftruncate64	implemented
 eventfd2	implemented	curl threaded-resolver wakeup
 brk	implemented
-mmap2	implemented	arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook
+mmap2	implemented	arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files
 munmap	implemented	exact arena-backed live extents (partial unmap EINVAL); zero-copy/device maps are no-op
 fstat64	implemented
 stat64	implemented

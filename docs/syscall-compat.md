@@ -88,7 +88,7 @@ Surface: 158 LXP_NR_* — 114 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 183 | getcwd | implemented |  |
 | 190 | vfork | run-loop-handled | parent parks until the child execs/exits |
 | 191 | ugetrlimit | benign-stub | getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL) |
-| 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook |
+| 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files |
 | 194 | ftruncate64 | implemented |  |
 | 195 | stat64 | implemented |  |
 | 196 | lstat64 | implemented |  |
