@@ -51,7 +51,8 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
 	if (restartable)
 		ret = -LXP_EINTR;
 	struct lxp_signal_delivery delivery;
-	enum lxp_signal_action action = lxp_signal_prepare(proc, sig, &delivery);
+	enum lxp_signal_action action =
+		lxp_signal_prepare(proc, sig, g_lxp_rt.slots[slot].resume.sp, &delivery);
 	if (action == LXP_SIGNAL_IGNORE) {
 		(void)lxp_coordinator_complete_slot(
 			lxp_slot_ref_at(slot),

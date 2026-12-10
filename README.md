@@ -90,8 +90,14 @@ space:
   the bundled deterministic QEMU provider is explicitly development-only.
 - **Even signals swap the GOT.** A handler is itself a `{entry, GOT}` descriptor that may live
   in a different module (say libpthread) than the interrupted code, so delivery dereferences
-  it and swaps r9 to the handler's GOT, restoring it at `sigreturn` — and the signal frame is
-  built on the guest's own stack, since there's no kernel stack to borrow.
+  it and swaps r9 to the handler's GOT, restoring it at `sigreturn`. The handler runs on the
+  guest's own stack, but the interrupted context is saved host-side. A handler may leave by
+  `longjmp`: its saved context is dropped once the thread takes a signal at or above the stack
+  pointer the handler interrupted, or returns from a signal above it. The rule relies on
+  `sigaltstack` not being implemented, so a handler always runs on the stack it interrupted;
+  alternate signal stacks would have to compare against the handler's entry stack pointer
+  instead. A handler that switches stacks, or that issues a syscall at exactly its entry stack
+  pointer and takes a nested signal there, is not supported.
 
 Guest-facing structs use fixed-width types, so the 32-bit-target ABI is byte-identical on a
 64-bit host — the whole syscall layer is unit-tested natively, no emulator required.

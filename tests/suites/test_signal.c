@@ -285,6 +285,7 @@ static void test_nested_delivery_restores_lifo(void **st)
 	f.r[14] = 0x2000;
 	f.r[15] = 0x1000;
 	f.xpsr = 0x21000000u;
+	f.r[13] = 0x20001000u;
 	g_lxp_sig_save[0].depth = 0;
 
 	lxp_deliver_signal(&f, &p, SIG_CUSTOM, 77);
@@ -297,6 +298,7 @@ static void test_nested_delivery_restores_lifo(void **st)
 	f.r[12] = 0xcccc;
 	f.r[14] = 0xbeef0001;
 	f.r[15] = 0xdead0100;
+	f.r[13] = 0x20000f00u; /* the handler's own frames sit below its entry SP */
 	f.xpsr = 0x61000000u;
 	for (int i = 0; i < 32; i++)
 		fp.s[i] = 0x20000000u + (uint32_t)i;
@@ -321,6 +323,7 @@ static void test_nested_delivery_restores_lifo(void **st)
 	assert_true(lxp_sig_blocked(&p, SIG_CUSTOM));
 	assert_false(lxp_sig_blocked(&p, SIG_NESTED));
 
+	f.r[13] = 0x20001000u; /* the outer restorer runs at the outer entry SP */
 	lxp_sig_restore(&f, &p);
 	assert_int_equal(g_lxp_sig_save[0].depth, 0);
 	assert_int_equal(f.r[0], 77);
@@ -352,16 +355,19 @@ static void test_nested_sigsuspend_mask_restore(void **st)
 
 	struct lxp_frame f;
 	memset(&f, 0, sizeof(f));
+	f.r[13] = 0x20001000u;
 	g_lxp_sig_save[0].depth = 0;
 	lxp_deliver_signal(&f, &p, SIG_CUSTOM, -LXP_EINTR);
 	assert_int_equal(p.sigsuspend_active, 0);
 	assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask, before_suspend);
 	assert_int_equal(p.sig_blocked, wait_mask | lxp_sig_bit(SIG_CUSTOM));
 
+	f.r[13] = 0x20000f00u;
 	lxp_deliver_signal(&f, &p, SIG_NESTED, 0);
 	assert_int_equal(g_lxp_sig_save[0].frame[1].saved_mask, wait_mask | lxp_sig_bit(SIG_CUSTOM));
 	lxp_sig_restore(&f, &p);
 	assert_int_equal(p.sig_blocked, wait_mask | lxp_sig_bit(SIG_CUSTOM));
+	f.r[13] = 0x20001000u;
 	lxp_sig_restore(&f, &p);
 	assert_int_equal(p.sig_blocked, before_suspend);
 }
@@ -385,10 +391,12 @@ static void test_signal_depth_overflow_is_contained(void **st)
 		 * that legitimate recursive-delivery path without requiring one unique
 		 * signal number for every configurable stack level. */
 		p.sig_blocked &= ~lxp_sig_bit(SIG_CUSTOM);
+		f.r[13] = 0x20001000u - i * 0x100u; /* each handler nests deeper */
 		lxp_deliver_signal(&f, &p, SIG_CUSTOM, 0);
 	}
 	uint32_t oldest_pc = g_lxp_sig_save[0].frame[0].pc;
 	p.sig_blocked &= ~lxp_sig_bit(SIG_CUSTOM);
+	f.r[13] -= 0x100u;
 	lxp_deliver_signal(&f, &p, SIG_CUSTOM, 0);
 
 	assert_int_equal(g_lxp_sig_save[0].depth, LXP_SIGNAL_NEST_MAX);
@@ -433,6 +441,91 @@ static void test_deliver_masks_signal(void **st)
 	assert_true(lxp_sig_blocked(&p, SIG_CUSTOM));
 }
 
+/* LinuxThreads' timed wait leaves its restart handler by siglongjmp, so the
+ * handler never reaches rt_sigreturn, and every early wake arrives at the same
+ * stack pointer. The abandoned frames must not use up the nesting bound. */
+static void test_longjmp_frames_do_not_accumulate(void **st)
+{
+	(void)st;
+	lxp_proc_t p;
+	setup_signal_proc(&p);
+	p.sighand->handler[SIG_CUSTOM] = 0xdead0000;
+	p.sighand->restorer = 0xbeef0000;
+	struct lxp_frame f;
+	memset(&f, 0, sizeof(f));
+	g_lxp_sig_save[0].depth = 0;
+	g_park_calls = 0;
+	for (unsigned i = 0; i < LXP_SIGNAL_NEST_MAX + 2u; i++) {
+		f.r[13] = 0x20001000u;
+		f.r[15] = 0x1000u;
+		f.xpsr = 0;
+		lxp_deliver_signal(&f, &p, SIG_CUSTOM, -LXP_EINTR);
+		assert_int_equal(f.r[15], 0xdead0000u); /* the handler runs */
+		p.sig_blocked = 0;			/* siglongjmp restored the mask */
+	}
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal(g_park_calls, 0);
+	assert_int_equal(p.intent.kind, LXP_INTENT_NONE);
+}
+
+/* A nested handler leaves by longjmp into the outer handler, which then
+ * returns: its rt_sigreturn must restore the outer interrupted context. */
+static void test_sigreturn_skips_frames_left_by_longjmp(void **st)
+{
+	(void)st;
+	lxp_proc_t p;
+	setup_signal_proc(&p);
+	p.sighand->handler[SIG_CUSTOM] = 0xdead0000;
+	p.sighand->handler[SIG_NESTED] = 0xcafe0000;
+	p.sighand->restorer = 0xbeef0000;
+	struct lxp_frame f;
+	memset(&f, 0, sizeof(f));
+	g_lxp_sig_save[0].depth = 0;
+	f.r[13] = 0x20001000u;
+	f.r[15] = 0x1000u;
+	lxp_deliver_signal(&f, &p, SIG_CUSTOM, 7);
+	f.r[13] = 0x20000f00u; /* a syscall inside the outer handler */
+	f.r[15] = 0xdead0100u;
+	lxp_deliver_signal(&f, &p, SIG_NESTED, 0);
+	assert_int_equal(g_lxp_sig_save[0].depth, 2);
+
+	f.r[13] = 0x20001000u; /* the outer restorer runs at the outer entry SP */
+	lxp_sig_restore(&f, &p);
+	assert_int_equal(f.r[15], 0x1000u);
+	assert_int_equal(f.r[0], 7u);
+	assert_int_equal(g_lxp_sig_save[0].depth, 0);
+}
+
+/* A nested handler and then its outer handler are both left by siglongjmp.
+ * The next signal at the outer stack pointer finds two dead frames. */
+static void test_longjmp_out_of_nested_handlers(void **st)
+{
+	(void)st;
+	lxp_proc_t p;
+	setup_signal_proc(&p);
+	p.sighand->handler[SIG_CUSTOM] = 0xdead0000;
+	p.sighand->handler[SIG_NESTED] = 0xcafe0000;
+	p.sighand->restorer = 0xbeef0000;
+	struct lxp_frame f;
+	memset(&f, 0, sizeof(f));
+	g_lxp_sig_save[0].depth = 0;
+	g_park_calls = 0;
+	f.r[13] = 0x20001000u;
+	f.r[15] = 0x1000u;
+	lxp_deliver_signal(&f, &p, SIG_CUSTOM, 7);
+	f.r[13] = 0x20000f00u;
+	lxp_deliver_signal(&f, &p, SIG_NESTED, 0);
+	assert_int_equal(g_lxp_sig_save[0].depth, 2);
+
+	p.sig_blocked = 0; /* siglongjmp out of both handlers */
+	f.r[13] = 0x20001000u;
+	f.r[15] = 0x1000u;
+	lxp_deliver_signal(&f, &p, SIG_CUSTOM, 0);
+	assert_int_equal(f.r[15], 0xdead0000u);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal(g_park_calls, 0);
+}
+
 int test_signal_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -450,6 +543,9 @@ int test_signal_run(void)
 		cmocka_unit_test(test_nested_delivery_restores_lifo),
 		cmocka_unit_test(test_nested_sigsuspend_mask_restore),
 		cmocka_unit_test(test_signal_depth_overflow_is_contained),
+		cmocka_unit_test(test_longjmp_frames_do_not_accumulate),
+		cmocka_unit_test(test_sigreturn_skips_frames_left_by_longjmp),
+		cmocka_unit_test(test_longjmp_out_of_nested_handlers),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -125,7 +125,7 @@
 
 /* Host-owned signal contexts retained per guest thread. Different signals may
  * interrupt an active handler, so one save area is not sufficient. Keep the
- * default at two levels: it covers one nested handler while adding about 2.2K
+ * default at two levels: it covers one nested handler while adding about 2.3K
  * across twelve slots when full VFP state is enabled.
  * A target with more deterministic RAM may raise this bound. Exceeding it
  * terminates only the affected guest instead of overwriting an older frame. */

@@ -49,16 +49,21 @@ int lxp_resolve_handler(const lxp_proc_t *proc, int sig, uintptr_t *entry, uint3
  * signal that wakes rt_sigsuspend, the frame must restore the mask from before
  * the suspend, not the temporary wait mask. Consume that association here so a
  * signal nested inside the handler restores only its own entry mask. */
-struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig)
+struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig, uint32_t sp)
 {
 	int slot = lxp_slot_of(proc);
 	if (slot < 0 || slot >= LXP_NSLOT)
 		return NULL;
 	struct sig_save_stack_s *stack = &g_lxp_sig_save[slot];
+	/* A handler left by longjmp never reaches rt_sigreturn. It ran below the SP
+	 * it interrupted, so a signal taken at or above that SP finds its frame dead. */
+	while (stack->depth && stack->frame[stack->depth - 1u].sp <= sp)
+		stack->depth--;
 	if (stack->depth >= LXP_SIGNAL_NEST_MAX)
 		return NULL;
 
 	struct sig_save_s *sv = &stack->frame[stack->depth++];
+	sv->sp = sp;
 	if (proc->sigsuspend_active) {
 		sv->saved_mask = proc->sigsuspend_saved_mask;
 		proc->sigsuspend_active = 0;
@@ -74,7 +79,7 @@ struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig)
 /* Resolve one disposition before choosing the live-frame or parked-frame
  * delivery mechanism. This is the sole owner of ignore/default/handler-fault
  * semantics; callers retain only their different host-context transitions. */
-enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig,
+enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig, uint32_t sp,
 					  struct lxp_signal_delivery *delivery)
 {
 	if (!proc || !delivery || sig < 1 || sig >= LXP_NSIG)
@@ -94,7 +99,7 @@ enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig,
 		lxp_signal_terminate(proc, LXP_SIGSEGV, LXP_EXIT_REASON_MEMORY_FAULT, 0, handler);
 		return LXP_SIGNAL_TERMINATE;
 	}
-	delivery->save = lxp_sig_save_push(proc, sig);
+	delivery->save = lxp_sig_save_push(proc, sig, sp);
 	if (!delivery->save) {
 		lxp_signal_terminate(proc, LXP_SIGSEGV, LXP_EXIT_REASON_SIGNAL_DEPTH, 0, 0);
 		return LXP_SIGNAL_TERMINATE;
@@ -119,7 +124,7 @@ void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret
 		return;
 	}
 	struct lxp_signal_delivery delivery;
-	enum lxp_signal_action action = lxp_signal_prepare(proc, sig, &delivery);
+	enum lxp_signal_action action = lxp_signal_prepare(proc, sig, f->r[13], &delivery);
 	/* Job-control stop taken by a running proc at a syscall boundary. Save the
 	 * completed syscall result, redirect this frame to the persistent park entry,
 	 * and publish a typed stop event; the coordinator owns the native suspend and
@@ -178,6 +183,10 @@ void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc)
 	if (slot < 0 || slot >= LXP_NSLOT)
 		return;
 	struct sig_save_stack_s *stack = &g_lxp_sig_save[slot];
+	/* The restorer runs at its handler's entry SP; frames below that SP belong
+	 * to nested handlers that were left by longjmp. */
+	while (stack->depth && stack->frame[stack->depth - 1u].sp < f->r[13])
+		stack->depth--;
 	if (stack->depth == 0)
 		return;
 	struct sig_save_s *sv = &stack->frame[stack->depth - 1u];

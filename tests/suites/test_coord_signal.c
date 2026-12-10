@@ -1234,6 +1234,72 @@ static void test_sigaction_refuses_sigkill_and_sigstop(void **state)
 	assert_int_equal(p->sighand->handler[LXP_SIGTERM], 0x1234u);
 }
 
+/* Park slot 0 in a timed wait whose svc runs at @p sp. */
+static void park_timer_wait_at(lxp_proc_t *proc, uint32_t sp)
+{
+	g_lxp_rt.slots[0].resume.sp = sp;
+	g_lxp_rt.slots[0].resume.pc = 0x2221u;
+	assert_int_equal(lxp_wait_begin(proc,
+					&(lxp_wait_t){
+						.kind = LXP_WAIT_TIMER,
+						.data.timer.deadline_us = 300000000u,
+					}),
+			 LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+}
+
+/* A LinuxThreads timed wait leaves the restart handler by siglongjmp and parks
+ * again at the same stack pointer. Repeated early wakes must not run out of
+ * signal frames, while a handler that parks deeper keeps the outer frame. */
+static void test_parked_longjmp_frames_do_not_accumulate(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGUSR1] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	for (unsigned i = 0; i < LXP_SIGNAL_NEST_MAX + 2u; i++) {
+		park_timer_wait_at(proc, 0x20008000u);
+		lxp_signal_latch(proc, LXP_SIGUSR1);
+		struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+		assert_true(scan.progress);
+		assert_int_equal(proc->intent.kind, LXP_INTENT_NONE);
+		assert_int_equal(g_lxp_rt.slots[0].resume.pc, 0x1235u); /* in the handler */
+		proc->sig_blocked = 0; /* siglongjmp restored the mask */
+	}
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+
+	proc->sighand->handler[LXP_SIGUSR2] = 0x4444u;
+	proc->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
+	park_timer_wait_at(proc, 0x20007f00u);
+	lxp_signal_latch(proc, LXP_SIGUSR2);
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(g_lxp_sig_save[0].depth, 2);
+}
+
+/* The handler entered from a parked wait returns at the parked stack pointer,
+ * and rt_sigreturn restores the parked context. */
+static void test_parked_handler_returns_to_parked_context(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGUSR1] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	park_timer_wait_at(proc, 0x20008000u);
+	lxp_signal_latch(proc, LXP_SIGUSR1);
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+
+	struct lxp_frame f = {0};
+	f.r[13] = 0x20008000u;
+	lxp_sig_restore(&f, proc);
+	assert_int_equal(f.r[15], 0x2220u); /* the parked pc, Thumb bit cleared */
+	assert_int_equal(g_lxp_sig_save[0].depth, 0);
+}
+
 int test_coord_signal_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1254,6 +1320,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_interrupted_read_without_sa_restart_is_eintr,
 				       reset_state),
 		cmocka_unit_test_setup(test_sa_restart_does_not_restart_a_sleep, reset_state),
+		cmocka_unit_test_setup(test_parked_longjmp_frames_do_not_accumulate, reset_state),
+		cmocka_unit_test_setup(test_parked_handler_returns_to_parked_context, reset_state),
 		cmocka_unit_test_setup(
 			test_blocked_caught_sigcont_resumes_boundary_but_stays_pending,
 			reset_state),

@@ -19,9 +19,9 @@
 
 /* Context saved at signal delivery and restored at rt_sigreturn. */
 struct sig_save_s {
-	/* r7 too: the sa_restorer stub loads rt_sigreturn's number into it. It fills the
-	 * padding before saved_mask, so the frame keeps its size. */
+	/* r7 too: the sa_restorer stub loads rt_sigreturn's number into it. */
 	uint32_t r0, r1, r2, r3, r7, r9, r12, lr, pc, xpsr;
+	uint32_t sp;	     /* the interrupted SP, which is also the handler's entry SP */
 	uint64_t saved_mask; /* mask restored when this specific handler returns */
 #if LXP_ENABLE_FPU_CONTEXT
 	/* A signal handler may freely use VFP registers. Preserve the interrupted
@@ -63,8 +63,8 @@ void lxp_park_frame(struct lxp_frame *f,
 /* ---- signal delivery (lxp_signal.c) ---------------------------------------- */
 int lxp_resolve_handler(const lxp_proc_t *proc, int sig, uintptr_t *entry, uint32_t *got,
 		    uintptr_t *restorer);
-struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig);
-enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig,
+struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig, uint32_t sp);
+enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig, uint32_t sp,
 					  struct lxp_signal_delivery *delivery);
 void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret);
 void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc);
