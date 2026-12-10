@@ -37,7 +37,7 @@
 struct sock_open {
 	uint8_t used;
 	uint8_t connecting;  /* a non-blocking connect is in flight */
-	uint8_t type;	     /* lxp_sock_type_t: STREAM / DGRAM / RAW (for sendmsg gathering) */
+	uint8_t type;	     /* lxp_sock_type_t: STREAM / DGRAM / RAW; SO_TYPE, sendmsg gathering */
 	uint16_t oflags;     /* guest fd status flags (O_NONBLOCK gates parking) */
 	uintptr_t rx_src;    /* parked recvfrom: user sockaddr* to fill (0 => recv) */
 	uintptr_t rx_srclen; /* parked recvfrom: user socklen_t* */
@@ -323,6 +323,7 @@ static long do_accept(lxp_proc_t *p, struct sock_open *lo, void *uaddr, void *ua
 		return lxp_net_errno_from_err(r);
 	}
 	co->used = 1;
+	co->type = lo->type;
 	if (flags & LXP_SOCK_NONBLOCK)
 		co->oflags |= LXP_O_NONBLOCK;
 	if (uaddr) {
@@ -517,7 +518,9 @@ long lxp_sock_getsockopt(lxp_proc_t *p, int oi, int level, int optname, void *uv
 	if (!uval || !ulen || lxp_guest_get_u32(p, (uintptr_t)ulen, &cap) != 0)
 		return -LXP_EFAULT;
 	int val = 0;
-	if (level == LXP_SOL_SOCKET && optname == LXP_SO_ERROR) {
+	if (level == LXP_SOL_SOCKET && optname == LXP_SO_TYPE) {
+		val = o->type; /* the socket(2) type without SOCK_NONBLOCK / SOCK_CLOEXEC */
+	} else if (level == LXP_SOL_SOCKET && optname == LXP_SO_ERROR) {
 		int se = g_lxp_net_ops->sock_get_error(o->sock);
 		/* A non-blocking connect learns its result here. */
 		val = (int)(o->connecting ? -connect_errno(se)

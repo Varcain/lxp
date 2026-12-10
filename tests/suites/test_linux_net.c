@@ -124,6 +124,18 @@ static int host_listen(int *port)
 	return ls;
 }
 
+/* getsockopt(SOL_SOCKET, SO_TYPE) on guest @p fd. */
+static int sock_type(lxp_proc_t *p, long fd)
+{
+	int v = -1;
+	uint32_t len = sizeof(v);
+	assert_int_equal(lxp_syscall(p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, LXP_SO_TYPE,
+				     (long)(uintptr_t)&v, (long)(uintptr_t)&len, 0),
+			 0);
+	assert_int_equal(len, sizeof(v));
+	return v;
+}
+
 static void guest_addr(lxp_sockaddr_in *a, int port)
 {
 	memset(a, 0, sizeof(*a));
@@ -133,6 +145,34 @@ static void guest_addr(lxp_sockaddr_in *a, int port)
 }
 
 /* ---- tests ----------------------------------------------------------------- */
+
+/* SO_TYPE reports the socket(2) type without the SOCK_NONBLOCK / SOCK_CLOEXEC bits;
+ * the same option number at another level is not SO_TYPE. */
+static void test_net_so_type(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+
+	long st = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET,
+			      LXP_SOCK_STREAM | LXP_SOCK_NONBLOCK | LXP_SOCK_CLOEXEC, 0, 0, 0, 0);
+	assert_true(st >= 3);
+	assert_int_equal(sock_type(&p, st), LXP_SOCK_STREAM);
+	long dg = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_DGRAM, 0, 0, 0, 0);
+	assert_true(dg >= 3);
+	assert_int_equal(sock_type(&p, dg), LXP_SOCK_DGRAM);
+
+	int v = -1;
+	uint32_t len = sizeof(v);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getsockopt, st, LXP_IPPROTO_TCP, LXP_SO_TYPE,
+				     (long)(uintptr_t)&v, (long)(uintptr_t)&len, 0),
+			 0);
+	assert_int_equal(v, 0);
+
+	lxp_syscall(&p, LXP_NR_close, dg, 0, 0, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, st, 0, 0, 0, 0, 0);
+}
 
 static void test_net_socket_open_stat(void **state)
 {
@@ -630,6 +670,8 @@ static void test_net_server_accept(void **state)
 	assert_true(cfd >= 3);
 	assert_int_equal(lxp_fd_kind(&p, cfd), LXP_FD_SOCKET);
 	assert_int_equal(pa.sin_family, LXP_AF_INET);
+	assert_int_equal(sock_type(&p, ls), LXP_SOCK_STREAM);
+	assert_int_equal(sock_type(&p, cfd), LXP_SOCK_STREAM);
 
 	/* host -> guest over the accepted fd */
 	assert_int_equal((int)send(hc, "ping", 4, 0), 4);
@@ -827,6 +869,7 @@ int test_linux_net_run(void)
 		cmocka_unit_test(test_net_ifconfig),
 		cmocka_unit_test(test_net_raw_socket),
 		cmocka_unit_test(test_net_server_accept),
+		cmocka_unit_test(test_net_so_type),
 		cmocka_unit_test(test_net_accept_rejects_blocking_provider),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
