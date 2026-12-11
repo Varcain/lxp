@@ -153,7 +153,9 @@
 #ifndef LXP_PROG_ARENA_SIZE
 #define LXP_PROG_ARENA_SIZE 0x18000u /* 96K program heap */
 #endif
-/* A dynamic proc's shared arena: every loaded .so's RW segment + brk/mmap heap. */
+/* A dynamic proc's shared arena: every loaded .so's RW segment + brk/mmap heap. With
+ * pool classes (lxp/ports/cortex_m.h) it must be at least the largest pool; keep it
+ * equal, because it sizes every arena's mapping table below. */
 #ifndef LXP_DYN_POOL_SIZE
 #define LXP_DYN_POOL_SIZE 0x80000u /* 512K */
 #endif

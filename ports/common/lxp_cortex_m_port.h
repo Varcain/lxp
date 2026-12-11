@@ -21,6 +21,59 @@
 /* The `.common` of the one port linked into the image; the port defines it. */
 extern const lxp_cortex_m_port_common_t *const g_lxp_cortex_m_port_common;
 
+/* Region @p ridx's dynamic pool in @p c and its size: the pool classes carved in order
+ * from dynamic_pools, or base + ridx * LXP_DYN_POOL_SIZE without a class table. */
+static inline uint8_t *lxp_cortex_m_pool_at(const lxp_cortex_m_port_common_t *c, int ridx,
+					    size_t *size)
+{
+	uint8_t *base = c->dynamic_pools;
+	size_t pool = LXP_DYN_POOL_SIZE, index = (size_t)ridx;
+	for (size_t i = 0; i < c->pool_class_count; i++) {
+		pool = c->pool_classes[i].size;
+		if (index < c->pool_classes[i].count)
+			break;
+		base += pool * c->pool_classes[i].count;
+		index -= c->pool_classes[i].count;
+	}
+	if (size)
+		*size = pool;
+	return base + index * pool;
+}
+
+/* 1 when @p c's dynamic pools are laid out validly, else 0. A class table must list
+ * power-of-two sizes from 32 bytes to LXP_DYN_POOL_SIZE, strictly decreasing, with
+ * non-zero counts summing to LXP_NREG, on a base aligned to the first size. Without
+ * a table the stride must be LXP_DYN_POOL_SIZE and the count at least LXP_NREG. Either
+ * way the pools must not overlap the program regions. */
+static inline int lxp_cortex_m_pools_valid(const lxp_cortex_m_port_common_t *c)
+{
+	size_t bytes = (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
+	if (c->pool_class_count) {
+		if (!c->pool_classes)
+			return 0;
+		size_t regions = 0, previous = SIZE_MAX;
+		bytes = 0;
+		for (size_t i = 0; i < c->pool_class_count; i++) {
+			size_t size = c->pool_classes[i].size, count = c->pool_classes[i].count;
+			if (size < 32u || size > LXP_DYN_POOL_SIZE || (size & (size - 1u)) != 0u ||
+			    size >= previous || count == 0u || count > LXP_NREG)
+				return 0;
+			previous = size;
+			regions += count;
+			bytes += size * count;
+		}
+		if (regions != LXP_NREG ||
+		    ((uintptr_t)c->dynamic_pools & (c->pool_classes[0].size - 1u)) != 0u)
+			return 0;
+	} else if (c->dynamic_pool_stride != LXP_DYN_POOL_SIZE ||
+		   c->dynamic_pool_count < LXP_NREG) {
+		return 0;
+	}
+	return c->dynamic_pools && !lxp_range_overlaps((uintptr_t)c->program_regions,
+						       (size_t)LXP_NREG * LXP_PROG_REGION_SIZE,
+						       (uintptr_t)c->dynamic_pools, bytes);
+}
+
 /* 1 when the common configuration is complete and consistent, else 0. */
 int lxp_cortex_m_port_config_valid(void);
 /* Read the cache geometry: LXP_OK, or LXP_ERR_NOT_SUPPORTED for a cache hierarchy

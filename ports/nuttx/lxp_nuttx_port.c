@@ -1283,6 +1283,7 @@ static int nuttx_port_config_valid(void)
 	const size_t program_bytes = (size_t)LXP_NREG * LXP_PROG_REGION_SIZE;
 	const size_t dynamic_bytes = (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
 	if (!lxp_cortex_m_port_config_valid() ||
+	    PORT_CONFIG.common.pool_class_count != 0u || /* pools are LXP_DYN_POOL_SIZE here */
 	    !PORT_CONFIG.common.thread_list || !PORT_CONFIG.slot_stacks ||
 	    PORT_CONFIG.slot_stack_stride < PORT_CONFIG.slot_stack_size ||
 	    PORT_CONFIG.slot_stack_size < 1024u || PORT_CONFIG.slot_stack_count < LXP_NSLOT ||

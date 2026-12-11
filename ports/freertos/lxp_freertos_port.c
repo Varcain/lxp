@@ -46,7 +46,6 @@
 #define TRAMP_STORAGE_WORDS 256u	  /* 768-byte stack + 256-byte resume handoff */
 #define GUEST_SCHED_STACK_WORDS 128u /* measured peak: 33 words under QEMU M9 stress */
 #define PORT_CONFIG g_lxp_freertos_port_config
-#define dyn_pools ((uint8_t (*)[LXP_DYN_POOL_SIZE])(void *)PORT_CONFIG.common.dynamic_pools)
 #define prog_regions ((uint8_t (*)[LXP_PROG_REGION_SIZE])(void *)PORT_CONFIG.common.program_regions)
 struct freertos_prepared_profile {
 	lxp_memory_policy_key_t key;
@@ -683,9 +682,11 @@ static int freertos_prepare_profile(int sidx, uint32_t generation, int ridx)
 		.ulLengthInBytes = LXP_PROG_REGION_SIZE,
 		.ulParameters = rw_xn,
 	};
+	size_t dyn_size = 0;
+	uint8_t *dyn_pool = lxp_cortex_m_port_dyn_pool(ridx, &dyn_size);
 	prepared->regions[1] = (MemoryRegion_t){
-		.pvBaseAddress = dyn_pools[ridx],
-		.ulLengthInBytes = LXP_DYN_POOL_SIZE,
+		.pvBaseAddress = dyn_pool,
+		.ulLengthInBytes = dyn_size,
 		.ulParameters = rw_xn,
 	};
 	for (unsigned i = 0; i < PORT_CONFIG.rootfs_region_count; i++) {
@@ -928,10 +929,13 @@ static void freertos_coord_map(int ridx)
 	const uint32_t attr = portMPU_REGION_READ_WRITE | portMPU_REGION_EXECUTE_NEVER |
 			      ((uint32_t)PORT_CONFIG.common.guest_memory_texscb
 			       << portMPU_RASR_TEX_S_C_B_LOCATION);
-	/* The pool arrays are size-aligned (see prog_regions/dyn_pools), so each base is
-	 * region-aligned. */
+	/* Program regions and pools are aligned to their sizes (pools by the host's storage
+	 * without a class table, checked by lxp_cortex_m_pools_valid with one), so each base
+	 * is region-aligned. */
+	size_t dyn_size = 0;
+	uint8_t *dyn_pool = lxp_cortex_m_port_dyn_pool(ridx, &dyn_size);
 	const uint32_t prog_rasr = lxp_cortex_m_mpu_rasr_size(LXP_PROG_REGION_SIZE) | attr;
-	const uint32_t dyn_rasr = lxp_cortex_m_mpu_rasr_size(LXP_DYN_POOL_SIZE) | attr;
+	const uint32_t dyn_rasr = lxp_cortex_m_mpu_rasr_size(dyn_size) | attr;
 
 	/* Record in the TCB FIRST so a preemption mid-service restores this same mapping
 	 * (the port reprograms configurable regions from the TCB on switch-in); then write
@@ -944,8 +948,8 @@ static void freertos_coord_map(int ridx)
 	regions[0].pvBaseAddress = prog_regions[ridx];
 	regions[0].ulLengthInBytes = LXP_PROG_REGION_SIZE;
 	regions[0].ulParameters = attr;
-	regions[1].pvBaseAddress = dyn_pools[ridx];
-	regions[1].ulLengthInBytes = LXP_DYN_POOL_SIZE;
+	regions[1].pvBaseAddress = dyn_pool;
+	regions[1].ulLengthInBytes = dyn_size;
 	regions[1].ulParameters = attr;
 	if (g_qspi_win_base &&
 	    PORT_CONFIG.coordinator_rootfs_region < portNUM_CONFIGURABLE_REGIONS) {
@@ -961,7 +965,7 @@ static void freertos_coord_map(int ridx)
 	*mpu_rbar = ((uint32_t)(uintptr_t)prog_regions[ridx]) | (1u << 4) |
 		    (portFIRST_CONFIGURABLE_REGION + 0u);
 	*mpu_rasr = prog_rasr;
-	*mpu_rbar = ((uint32_t)(uintptr_t)dyn_pools[ridx]) | (1u << 4) |
+	*mpu_rbar = ((uint32_t)(uintptr_t)dyn_pool) | (1u << 4) |
 		    (portFIRST_CONFIGURABLE_REGION + 1u);
 	*mpu_rasr = dyn_rasr;
 	lxp_cortex_m_dsb();

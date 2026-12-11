@@ -14,16 +14,11 @@
 
 int lxp_cortex_m_port_config_valid(void)
 {
-	const size_t program_bytes = (size_t)LXP_NREG * LXP_PROG_REGION_SIZE;
-	const size_t dynamic_bytes = (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
 	if (!COMMON.program_regions || COMMON.program_region_stride != LXP_PROG_REGION_SIZE ||
-	    COMMON.program_region_count < LXP_NREG || !COMMON.dynamic_pools ||
-	    COMMON.dynamic_pool_stride != LXP_DYN_POOL_SIZE ||
-	    COMMON.dynamic_pool_count < LXP_NREG || !COMMON.exec_captures ||
-	    COMMON.exec_capture_count < LXP_NSLOT || !COMMON.time_us || !COMMON.time_ns ||
-	    !COMMON.mem_stats || !COMMON.system_version || !COMMON.validate_memory_contract ||
-	    lxp_range_overlaps((uintptr_t)COMMON.program_regions, program_bytes,
-			       (uintptr_t)COMMON.dynamic_pools, dynamic_bytes))
+	    COMMON.program_region_count < LXP_NREG || !lxp_cortex_m_pools_valid(&COMMON) ||
+	    !COMMON.exec_captures || COMMON.exec_capture_count < LXP_NSLOT || !COMMON.time_us ||
+	    !COMMON.time_ns || !COMMON.mem_stats || !COMMON.system_version ||
+	    !COMMON.validate_memory_contract)
 		return 0;
 #if LXP_ENABLE_NETFS_EXEC
 	if (!COMMON.exec_stage || COMMON.exec_stage_size == 0u)
@@ -51,9 +46,7 @@ uint8_t *lxp_cortex_m_port_region(int ridx)
 
 uint8_t *lxp_cortex_m_port_dyn_pool(int ridx, size_t *size)
 {
-	if (size)
-		*size = LXP_DYN_POOL_SIZE;
-	return COMMON.dynamic_pools + (size_t)ridx * LXP_DYN_POOL_SIZE;
+	return lxp_cortex_m_pool_at(&COMMON, ridx, size);
 }
 
 lxp_exec_capture_t *lxp_cortex_m_port_exec_capture(int sidx)

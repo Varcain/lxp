@@ -65,7 +65,7 @@ lxp_feature_definitions(lxp_test_stub PRIVATE
   RT_METRICS)
 # A small dynamic pool and a program arena above the 512 KiB default pool, so
 # test_arena checks that the mapping table follows the larger arena. Only
-# test_arena reads these sizes in this binary.
+# test_arena and the pool-class tests in test_cortex_m read these sizes in this binary.
 target_compile_definitions(lxp_test_stub PRIVATE
   LXP_DYN_POOL_SIZE=0x10000u LXP_PROG_ARENA_SIZE=0x200000u)
 

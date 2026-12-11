@@ -18,19 +18,33 @@
 #include "lxp/lxp_exec.h"
 #include "lxp/lxp_port.h"
 
+/** @p count dynamic pools of @p size bytes each. */
+typedef struct lxp_cortex_m_pool_class {
+	size_t size;
+	size_t count;
+} lxp_cortex_m_pool_class_t;
+
 /** Map a native thread identity to its LXP slot, or LXP_THREAD_SLOT_NONE. */
 typedef int32_t (*lxp_cortex_m_slot_lookup_t)(uintptr_t identity);
 
 typedef struct lxp_cortex_m_port_common {
 	/* Board/linker-owned storage: LXP_NREG program regions and dynamic pools and
 	 * LXP_NSLOT exec captures. Every stride is explicit so a mismatched consumer
-	 * layout fails during prepare instead of corrupting a neighbour. */
+	 * layout fails during prepare instead of corrupting a neighbour; with a pool class
+	 * table the pool stride and count are ignored, and the host must size the pool
+	 * storage to the table. */
 	uint8_t *program_regions;
 	size_t program_region_stride;
 	size_t program_region_count;
 	uint8_t *dynamic_pools;
 	size_t dynamic_pool_stride;
 	size_t dynamic_pool_count;
+	/* Optional pool classes, largest first, whose counts sum to LXP_NREG: regions take
+	 * them in order from dynamic_pools, each pool aligned to its power-of-two size, and
+	 * the stride and count above are ignored. No table: LXP_NREG pools of
+	 * LXP_DYN_POOL_SIZE. */
+	const lxp_cortex_m_pool_class_t *pool_classes;
+	size_t pool_class_count;
 	lxp_exec_capture_t *exec_captures;
 	size_t exec_capture_count;
 	/* Staging buffer for an image fetched over netfs; required with LXP_ENABLE_NETFS_EXEC. */

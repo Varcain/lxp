@@ -10,6 +10,7 @@
 #include "lxp/arch/cortex_m_cache.h"
 #include "lxp/arch/cortex_m_mpu.h"
 #include "lxp/arch/cortex_m_scb.h"
+#include "../../ports/common/lxp_cortex_m_port.h"
 
 static uint32_t ccsidr(size_t line_size, size_t ways, size_t sets)
 {
@@ -243,6 +244,100 @@ static void test_mpu_region_exact_refuses_rounding(void **state)
 	assert_false(lxp_cortex_m_mpu_region_exact(0x20000000u, 0u));
 }
 
+#define BIG_POOL LXP_DYN_POOL_SIZE
+#define SMALL_POOL (LXP_DYN_POOL_SIZE / 4u)
+#define POOL_BASE 0x20000000u
+
+static lxp_cortex_m_port_common_t pool_config(const lxp_cortex_m_pool_class_t *classes, size_t n,
+					      uintptr_t base)
+{
+	return (lxp_cortex_m_port_common_t){
+		.program_regions = (uint8_t *)(uintptr_t)0x10000000u,
+		.dynamic_pools = (uint8_t *)base,
+		.pool_classes = classes,
+		.pool_class_count = n,
+	};
+}
+
+/* One big pool then small ones, or two mid-size pools then small ones: each region's pool
+ * follows the previous, aligned to its own size. */
+static void test_pool_classes_carve_largest_first(void **state)
+{
+	(void)state;
+	const lxp_cortex_m_pool_class_t classes[] = {{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}};
+	lxp_cortex_m_port_common_t c = pool_config(classes, 2, POOL_BASE);
+	assert_true(lxp_cortex_m_pools_valid(&c));
+	for (int r = 0; r < LXP_NREG; r++) {
+		size_t size = 0;
+		uintptr_t at = (uintptr_t)lxp_cortex_m_pool_at(&c, r, &size);
+		assert_int_equal(at,
+				 r == 0 ? POOL_BASE : POOL_BASE + BIG_POOL + (r - 1) * SMALL_POOL);
+		assert_int_equal(size, r == 0 ? BIG_POOL : SMALL_POOL);
+		assert_int_equal(at & (size - 1u), 0);
+	}
+
+	const lxp_cortex_m_pool_class_t mid[] = {{2u * SMALL_POOL, 2}, {SMALL_POOL, LXP_NREG - 2}};
+	c = pool_config(mid, 2, POOL_BASE);
+	assert_true(lxp_cortex_m_pools_valid(&c));
+	size_t size = 0;
+	assert_int_equal((uintptr_t)lxp_cortex_m_pool_at(&c, 2, &size),
+			 POOL_BASE + 4u * SMALL_POOL);
+	assert_int_equal(size, SMALL_POOL);
+}
+
+static void test_pool_classes_reject_bad_tables(void **state)
+{
+	(void)state;
+	static const struct {
+		lxp_cortex_m_pool_class_t classes[2];
+		uintptr_t base;
+	} bad[] = {
+		{{{SMALL_POOL, LXP_NREG - 1}, {BIG_POOL, 1}}, POOL_BASE},      /* ascending */
+		{{{SMALL_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}}, POOL_BASE},    /* equal sizes */
+		{{{BIG_POOL, 1}, {3u * SMALL_POOL, LXP_NREG - 1}}, POOL_BASE}, /* not pow2 */
+		{{{BIG_POOL, 1}, {16u, LXP_NREG - 1}}, POOL_BASE},	       /* below 32 */
+		{{{2u * BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}}, POOL_BASE}, /* too big */
+		{{{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 2}}, POOL_BASE},      /* too few */
+		{{{BIG_POOL, 0}, {SMALL_POOL, LXP_NREG}}, POOL_BASE},	       /* zero count */
+		{{{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}},
+		 POOL_BASE + SMALL_POOL},				    /* misaligned */
+		{{{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}}, 0x10000000u}, /* on the programs */
+		{{{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}},
+		 0x10000000u - 2u * BIG_POOL}, /* tail on the programs */
+		{{{BIG_POOL, SIZE_MAX}, {SMALL_POOL, LXP_NREG + 1}}, POOL_BASE}, /* count wraps */
+		{{{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}}, 0u},		 /* no pools */
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		lxp_cortex_m_port_common_t c = pool_config(bad[i].classes, 2, bad[i].base);
+		if (lxp_cortex_m_pools_valid(&c))
+			fail_msg("bad table %zu accepted", i);
+	}
+	lxp_cortex_m_port_common_t null_table = pool_config(NULL, 2, POOL_BASE);
+	assert_false(lxp_cortex_m_pools_valid(&null_table));
+}
+
+/* Without a class table the pools keep the fixed LXP_DYN_POOL_SIZE layout and checks;
+ * a 32-byte-aligned base stays accepted. */
+static void test_pools_without_classes_keep_the_fixed_layout(void **state)
+{
+	(void)state;
+	lxp_cortex_m_port_common_t c = pool_config(NULL, 0, POOL_BASE + 32u);
+	c.dynamic_pool_stride = LXP_DYN_POOL_SIZE;
+	c.dynamic_pool_count = LXP_NREG;
+	assert_true(lxp_cortex_m_pools_valid(&c));
+	for (int r = 0; r < LXP_NREG; r++) {
+		size_t size = 0;
+		assert_int_equal((uintptr_t)lxp_cortex_m_pool_at(&c, r, &size),
+				 POOL_BASE + 32u + (size_t)r * LXP_DYN_POOL_SIZE);
+		assert_int_equal(size, LXP_DYN_POOL_SIZE);
+	}
+	c.dynamic_pool_count = LXP_NREG - 1;
+	assert_false(lxp_cortex_m_pools_valid(&c));
+	c.dynamic_pool_count = LXP_NREG;
+	c.dynamic_pool_stride = SMALL_POOL;
+	assert_false(lxp_cortex_m_pools_valid(&c));
+}
+
 int test_cortex_m_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -257,6 +352,9 @@ int test_cortex_m_run(void)
 		cmocka_unit_test(test_mpu_rasr_encodes_what_decode_reads),
 		cmocka_unit_test(test_mpu_snapshot_region_holds_what_was_programmed),
 		cmocka_unit_test(test_mpu_region_exact_refuses_rounding),
+		cmocka_unit_test(test_pool_classes_carve_largest_first),
+		cmocka_unit_test(test_pool_classes_reject_bad_tables),
+		cmocka_unit_test(test_pools_without_classes_keep_the_fixed_layout),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }
