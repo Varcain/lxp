@@ -36,9 +36,8 @@ int lxp_image_txn_publish(struct image_txn *tx);
 int lxp_image_txn_start(struct image_txn *tx);
 int lxp_image_txn_abort(struct image_txn *tx);
 
-int lxp_image_launch(int slot,
-		     lxp_region_ref_t region, lxp_slot_ref_t owner, const uint8_t *data, size_t len,
-		     int pid, int ppid, int argc, const char *const argv[],
-		     const char *const envp[], int remote_exec);
+int lxp_image_launch(int slot, lxp_slot_ref_t owner, const uint8_t *data, size_t len, int pid,
+		     int ppid, int argc, const char *const argv[], const char *const envp[],
+		     int remote_exec);
 
 #endif /* LXP_IMAGE_H */

@@ -147,11 +147,7 @@ void lxp_get_resource_stats(struct lxp_resource_stats *out)
 	out->slots_total = LXP_NSLOT;
 	out->regions_total = LXP_NREG;
 	out->program_region_bytes = LXP_PROG_REGION_SIZE;
-	if (g_lxp_os_ops && g_lxp_os_ops->memory.dyn_pool) {
-		size_t dyn_size = 0;
-		if (g_lxp_os_ops->memory.dyn_pool(0, &dyn_size))
-			out->dynamic_pool_bytes = dyn_size;
-	}
+	out->dynamic_pool_bytes = lxp_region_class(UINT64_MAX); /* the largest pool */
 
 	unsigned slots_used = 0;
 	for (int s = 0; s < LXP_NSLOT; s++)
@@ -160,18 +156,19 @@ void lxp_get_resource_stats(struct lxp_resource_stats *out)
 	out->slots_free = LXP_NSLOT - slots_used;
 	out->processes = slots_used;
 
-	unsigned regions_used = 0;
-	for (int r = 0; r < LXP_NREG; r++)
+	/* Pools may differ per region; available counts the first free regions a slot can use,
+	 * which is approximate when their pool sizes differ. */
+	unsigned regions_free = 0;
+	for (int r = 0; r < LXP_NREG; r++) {
+		uint64_t bytes = (uint64_t)LXP_PROG_REGION_SIZE + lxp_region_pool_size(r);
+		out->total_bytes += bytes;
 		if (lxp_trap_active() && g_lxp_rt.regions[r].refs != 0)
-			regions_used++;
-	out->regions_free = LXP_NREG - regions_used;
-
-	uint64_t region_bytes = (uint64_t)out->program_region_bytes + out->dynamic_pool_bytes;
-	out->total_bytes = region_bytes * LXP_NREG;
-	out->free_bytes = region_bytes * out->regions_free;
-	unsigned allocatable = out->regions_free < out->slots_free ? out->regions_free
-								   : out->slots_free;
-	out->available_bytes = region_bytes * allocatable;
+			continue;
+		out->free_bytes += bytes;
+		if (regions_free++ < out->slots_free)
+			out->available_bytes += bytes;
+	}
+	out->regions_free = regions_free;
 }
 /* Map guest region `ridx` cacheable into the coordinator before it services that
  * slot's deferred syscall / parked-op retry (see lxp_os_ops_t.memory.coord_map). Only the
@@ -962,12 +959,9 @@ static int lxp_run_common(const lxp_os_ops_t *eng, const lxp_run_config_t *cfg,
 	 * snapshot/exec-handoff regions. */
 	lxp_trap_publish(1);
 	lxp_reset_halt_request();
-	(void)lxp_region_reserve(0, lxp_slot_ref_at(0));
-	lxp_region_ref_t initial_region = lxp_region_ref_at(0);
-	lxp_slot_ref_t initial_owner = lxp_slot_ref_at(0);
-	err = lxp_err_from_errno(lxp_image_launch(0, initial_region, initial_owner, initial.data,
-						  initial.size, 1, 0, initial.argc, initial.argv,
-						  cfg->launch.env, 0));
+	err = lxp_err_from_errno(lxp_image_launch(0, lxp_slot_ref_at(0), initial.data, initial.size,
+						  1, 0, initial.argc, initial.argv, cfg->launch.env,
+						  0));
 	if (err != LXP_OK)
 		goto launch_failed;
 	/* Interpreter scripts name the interpreter's final non-symlink image here,

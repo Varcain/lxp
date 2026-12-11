@@ -155,7 +155,7 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 358 | dup3 | implemented |  |
 | 359 | pipe2 | implemented |  |
 | 366 | accept4 | implemented | NET-gated |
-| 369 | prlimit64 | implemented | caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound); NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert |
+| 369 | prlimit64 | implemented | caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound), the soft limit picks the pool size at exec/vfork; NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert |
 | 373 | syncfs | implemented | flushes the provider volume selected by fd |
 | 382 | renameat2 | implemented | flags ignored |
 | 384 | getrandom | implemented | host `random_fill`; bounded; fails closed when unavailable |

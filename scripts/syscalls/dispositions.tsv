@@ -127,7 +127,7 @@ recvmsg	implemented	NET-gated; iovec scatter, no ancillary data
 shutdown	implemented	NET-gated
 setsockopt	implemented	NET-gated
 getsockopt	implemented	NET-gated
-prlimit64	implemented	caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound); NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert
+prlimit64	implemented	caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound), the soft limit picks the pool size at exec/vfork; NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert
 ugetrlimit	implemented	getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL)
 
 # ---- benign-stub (accepted, inert on purpose) --------------------------------

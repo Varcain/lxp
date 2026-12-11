@@ -43,6 +43,41 @@ int lxp_region_free(int r)
 	return lxp_region_live_users(r) == 0; /* live use despite zero refs — do not trample it */
 }
 
+size_t lxp_region_pool_size(int r)
+{
+	size_t size = 0;
+	if (!g_lxp_os_ops || !g_lxp_os_ops->memory.dyn_pool ||
+	    !g_lxp_os_ops->memory.dyn_pool(r, &size))
+		return 0;
+	return size;
+}
+
+/* The pool size a soft RLIMIT_DATA selects: the smallest pool at or above it, else the
+ * largest pool (an unlimited soft limit included). */
+size_t lxp_region_class(uint64_t soft_limit)
+{
+	size_t fit = SIZE_MAX, largest = 0;
+	for (int r = 0; r < LXP_NREG; r++) {
+		size_t size = lxp_region_pool_size(r);
+		if (size >= soft_limit && size < fit)
+			fit = size;
+		if (size > largest)
+			largest = size;
+	}
+	return fit != SIZE_MAX ? fit : largest;
+}
+
+/* The first free region of the class @p soft_limit selects, or -1. There is no fallback
+ * to another class, so a small program never occupies a big slot. */
+int lxp_region_pick(uint64_t soft_limit)
+{
+	size_t want = lxp_region_class(soft_limit);
+	for (int r = 0; r < LXP_NREG; r++)
+		if (lxp_region_pool_size(r) == want && lxp_region_free(r))
+			return r;
+	return -1;
+}
+
 static uint32_t region_generation_next(int r)
 {
 	uint32_t next = ++g_lxp_rt.regions[r].generation;
@@ -196,10 +231,11 @@ static void restore_copy_span(void *dst, const void *src, size_t len)
  * (e.g. dropbear's session child resets SIGCHLD to SIG_DFL, which uClibc-LinuxThreads records in a
  * table in the shared libc data) — corrupting the suspended parent. So we snapshot the parent's
  * writable data into a SPARE region at fork and restore it before the parent resumes. Storage is
- * free: the spare region's own region+dyn_pool exactly mirror the parent's (both LXP_PROG_*), and
- * the child needs that region for its eventual exec anyway. The writable image data [region,
- * stack_lo), active stack [captured_sp, region_hi), and the dyn_pool up to the end of the
- * arena's used span are copied; g_lxp_rt.arenas[] allocator metadata is saved separately.
+ * free: the spare region mirrors the parent's, its dyn_pool is at least as large as a dynamic
+ * parent's (a static parent copies none), and the child needs that region for its eventual exec
+ * anyway. The writable image data [region, stack_lo), active stack [captured_sp, region_hi),
+ * and the dyn_pool up to the end of the arena's used span are copied; g_lxp_rt.arenas[]
+ * allocator metadata is saved separately.
  * Copying only the active stack and arena span bounds the work to live state rather than the
  * full reserved stack and pool, while preserving NOMMU shell re-exec paths that modify vfork
  * caller frames. Returns the reserved scratch-region capability, or an invalid reference if the
@@ -211,13 +247,14 @@ lxp_region_ref_t lxp_vfork_snapshot(lxp_proc_t *par, lxp_slot_ref_t child, uintp
 	    child.generation == 0 || !par->alive || !par->mm || par->mm->region.index < 0 ||
 	    par->mm->region.index >= LXP_NREG)
 		return lxp_region_ref_none();
-	int rsnap = -1;
-	for (int r = 0; r < LXP_NREG; r++)
-		if (lxp_region_free(r)) {
-			rsnap = r;
-			break;
-		}
+	/* The spare comes from the class the inherited limit selects and becomes the child's
+	 * exec region, even if the child changes its limit before exec. It must hold the
+	 * parent's pool span. */
+	int rsnap = lxp_region_pick(par->group->rlim_data[0]);
 	if (rsnap < 0)
+		return lxp_region_ref_none();
+	if (par->mm->is_dynamic &&
+	    lxp_region_pool_size(rsnap) < lxp_region_pool_size(par->mm->region.index))
 		return lxp_region_ref_none();
 	uint8_t *pr = g_lxp_os_ops->memory.region(par->mm->region.index);
 	size_t dlen = par->stack_lo - (uintptr_t)pr; /* in-region writable data, below the stack */

@@ -66,12 +66,7 @@ int lxp_exec_txn_reserve(struct exec_txn *tx)
 		}
 		tx->uses_snapshot = 1;
 	} else {
-		int ridx = -1;
-		for (int r = 0; r < LXP_NREG; r++)
-			if (lxp_region_free(r)) {
-				ridx = r;
-				break;
-			}
+		int ridx = lxp_region_pick(tx->group->rlim_data[0]);
 		if (ridx < 0)
 			return -LXP_ENOMEM;
 		tx->region = lxp_region_reserve(ridx, tx->old_ref);

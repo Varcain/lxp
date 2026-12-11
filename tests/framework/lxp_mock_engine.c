@@ -32,7 +32,8 @@ static uint8_t *mock_region(int ridx)
 static uint8_t *mock_dyn_pool(int ridx, size_t *size)
 {
 	if (size)
-		*size = sizeof(g_mock_dyn_pools[ridx]);
+		*size = g_mock.pool_size[ridx] ? g_mock.pool_size[ridx]
+					       : sizeof(g_mock_dyn_pools[ridx]);
 	return g_mock_dyn_pools[ridx];
 }
 static lxp_exec_capture_t *mock_exec_capture(int sidx)

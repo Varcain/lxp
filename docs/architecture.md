@@ -63,10 +63,16 @@ because something outside the record finds them by name:
   linker script can put them in tightly coupled memory;
 - `g_lxp_dbg`, the debugger records (`include/lxp/lxp_debug.h`).
 
-Every live process occupies a slot and runs in one of `LXP_NREG` fixed program regions. There
-is no MMU, so `fork` is vfork-style: the child borrows the parent's region, whose writable data
-is snapshotted and restored when the child execs or exits. If a thread shares that memory, it
-keeps running through the window, so nothing is snapshotted or restored, as on Linux.
+Every live process occupies a slot and runs in one of `LXP_NREG` fixed program regions. A
+program gets the first free region whose dynamic pool is the smallest one at or above its soft
+`RLIMIT_DATA` (the largest pool if none is); init's soft `RLIMIT_DATA` starts at the smallest
+pool (hard unlimited). There is no fallback to another size (ENOMEM); a vfork child keeps its
+snapshot slot even if it changes its limit before exec; and vfork and exec reserve a second
+region before releasing the old one, so they fail unless a slot of the limit's class is free.
+There is no MMU, so `fork` is vfork-style: the child borrows the parent's region, whose
+writable data is snapshotted and restored when the child execs or exits. If a thread shares
+that memory, it keeps running through the window, so nothing is snapshotted or restored, as on
+Linux.
 
 ## Providers
 

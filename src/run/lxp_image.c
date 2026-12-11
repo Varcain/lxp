@@ -255,16 +255,21 @@ int lxp_image_txn_abort(struct image_txn *tx)
 	return LXP_OK;
 }
 
-int lxp_image_launch(int slot,
-		     lxp_region_ref_t region, lxp_slot_ref_t owner, const uint8_t *data, size_t len,
-		     int pid, int ppid, int argc, const char *const argv[],
-		     const char *const envp[], int remote_exec)
+/* Launch the initial image. Its soft RLIMIT_DATA defaults to the smallest pool (the hard
+ * limit stays unlimited), so it takes a small slot and its children inherit that limit. */
+int lxp_image_launch(int slot, lxp_slot_ref_t owner, const uint8_t *data, size_t len, int pid,
+		     int ppid, int argc, const char *const argv[], const char *const envp[],
+		     int remote_exec)
 {
+	const uint64_t soft = lxp_region_class(0);
 	struct image_txn tx;
-	lxp_image_txn_init(&tx, slot, region, owner);
+	lxp_image_txn_init(&tx, slot, lxp_region_reserve(lxp_region_pick(soft), owner), owner);
 	int rc = lxp_image_txn_prepare(&tx, data, len, pid, ppid, argc, argv, envp, remote_exec);
-	if (rc == LXP_OK)
+	if (rc == LXP_OK) {
+		if (soft) /* a build without dynamic pools keeps the unlimited default */
+			tx.proc.group->rlim_data[0] = soft;
 		rc = lxp_image_txn_publish(&tx);
+	}
 	if (rc == LXP_OK)
 		rc = lxp_image_txn_start(&tx);
 	if (rc != LXP_OK)

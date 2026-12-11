@@ -294,6 +294,31 @@ static void test_world_diagnostic_size_report_matches_compiled_objects(void **st
 	assert_string_equal(lxp_diag_issue_name(LXP_DIAG_ISSUE_COUNT), "invalid");
 }
 
+/* With mixed pool sizes the totals sum each region's own pool; available counts the
+ * first free regions that the free slots can use. */
+static void test_resource_stats_sum_mixed_pools(void **state)
+{
+	(void)state;
+	for (int r = 0; r < LXP_NREG; r++)
+		g_mock.pool_size[r] = r < 2 ? 256u : 128u;
+	lxp_trap_publish(1);
+	lxp_deferred_slot_reassign(0);
+	assert_int_equal(lxp_region_reserve(0, lxp_slot_ref_at(0)).index, 0);
+	const uint64_t big = LXP_PROG_REGION_SIZE + 256u, small = LXP_PROG_REGION_SIZE + 128u;
+
+	struct lxp_resource_stats resources;
+	lxp_get_resource_stats(&resources);
+	assert_int_equal(resources.dynamic_pool_bytes, 256);
+	assert_int_equal(resources.total_bytes, 2 * big + (LXP_NREG - 2) * small);
+	assert_int_equal(resources.free_bytes, big + (LXP_NREG - 2) * small);
+	assert_int_equal(resources.available_bytes, big + (LXP_NREG - 2) * small);
+
+	for (int s = 0; s < LXP_NSLOT - 2; s++)
+		g_lxp_rt.slots[s].proc.alive = 1;
+	lxp_get_resource_stats(&resources);
+	assert_int_equal(resources.available_bytes, big + small); /* regions 1 and 2 */
+}
+
 static void test_resource_stats_track_slots_and_reserved_regions(void **state)
 {
 	(void)state;
@@ -473,6 +498,7 @@ int test_coord_diag_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_world_diagnostic_size_report_matches_compiled_objects,
 				       reset_state),
+		cmocka_unit_test_setup(test_resource_stats_sum_mixed_pools, reset_state),
 		cmocka_unit_test_setup(test_resource_stats_track_slots_and_reserved_regions,
 				       reset_state),
 		cmocka_unit_test_setup(test_notify_guest_exit_preserves_attribution, reset_state),

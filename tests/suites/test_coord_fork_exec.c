@@ -2310,6 +2310,171 @@ static void test_exec_commit_discards_older_deferred_request(void **state)
 	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
 }
 
+/* Regions 0-1 report 256-byte pools, regions 2-7 128-byte ones. */
+static void mixed_pools(void)
+{
+	for (int r = 0; r < LXP_NREG; r++)
+		g_mock.pool_size[r] = r < 2 ? 256u : 128u;
+}
+
+/* The region slot 0's exec reserves with soft RLIMIT_DATA @p soft, or the error. */
+static int exec_region_for(uint64_t soft)
+{
+	g_lxp_rt.slots[0].proc.group->rlim_data[0] = soft;
+	uint8_t image[128];
+	struct exec_txn tx;
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_exec_txn_init(&tx, 0);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	int rc = lxp_exec_txn_reserve(&tx);
+	int region = rc == LXP_OK ? tx.region.index : rc;
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
+	return region;
+}
+
+/* exec takes the first free region of the smallest pool that holds the soft limit (the
+ * largest pool when none does) and never falls back to another size. */
+static void test_exec_reserves_a_region_of_the_limit_class(void **state)
+{
+	(void)state;
+	mixed_pools();
+	make_valid_running_slot(0, 2);
+	assert_int_equal(exec_region_for(128), 3);
+	assert_int_equal(exec_region_for(200), 0);
+	assert_int_equal(exec_region_for(UINT64_MAX), 0);
+	make_valid_running_slot(8, 0);
+	make_valid_running_slot(9, 1);
+	assert_int_equal(exec_region_for(256), -LXP_ENOMEM); /* small regions are free */
+	assert_int_equal(exec_region_for(0), 3);
+}
+
+static void test_exec_refuses_a_full_small_class(void **state)
+{
+	(void)state;
+	mixed_pools();
+	make_valid_running_slot(0, 2);
+	for (int s = 3; s < LXP_NREG; s++)
+		make_valid_running_slot(s, s);
+	assert_int_equal(exec_region_for(128), -LXP_ENOMEM); /* big regions are free */
+	assert_int_equal(exec_region_for(256), 0);
+}
+
+/* With one pool size every limit takes the first free region, as before classes. */
+static void test_exec_single_pool_size_takes_first_free_region(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	assert_int_equal(exec_region_for(0), 1);
+	assert_int_equal(exec_region_for(10u * sizeof(g_mock_dyn_pools[0])), 1);
+	assert_int_equal(exec_region_for(UINT64_MAX), 1);
+}
+
+static lxp_proc_t *vfork_parent_in(int region, uint64_t soft)
+{
+	lxp_deferred_slot_reassign(0);
+	lxp_deferred_slot_reassign(1);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->alive = 1;
+	p->group->rlim_data[0] = soft;
+	p->mm->region = make_address_space_region(region, 0);
+	p->stack_lo = (uintptr_t)g_mock_regions[region] + 128u;
+	p->mm->region_hi = (uintptr_t)g_mock_regions[region] + sizeof(g_mock_regions[region]);
+	p->mm->is_dynamic = 1;
+	assert_int_equal(lxp_arena_init(&g_lxp_rt.arenas[region], g_mock_dyn_pools[region],
+					g_mock.pool_size[region]),
+			 LXP_OK);
+	g_lxp_rt.slots[1].proc.alive = 1;
+	return p;
+}
+
+/* The vfork spare comes from the inherited limit's class and must hold the parent's pool:
+ * a big-pool parent with a small limit is refused before anything is copied. */
+static void test_vfork_spare_follows_the_limit_class(void **state)
+{
+	(void)state;
+	mixed_pools();
+	lxp_proc_t *p = vfork_parent_in(2, 128);
+	lxp_region_ref_t snapshot =
+		lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[2] + 192u);
+	assert_int_equal(snapshot.index, 3);
+
+	reset_state(NULL);
+	mixed_pools();
+	p = vfork_parent_in(0, 128);
+	memset(g_mock_regions[2], 0xee, sizeof(g_mock_regions[2]));
+	memset(g_mock_dyn_pools[2], 0xee, sizeof(g_mock_dyn_pools[2]));
+	snapshot = lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[0] + 192u);
+	assert_int_equal(snapshot.index, -1);
+	assert_int_equal(g_mock.cache_clean_calls, 0);
+	assert_int_equal(g_lxp_rt.vfork_guard[1].snapshot.index, -1);
+	for (int r = 1; r < LXP_NREG; r++)
+		assert_true(lxp_region_free(r));
+	for (size_t i = 0; i < sizeof(g_mock_dyn_pools[2]); i++)
+		assert_true(g_mock_regions[2][i] == 0xee && g_mock_dyn_pools[2][i] == 0xee);
+
+	/* A small parent whose limit selects the big pool gets a big spare. */
+	reset_state(NULL);
+	mixed_pools();
+	p = vfork_parent_in(2, 200);
+	snapshot = lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[2] + 192u);
+	assert_int_equal(snapshot.index, 0);
+
+	/* A static parent copies no pool, so a small spare is enough. */
+	reset_state(NULL);
+	mixed_pools();
+	p = vfork_parent_in(0, 128);
+	p->mm->is_dynamic = 0;
+	snapshot = lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[0] + 192u);
+	assert_int_equal(snapshot.index, 2);
+}
+
+static uint8_t g_init_region[LXP_PROG_REGION_SIZE] __attribute__((aligned(256)));
+static uint8_t *init_region(int ridx)
+{
+	(void)ridx;
+	return g_init_region;
+}
+
+/* Launch the initial image through the real loader, its region standing in for every
+ * program region, on the mock engine with @p dyn_pool. */
+static const lxp_proc_t *launch_initial(uint8_t *(*dyn_pool)(int, size_t *))
+{
+	static lxp_os_ops_t ops;
+	ops = g_mock_eng;
+	ops.memory.region = init_region;
+	ops.memory.dyn_pool = dyn_pool;
+	lxp_os_publish(&ops);
+	static const lxp_run_config_t cfg;
+	g_lxp_rt.cfg = &cfg;
+	lxp_proc_child_discard(&g_lxp_rt.slots[0].proc);
+	lxp_deferred_slot_reassign(0);
+	uint8_t image[128];
+	const char *const argv[] = {"init", NULL};
+	const char *const envp[] = {NULL};
+	assert_int_equal(lxp_image_launch(0, lxp_slot_ref_at(0), image, build_coord_fdpic(image), 1,
+					  0, 1, argv, envp, 0),
+			 LXP_OK);
+	return &g_lxp_rt.slots[0].proc;
+}
+
+/* The initial image's soft RLIMIT_DATA defaults to the smallest pool (hard unlimited),
+ * so it starts in the first small region. Without dynamic pools it stays unlimited. */
+static void test_initial_image_takes_a_small_region(void **state)
+{
+	(void)state;
+	mixed_pools();
+	const lxp_proc_t *init = launch_initial(g_mock_eng.memory.dyn_pool);
+	assert_int_equal(init->mm->region.index, 2);
+	assert_true(init->group->rlim_data[0] == 128u && init->group->rlim_data[1] == UINT64_MAX);
+
+	reset_state(NULL);
+	init = launch_initial(NULL);
+	assert_int_equal(init->mm->region.index, 0);
+	assert_true(init->group->rlim_data[0] == UINT64_MAX);
+	lxp_os_publish(&g_mock_eng);
+}
+
 int test_coord_fork_exec_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -2397,6 +2562,12 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_vfork_copies_only_the_parent_arena_span, reset_state),
 		cmocka_unit_test_setup(test_vfork_cleans_the_pool_before_walking_it, reset_state),
 		cmocka_unit_test_setup(test_vfork_snapshot_refuses_no_spare_region, reset_state),
+		cmocka_unit_test_setup(test_exec_reserves_a_region_of_the_limit_class, reset_state),
+		cmocka_unit_test_setup(test_exec_refuses_a_full_small_class, reset_state),
+		cmocka_unit_test_setup(test_exec_single_pool_size_takes_first_free_region,
+				       reset_state),
+		cmocka_unit_test_setup(test_vfork_spare_follows_the_limit_class, reset_state),
+		cmocka_unit_test_setup(test_initial_image_takes_a_small_region, reset_state),
 		cmocka_unit_test_setup(test_vfork_restore_rejects_recycled_snapshot, reset_state),
 		cmocka_unit_test_setup(test_vfork_restore_rejects_recycled_parent, reset_state),
 		cmocka_unit_test_setup(test_region_free, reset_state),

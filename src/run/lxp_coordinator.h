@@ -191,6 +191,9 @@ int lxp_thread_group_stop_exec_peers(int source_slot, int status);
 void lxp_execute_deferred(int slot);
 
 int lxp_region_free(int region);
+size_t lxp_region_pool_size(int region);
+size_t lxp_region_class(uint64_t soft_limit);
+int lxp_region_pick(uint64_t soft_limit);
 lxp_region_ref_t lxp_region_reserve(int region, lxp_slot_ref_t owner);
 int lxp_region_get(lxp_region_ref_t region);
 int lxp_region_put(lxp_region_ref_t region);

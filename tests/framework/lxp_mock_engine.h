@@ -23,6 +23,7 @@
 /* Everything the mock engine was asked to do, for tests to assert on; reset_state clears
  * it before each test. */
 struct lxp_mock_state {
+	size_t pool_size[LXP_NREG]; /* dyn_pool size reported per region; 0 = the real 256 */
 	int launch_calls;
 	int launch_sidx;
 	uint32_t launch_generation;
