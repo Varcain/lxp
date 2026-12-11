@@ -66,6 +66,13 @@ static void setup_proc(lxp_proc_t *p, lxp_arena_t *arena)
 	g_lxp_test_cache_clean_len = 0;
 }
 
+/* prlimit64(pid, RLIMIT_DATA, set, get) */
+static long data_limit(lxp_proc_t *p, long pid, const uint64_t *set, uint64_t *get)
+{
+	return lxp_syscall(p, LXP_NR_prlimit64, pid, 2, (long)(uintptr_t)set, (long)(uintptr_t)get,
+			   0, 0);
+}
+
 static void test_lnx_write(void **state)
 {
 	(void)state;
@@ -952,11 +959,20 @@ static void test_clone_resource_sharing_flags(void **state)
 	parent.group->ppid = 2;
 	parent.group->pgid = 7;
 	parent.group->live_children = 1;
+	const uint64_t data[2] = {0x80000u, 0x200000u};
+	uint64_t got[2] = {0, 0};
+	assert_int_equal(data_limit(&parent, 0, data, NULL), 0);
 	lxp_proc_t thread_group = parent;
 	assert_int_equal(lxp_proc_group_fork(&thread_group, &parent, LXP_CLONE_THREAD, 11), 0);
 	assert_ptr_equal(thread_group.group, parent.group);
 	thread_group.group->pgid = 8;
 	assert_int_equal(parent.group->pgid, 8);
+	const uint64_t shared_data[2] = {0x40000u, 0x200000u};
+	thread_group.pid = 11;
+	assert_int_equal(data_limit(&thread_group, 11, shared_data, NULL), 0); /* own tid */
+	assert_int_equal(data_limit(&thread_group, 10, NULL, got), 0);	       /* its tgid */
+	assert_int_equal(data_limit(&parent, 0, NULL, got), 0);
+	assert_true(got[0] == 0x40000u && got[1] == 0x200000u);
 	lxp_proc_group_put(&thread_group);
 
 	lxp_proc_t child_group = parent;
@@ -967,6 +983,12 @@ static void test_clone_resource_sharing_flags(void **state)
 	assert_int_equal(child_group.group->pgid, 8);
 	assert_int_equal(child_group.group->live_children, 0);
 	assert_int_equal(child_group.group->child_count, 0);
+	assert_int_equal(data_limit(&child_group, 0, NULL, got), 0); /* inherited */
+	assert_true(got[0] == 0x40000u && got[1] == 0x200000u);
+	const uint64_t child_data[2] = {0x100000u, UINT64_MAX};
+	assert_int_equal(data_limit(&child_group, 0, child_data, NULL), 0);
+	assert_int_equal(data_limit(&parent, 0, NULL, got), 0);
+	assert_true(got[0] == 0x40000u && got[1] == 0x200000u);
 	lxp_proc_group_put(&child_group);
 
 	lxp_proc_resources_put(&copied);
@@ -1855,6 +1877,91 @@ static void test_lnx_ugetrlimit(void **state)
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 7, 0, 0, 0, 0, 0), -LXP_EFAULT);
 }
 
+/* RLIMIT_DATA reads back what was set, through prlimit64 (new read before old is written,
+ * so they may alias) and getrlimit (clamped to 32 bits); setting NOFILE changes neither
+ * NOFILE nor DATA. */
+static void test_lnx_prlimit_data_round_trip(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+
+	const uint64_t set[2] = {0x100000u, UINT64_MAX};
+	uint64_t got[2] = {0, 0};
+	assert_int_equal(data_limit(&p, 0, set, NULL), 0);
+	assert_int_equal(data_limit(&p, p.group->tgid, NULL, got), 0);
+	assert_true(got[0] == 0x100000u && got[1] == UINT64_MAX);
+
+	uint32_t got32[2] = {0, 0};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 2, (long)(uintptr_t)got32, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(got32[0], 0x100000u);
+	assert_int_equal(got32[1], 0xffffffffu);
+
+	uint64_t io[2] = {0x80000u, 0x200000u};
+	assert_int_equal(data_limit(&p, 0, io, io), 0);
+	assert_true(io[0] == 0x100000u && io[1] == UINT64_MAX); /* the old limit */
+	assert_int_equal(data_limit(&p, 0, NULL, got), 0);
+	assert_true(got[0] == 0x80000u && got[1] == 0x200000u);
+
+	const uint64_t raise[2] = {0x400000u, UINT64_MAX}; /* raising hard is allowed */
+	assert_int_equal(data_limit(&p, 0, raise, NULL), 0);
+	assert_int_equal(data_limit(&p, 0, NULL, got), 0);
+	assert_true(got[0] == 0x400000u && got[1] == UINT64_MAX);
+
+	const uint64_t nofile[2] = {1, 1};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 7 /*NOFILE*/, (long)(uintptr_t)nofile,
+				     (long)(uintptr_t)got, 0, 0),
+			 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, 0, 7, 0, (long)(uintptr_t)got, 0, 0), 0);
+	assert_true(got[0] == LXP_MAX_FDS && got[1] == LXP_MAX_FDS);
+	assert_int_equal(data_limit(&p, 0, NULL, got), 0); /* DATA untouched by the NOFILE set */
+	assert_true(got[0] == 0x400000u && got[1] == UINT64_MAX);
+
+	const uint64_t big[2] = {0x100000000ull, UINT64_MAX}; /* 4 GiB reads as ~0UL in 32 bits */
+	assert_int_equal(data_limit(&p, 0, big, NULL), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ugetrlimit, 2, (long)(uintptr_t)got32, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(got32[0], 0xffffffffu);
+}
+
+/* A soft limit above the hard one, or a faulting new pointer, is refused and leaves the
+ * limit and the old buffer unchanged. */
+static void test_lnx_prlimit_data_soft_above_hard(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+
+	const uint64_t set[2] = {0x80000u, 0x200000u};
+	const uint64_t bad[2] = {0x300000u, 0x200000u};
+	uint64_t got[2] = {7, 7};
+	assert_int_equal(data_limit(&p, 0, set, NULL), 0);
+	assert_int_equal(data_limit(&p, 0, bad, got), -LXP_EINVAL);
+	assert_true(got[0] == 7 && got[1] == 7);
+	const uint64_t *fault = (const uint64_t *)(UINTPTR_MAX - 8);
+	assert_int_equal(data_limit(&p, 0, fault, NULL), -LXP_EFAULT);
+	assert_int_equal(data_limit(&p, 0, NULL, got), 0);
+	assert_true(got[0] == 0x80000u && got[1] == 0x200000u);
+}
+
+/* prlimit64 acts on the caller only: another pid is refused. */
+static void test_lnx_prlimit_foreign_pid(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+
+	uint64_t got[2] = {0, 0};
+	assert_int_equal(data_limit(&p, p.group->tgid + 1, NULL, got), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_prlimit64, p.group->tgid + 1, 7, 0,
+				     (long)(uintptr_t)got, 0, 0),
+			 -LXP_EPERM);
+}
+
 /* pause() publishes a signal wait and answers -EINTR (the scan delivers the signal). */
 static void test_lnx_pause_parks(void **state)
 {
@@ -2003,6 +2110,9 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_wait4_wuntraced_stopped),
 		cmocka_unit_test(test_lnx_prlimit_values),
 		cmocka_unit_test(test_lnx_ugetrlimit),
+		cmocka_unit_test(test_lnx_prlimit_data_round_trip),
+		cmocka_unit_test(test_lnx_prlimit_data_soft_above_hard),
+		cmocka_unit_test(test_lnx_prlimit_foreign_pid),
 		cmocka_unit_test(test_lnx_pause_parks),
 		cmocka_unit_test(test_lnx_readlink_self_exe),
 		cmocka_unit_test(test_lnx_sigprocmask),

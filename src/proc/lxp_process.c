@@ -349,6 +349,8 @@ int lxp_proc_group_fork(lxp_proc_t *child, const lxp_proc_t *parent, uint32_t cl
 	group->exit_signal = (uint8_t)(clone_flags & 0xffu);
 	group->ppid = parent->group->tgid;
 	group->pgid = parent->group->pgid;
+	group->rlim_data[0] = parent->group->rlim_data[0];
+	group->rlim_data[1] = parent->group->rlim_data[1];
 	child->group = group;
 	return 0;
 }
@@ -466,6 +468,7 @@ int lxp_proc_init(lxp_proc_t *proc, lxp_arena_t *arena, size_t brk_bytes)
 	proc->group->tgid = 1;
 	proc->group->pgid = 1;
 	proc->group->exit_signal = LXP_SIGCHLD;
+	proc->group->rlim_data[0] = proc->group->rlim_data[1] = UINT64_MAX; /* RLIM_INFINITY */
 	/*
 	 * Console backing 0 is readable; backing 1 is writable. lxp_fd_install()
 	 * chooses the lowest free descriptor, so these become stdin/out/err.

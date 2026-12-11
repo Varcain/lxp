@@ -127,6 +127,8 @@ recvmsg	implemented	NET-gated; iovec scatter, no ancillary data
 shutdown	implemented	NET-gated
 setsockopt	implemented	NET-gated
 getsockopt	implemented	NET-gated
+prlimit64	implemented	caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound); NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert
+ugetrlimit	implemented	getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL)
 
 # ---- benign-stub (accepted, inert on purpose) --------------------------------
 mount	implemented	synthetic /proc; provider-backed /data block mount
@@ -159,8 +161,6 @@ getuid32	benign-stub	returns 0 (root)
 geteuid32	benign-stub	returns 0 (root)
 getgid32	benign-stub	returns 0 (root)
 getegid32	benign-stub	returns 0 (root)
-prlimit64	benign-stub	reports NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; new accepted (inert)
-ugetrlimit	benign-stub	getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL)
 set_robust_list	benign-stub	returns 0
 set_tid_address	benign-stub	returns the caller's tid
 

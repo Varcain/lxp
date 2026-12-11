@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 158 LXP_NR_* — 114 implemented, 28 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -87,7 +87,7 @@ Surface: 158 LXP_NR_* — 114 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 181 | pwrite64 | implemented |  |
 | 183 | getcwd | implemented |  |
 | 190 | vfork | run-loop-handled | parent parks until the child execs/exits |
-| 191 | ugetrlimit | benign-stub | getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL) |
+| 191 | ugetrlimit | implemented | getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL) |
 | 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files |
 | 194 | ftruncate64 | implemented |  |
 | 195 | stat64 | implemented |  |
@@ -155,7 +155,7 @@ Surface: 158 LXP_NR_* — 114 implemented, 28 benign-stub, 0 refused-eopnotsupp,
 | 358 | dup3 | implemented |  |
 | 359 | pipe2 | implemented |  |
 | 366 | accept4 | implemented | NET-gated |
-| 369 | prlimit64 | benign-stub | reports NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; new accepted (inert) |
+| 369 | prlimit64 | implemented | caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound); NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert |
 | 373 | syncfs | implemented | flushes the provider volume selected by fd |
 | 382 | renameat2 | implemented | flags ignored |
 | 384 | getrandom | implemented | host `random_fill`; bounded; fails closed when unavailable |

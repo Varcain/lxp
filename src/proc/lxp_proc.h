@@ -170,6 +170,7 @@ typedef struct lxp_thread_group {
 	uint8_t child_clone[LXP_MAX_CHILD]; /* exit signal was not SIGCHLD */
 	int child_count;
 	int live_children;
+	uint64_t rlim_data[2]; /**< RLIMIT_DATA {soft, hard}: stored, not enforced. */
 } lxp_thread_group_t;
 /** One coordinator action requested by a guest task. The discriminant makes
  * fork/exec/exit/deferred-syscall publication structurally exclusive. */

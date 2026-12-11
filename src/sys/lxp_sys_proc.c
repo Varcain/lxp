@@ -225,34 +225,58 @@ long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 }
 
 /* The limits LXP really has: the fd table, the process's fixed stack (it cannot grow) and
- * the task slots. LXP enforces no other resource limit, so those read RLIM_INFINITY. */
-static uint64_t rlimit_value(const lxp_proc_t *proc, uint32_t resource)
+ * the task slots. RLIMIT_DATA is stored per thread group (fork copies it, exec keeps it) but
+ * not enforced: the process's fixed pool is the real bound. The rest read RLIM_INFINITY. */
+static void rlimit_get(const lxp_proc_t *proc, uint32_t resource, uint64_t lim[2])
 {
+	uint64_t v = UINT64_MAX; /* RLIM64_INFINITY */
 	switch (resource) {
+	case 2: /* RLIMIT_DATA */
+		lim[0] = proc->group->rlim_data[0];
+		lim[1] = proc->group->rlim_data[1];
+		return;
 	case 3: /* RLIMIT_STACK */
 		if (proc->mm && proc->stack_lo && proc->mm->region_hi > proc->stack_lo)
-			return proc->mm->region_hi - proc->stack_lo;
+			v = proc->mm->region_hi - proc->stack_lo;
 		break;
 	case 6: /* RLIMIT_NPROC */
-		return LXP_NSLOT;
+		v = LXP_NSLOT;
+		break;
 	case 7: /* RLIMIT_NOFILE */
-		return LXP_MAX_FDS;
+		v = LXP_MAX_FDS;
+		break;
 	}
-	return UINT64_MAX; /* RLIM64_INFINITY */
+	lim[0] = lim[1] = v; /* rlim_cur, rlim_max */
 }
 
-/* (pid, resource, new_limit, old_limit) — report the limit; a "new" limit is accepted
- * (inert). getty/login and dropbear query RLIMIT_NOFILE etc. */
+/* (pid, resource, new_limit, old_limit) — for the caller only (0, its tgid or tid). A new
+ * RLIMIT_DATA is stored; new values for the other limits are accepted (inert). getty/login
+ * and dropbear query RLIMIT_NOFILE etc.; hush's ulimit sets through here. */
 long lxp_sys_prlimit64(lxp_proc_t *proc, const long a[6])
 {
-	if ((uint32_t)a[1] >= 16u) /* RLIM_NLIMITS */
+	const uint32_t resource = (uint32_t)a[1];
+	if (resource >= 16u) /* RLIM_NLIMITS */
 		return -LXP_EINVAL;
+	if ((int)a[0] != 0 && (int)a[0] != proc->group->tgid && (int)a[0] != proc->pid)
+		return -LXP_EPERM;
+	uint64_t lim[2];
+	const uintptr_t unew = resource == 2 ? (uintptr_t)a[2] : 0;
+	if (unew) { /* read new before old is written: they may alias */
+		if (lxp_copy_from_guest(proc, lim, unew, sizeof(lim)) != 0)
+			return -LXP_EFAULT;
+		if (lim[0] > lim[1])
+			return -LXP_EINVAL;
+	}
 	uintptr_t uold = (uintptr_t)a[3];
 	if (uold) {
-		uint64_t v = rlimit_value(proc, (uint32_t)a[1]);
-		const uint64_t lim[2] = {v, v}; /* rlim_cur, rlim_max */
-		if (lxp_copy_to_guest(proc, uold, lim, sizeof(lim)) != 0)
+		uint64_t old[2];
+		rlimit_get(proc, resource, old);
+		if (lxp_copy_to_guest(proc, uold, old, sizeof(old)) != 0)
 			return -LXP_EFAULT;
+	}
+	if (unew) {
+		proc->group->rlim_data[0] = lim[0];
+		proc->group->rlim_data[1] = lim[1];
 	}
 	return 0;
 }
@@ -264,9 +288,10 @@ long lxp_sys_ugetrlimit(lxp_proc_t *proc, const long a[6])
 {
 	if ((uint32_t)a[0] >= 16u) /* RLIM_NLIMITS */
 		return -LXP_EINVAL;
-	uint64_t v = rlimit_value(proc, (uint32_t)a[0]);
-	uint32_t v32 = v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
-	const uint32_t lim[2] = {v32, v32}; /* rlim_cur, rlim_max */
+	uint64_t v[2];
+	rlimit_get(proc, (uint32_t)a[0], v);
+	const uint32_t lim[2] = {v[0] > UINT32_MAX ? UINT32_MAX : (uint32_t)v[0],
+				 v[1] > UINT32_MAX ? UINT32_MAX : (uint32_t)v[1]};
 	return lxp_copy_to_guest(proc, (uintptr_t)a[1], lim, sizeof(lim)) != 0 ? -LXP_EFAULT : 0;
 }
 
