@@ -45,7 +45,6 @@
 
 #define PORT_CONFIG g_lxp_zephyr_port_config
 #define prog_regions ((uint8_t (*)[LXP_PROG_REGION_SIZE])(void *)PORT_CONFIG.common.program_regions)
-#define dyn_pools ((uint8_t (*)[LXP_DYN_POOL_SIZE])(void *)PORT_CONFIG.common.dynamic_pools)
 
 BUILD_ASSERT(IS_ENABLED(CONFIG_USERSPACE),
 	     "the Zephyr Linux personality requires unprivileged user threads");
@@ -569,6 +568,8 @@ static int setup_domain(int sidx, uint32_t generation, int ridx)
 		return 0;
 	}
 	uint8_t *region = prog_regions[ridx];
+	size_t dyn_size = 0;
+	uint8_t *dyn_pool = lxp_cortex_m_port_dyn_pool(ridx, &dyn_size);
 	if (state->initialized) {
 		k_mem_domain_remove_partition(&g_domains[ridx], &state->program);
 		k_mem_domain_remove_partition(&g_domains[ridx], &state->dynamic);
@@ -581,8 +582,8 @@ static int setup_domain(int sidx, uint32_t generation, int ridx)
 	state->program.start = (uintptr_t)region;
 	state->program.size = LXP_PROG_REGION_SIZE;
 	state->program.attr = K_MEM_PARTITION_P_RW_U_RW;
-	state->dynamic.start = (uintptr_t)dyn_pools[ridx];
-	state->dynamic.size = LXP_DYN_POOL_SIZE;
+	state->dynamic.start = (uintptr_t)dyn_pool;
+	state->dynamic.size = dyn_size;
 	state->dynamic.attr = K_MEM_PARTITION_P_RW_U_RW;
 	memset(&state->executable, 0, sizeof(state->executable));
 	if (policy.copied_text_executable) {
@@ -616,8 +617,7 @@ static int setup_domain(int sidx, uint32_t generation, int ridx)
 	if (state->program.start != (uintptr_t)prog_regions[ridx] + policy.copied_text_size ||
 	    state->program.size != LXP_PROG_REGION_SIZE - policy.copied_text_size ||
 	    memcmp(&state->program.attr, &expected_rw, sizeof(expected_rw)) != 0 ||
-	    state->dynamic.start != (uintptr_t)dyn_pools[ridx] ||
-	    state->dynamic.size != LXP_DYN_POOL_SIZE ||
+	    state->dynamic.start != (uintptr_t)dyn_pool || state->dynamic.size != dyn_size ||
 	    memcmp(&state->dynamic.attr, &expected_rw, sizeof(expected_rw)) != 0)
 		return -1;
 	if (k_mem_domain_add_partition(&g_domains[ridx], &state->program) != 0)
@@ -676,6 +676,8 @@ static int zephyr_validate_active_profile(int sidx)
 		return 0;
 	uintptr_t expected_program_base = (uintptr_t)prog_regions[ridx];
 	size_t expected_program_size = LXP_PROG_REGION_SIZE;
+	size_t dyn_size = 0;
+	uint8_t *dyn_pool = lxp_cortex_m_port_dyn_pool(ridx, &dyn_size);
 	if (key->copied_text_executable) {
 		expected_program_base += key->copied_text_size;
 		expected_program_size -= key->copied_text_size;
@@ -684,8 +686,7 @@ static int zephyr_validate_active_profile(int sidx)
 	if (state->program.start != expected_program_base ||
 	    state->program.size != expected_program_size ||
 	    memcmp(&state->program.attr, &expected_rw, sizeof(expected_rw)) != 0 ||
-	    state->dynamic.start != (uintptr_t)dyn_pools[ridx] ||
-	    state->dynamic.size != LXP_DYN_POOL_SIZE ||
+	    state->dynamic.start != (uintptr_t)dyn_pool || state->dynamic.size != dyn_size ||
 	    memcmp(&state->dynamic.attr, &expected_rw, sizeof(expected_rw)) != 0 ||
 	    (key->copied_text_executable && (state->executable.start != key->copied_text_base ||
 					     state->executable.size != key->copied_text_size)))
@@ -1023,10 +1024,7 @@ static int zephyr_port_config_valid(void)
 	const uintptr_t programs = (uintptr_t)PORT_CONFIG.common.program_regions;
 	const uintptr_t pools = (uintptr_t)PORT_CONFIG.common.dynamic_pools;
 	const size_t program_bytes = (size_t)LXP_NREG * LXP_PROG_REGION_SIZE;
-	const size_t dynamic_bytes = (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
-	if (!lxp_cortex_m_port_config_valid() ||
-	    PORT_CONFIG.common.pool_class_count != 0u || /* pools are LXP_DYN_POOL_SIZE here */
-	    PORT_CONFIG.guest_quantum_ms == 0u ||
+	if (!lxp_cortex_m_port_config_valid() || PORT_CONFIG.guest_quantum_ms == 0u ||
 	    PORT_CONFIG.quantum_priority >= PORT_CONFIG.guest_priority ||
 	    PORT_CONFIG.guest_priority >= CONFIG_NUM_PREEMPT_PRIORITIES ||
 	    PORT_CONFIG.quantum_priority >= CONFIG_NUM_PREEMPT_PRIORITIES ||
@@ -1035,7 +1033,7 @@ static int zephyr_port_config_valid(void)
 	     (lxp_range_overlaps(PORT_CONFIG.rootfs_base, PORT_CONFIG.rootfs_size, programs,
 				 program_bytes) ||
 	      lxp_range_overlaps(PORT_CONFIG.rootfs_base, PORT_CONFIG.rootfs_size, pools,
-				 dynamic_bytes))))
+				 lxp_cortex_m_pool_bytes(&PORT_CONFIG.common)))))
 		return 0;
 #if defined(CONFIG_MPU_REQUIRES_POWER_OF_TWO_ALIGNMENT)
 	if ((programs & (LXP_PROG_REGION_SIZE - 1u)) != 0u ||

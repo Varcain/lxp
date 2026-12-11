@@ -131,7 +131,8 @@ A new Cortex-M port embeds `.common` first in its configuration, calls
 `lxp_cortex_m_port_config_valid()`, `lxp_cortex_m_port_cache_prepare()` and
 `lxp_cortex_m_port_host_prepare()` from its `prepare`, and keeps only what its RTOS makes
 different. `.common` may list dynamic pool classes, largest first, to give regions pools of
-different sizes; the FreeRTOS port supports them, and the NuttX and Zephyr ports refuse them.
+different sizes; the FreeRTOS, NuttX and Zephyr ports program each region's pool with its own
+size, and the host sizes the pool storage to the table's total.
 
 ## Building
 

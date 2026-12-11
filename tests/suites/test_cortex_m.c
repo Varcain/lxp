@@ -275,6 +275,9 @@ static void test_pool_classes_carve_largest_first(void **state)
 		assert_int_equal(size, r == 0 ? BIG_POOL : SMALL_POOL);
 		assert_int_equal(at & (size - 1u), 0);
 	}
+	/* The table's window ends just below the programs; LXP_NREG big pools would not. */
+	c = pool_config(classes, 2, 0x10000000u - 3u * BIG_POOL);
+	assert_true(lxp_cortex_m_pools_valid(&c));
 
 	const lxp_cortex_m_pool_class_t mid[] = {{2u * SMALL_POOL, 2}, {SMALL_POOL, LXP_NREG - 2}};
 	c = pool_config(mid, 2, POOL_BASE);
@@ -338,6 +341,29 @@ static void test_pools_without_classes_keep_the_fixed_layout(void **state)
 	assert_false(lxp_cortex_m_pools_valid(&c));
 }
 
+/* The pool total is the table's sum, which ports use to contain the pools in their window;
+ * without a table it stays LXP_NREG uniform pools. */
+static void test_pool_bytes_sum_the_classes(void **state)
+{
+	(void)state;
+	lxp_cortex_m_port_common_t c = pool_config(NULL, 0, POOL_BASE);
+	assert_int_equal(lxp_cortex_m_pool_bytes(&c), (size_t)LXP_NREG * LXP_DYN_POOL_SIZE);
+
+	const lxp_cortex_m_pool_class_t two[] = {{BIG_POOL, 1}, {SMALL_POOL, LXP_NREG - 1}};
+	c = pool_config(two, 2, POOL_BASE);
+	assert_int_equal(lxp_cortex_m_pool_bytes(&c), BIG_POOL + (LXP_NREG - 1) * SMALL_POOL);
+
+	const lxp_cortex_m_pool_class_t three[] = {
+		{BIG_POOL, 1}, {2u * SMALL_POOL, 2}, {SMALL_POOL, LXP_NREG - 3}};
+	c = pool_config(three, 3, POOL_BASE);
+	assert_int_equal(lxp_cortex_m_pool_bytes(&c),
+			 BIG_POOL + 4u * SMALL_POOL + (LXP_NREG - 3) * SMALL_POOL);
+	/* The total ends where the last region's pool ends. */
+	size_t size = 0;
+	uintptr_t last = (uintptr_t)lxp_cortex_m_pool_at(&c, LXP_NREG - 1, &size);
+	assert_int_equal(last + size, POOL_BASE + lxp_cortex_m_pool_bytes(&c));
+}
+
 int test_cortex_m_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -355,6 +381,7 @@ int test_cortex_m_run(void)
 		cmocka_unit_test(test_pool_classes_carve_largest_first),
 		cmocka_unit_test(test_pool_classes_reject_bad_tables),
 		cmocka_unit_test(test_pools_without_classes_keep_the_fixed_layout),
+		cmocka_unit_test(test_pool_bytes_sum_the_classes),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }

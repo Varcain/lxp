@@ -71,7 +71,6 @@
 #include "../common/lxp_cortex_m_port.h"
 
 #define PORT_CONFIG g_lxp_nuttx_port_config
-#define dyn_pools ((uint8_t (*)[LXP_DYN_POOL_SIZE])(void *)PORT_CONFIG.common.dynamic_pools)
 #define prog_regions ((uint8_t (*)[LXP_PROG_REGION_SIZE])(void *)PORT_CONFIG.common.program_regions)
 
 /* NuttX's own SVCall handler — chained (not patched) for non-Linux svcs.
@@ -981,12 +980,12 @@ static int lxp_memfault_handler(int irq, void *context, void *arg)
 
 /* ---- inter-program isolation: per-program MPU regions on every context switch ---------------- */
 /* Program regions 2+3 for the program that owns region `ridx`: region 2 = its data segment
- * (prog_regions[ridx]), region 3 = its dynamic-link arena (dyn_pools[ridx]) — HIGHER priority than
+ * (prog_regions[ridx]), region 3 = its dynamic-link arena (its pool) — HIGHER priority than
  * the privileged-only whole-pool base (region 1), so for THIS program those two ranges become
  * unprivileged RW while the rest of the pool stays privileged-only (a sibling's region is denied).
- * Both are power-of-2 sized and naturally aligned (the pool base is aligned to the region size and
- * the array stride equals the size), so each maps as one exact MPU region. Execute-never (W^X —
- * code lives in the shared region 0). */
+ * Both are power-of-2 sized and naturally aligned (program regions by the base and stride, pools by
+ * nuttx_port_config_valid without a class table and by lxp_cortex_m_pools_valid with one), so each
+ * maps as one exact MPU region. Execute-never (W^X — code lives in the shared region 0). */
 /* Compile one complete logical policy into the four native MPU descriptors
  * used by the switch hook: program, dynamic pool, and two driver capabilities.
  * The registered driver's map_device transition produced the slot's device
@@ -1017,9 +1016,11 @@ static int nuttx_prepare_profile(int sidx, const lxp_memory_policy_t *policy)
 	prepared->rbar[0] = (uint32_t)program_base;
 	prepared->rasr[0] = lxp_cortex_m_mpu_rasr(writable_size, 3u,
 						  PORT_CONFIG.common.guest_memory_texscb, 1, 0u);
-	prepared->rbar[1] = (uint32_t)(uintptr_t)dyn_pools[ridx];
-	prepared->rasr[1] = lxp_cortex_m_mpu_rasr(LXP_DYN_POOL_SIZE, 3u,
-						  PORT_CONFIG.common.guest_memory_texscb, 1, 0u);
+	size_t dyn_size = 0;
+	uint8_t *dyn_pool = lxp_cortex_m_port_dyn_pool(ridx, &dyn_size);
+	prepared->rbar[1] = (uint32_t)(uintptr_t)dyn_pool;
+	prepared->rasr[1] =
+		lxp_cortex_m_mpu_rasr(dyn_size, 3u, PORT_CONFIG.common.guest_memory_texscb, 1, 0u);
 
 	unsigned caps = 0;
 	for (unsigned i = 0; i < LXP_DEVICE_MPU_COUNT; i++) {
@@ -1054,8 +1055,8 @@ static int nuttx_prepare_profile(int sidx, const lxp_memory_policy_t *policy)
 		.execute_never = 1u,
 	};
 	const struct lxp_cortex_m_mpu_expectation dynamic = {
-		.base = (uintptr_t)dyn_pools[ridx],
-		.size = LXP_DYN_POOL_SIZE,
+		.base = (uintptr_t)dyn_pool,
+		.size = dyn_size,
 		.texscb = PORT_CONFIG.common.guest_memory_texscb,
 		.access = 3u,
 		.execute_never = 1u,
@@ -1281,10 +1282,8 @@ static int nuttx_port_config_valid(void)
 	const uintptr_t programs = (uintptr_t)PORT_CONFIG.common.program_regions;
 	const uintptr_t pools = (uintptr_t)PORT_CONFIG.common.dynamic_pools;
 	const size_t program_bytes = (size_t)LXP_NREG * LXP_PROG_REGION_SIZE;
-	const size_t dynamic_bytes = (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
-	if (!lxp_cortex_m_port_config_valid() ||
-	    PORT_CONFIG.common.pool_class_count != 0u || /* pools are LXP_DYN_POOL_SIZE here */
-	    !PORT_CONFIG.common.thread_list || !PORT_CONFIG.slot_stacks ||
+	if (!lxp_cortex_m_port_config_valid() || !PORT_CONFIG.common.thread_list ||
+	    !PORT_CONFIG.slot_stacks ||
 	    PORT_CONFIG.slot_stack_stride < PORT_CONFIG.slot_stack_size ||
 	    PORT_CONFIG.slot_stack_size < 1024u || PORT_CONFIG.slot_stack_count < LXP_NSLOT ||
 	    PORT_CONFIG.guest_priority == 0u ||
@@ -1312,7 +1311,8 @@ static int nuttx_port_config_valid(void)
 		.enabled = 1u,
 	};
 	return lxp_cortex_m_mpu_region_contains(&pool, programs, program_bytes) &&
-	       lxp_cortex_m_mpu_region_contains(&pool, pools, dynamic_bytes);
+	       lxp_cortex_m_mpu_region_contains(&pool, pools,
+						lxp_cortex_m_pool_bytes(&PORT_CONFIG.common));
 }
 
 /* Per-run bring-up / teardown (was the body of the old lxp_run() wrapper). The
@@ -1387,7 +1387,7 @@ static int nuttx_validate_static_mpu(void)
 					      (size_t)LXP_NREG * LXP_PROG_REGION_SIZE) ||
 	    !lxp_cortex_m_mpu_region_contains(&snapshot.regions[1],
 					      (uintptr_t)PORT_CONFIG.common.dynamic_pools,
-					      (size_t)LXP_NREG * LXP_DYN_POOL_SIZE))
+					      lxp_cortex_m_pool_bytes(&PORT_CONFIG.common)))
 		return 0;
 	if (rootfs->enabled)
 		return lxp_cortex_m_mpu_region_matches(&snapshot.regions[4], rootfs->base,

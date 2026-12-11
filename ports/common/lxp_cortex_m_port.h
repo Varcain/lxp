@@ -40,6 +40,16 @@ static inline uint8_t *lxp_cortex_m_pool_at(const lxp_cortex_m_port_common_t *c,
 	return base + index * pool;
 }
 
+/* Total bytes of @p c's dynamic pools: the sum of the class table, or
+ * LXP_NREG * LXP_DYN_POOL_SIZE without one. */
+static inline size_t lxp_cortex_m_pool_bytes(const lxp_cortex_m_port_common_t *c)
+{
+	size_t bytes = c->pool_class_count ? 0u : (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
+	for (size_t i = 0; i < c->pool_class_count; i++)
+		bytes += c->pool_classes[i].size * c->pool_classes[i].count;
+	return bytes;
+}
+
 /* 1 when @p c's dynamic pools are laid out validly, else 0. A class table must list
  * power-of-two sizes from 32 bytes to LXP_DYN_POOL_SIZE, strictly decreasing, with
  * non-zero counts summing to LXP_NREG, on a base aligned to the first size. Without
@@ -47,12 +57,10 @@ static inline uint8_t *lxp_cortex_m_pool_at(const lxp_cortex_m_port_common_t *c,
  * way the pools must not overlap the program regions. */
 static inline int lxp_cortex_m_pools_valid(const lxp_cortex_m_port_common_t *c)
 {
-	size_t bytes = (size_t)LXP_NREG * LXP_DYN_POOL_SIZE;
 	if (c->pool_class_count) {
 		if (!c->pool_classes)
 			return 0;
 		size_t regions = 0, previous = SIZE_MAX;
-		bytes = 0;
 		for (size_t i = 0; i < c->pool_class_count; i++) {
 			size_t size = c->pool_classes[i].size, count = c->pool_classes[i].count;
 			if (size < 32u || size > LXP_DYN_POOL_SIZE || (size & (size - 1u)) != 0u ||
@@ -60,7 +68,6 @@ static inline int lxp_cortex_m_pools_valid(const lxp_cortex_m_port_common_t *c)
 				return 0;
 			previous = size;
 			regions += count;
-			bytes += size * count;
 		}
 		if (regions != LXP_NREG ||
 		    ((uintptr_t)c->dynamic_pools & (c->pool_classes[0].size - 1u)) != 0u)
@@ -69,9 +76,10 @@ static inline int lxp_cortex_m_pools_valid(const lxp_cortex_m_port_common_t *c)
 		   c->dynamic_pool_count < LXP_NREG) {
 		return 0;
 	}
-	return c->dynamic_pools && !lxp_range_overlaps((uintptr_t)c->program_regions,
-						       (size_t)LXP_NREG * LXP_PROG_REGION_SIZE,
-						       (uintptr_t)c->dynamic_pools, bytes);
+	return c->dynamic_pools &&
+	       !lxp_range_overlaps((uintptr_t)c->program_regions,
+				   (size_t)LXP_NREG * LXP_PROG_REGION_SIZE,
+				   (uintptr_t)c->dynamic_pools, lxp_cortex_m_pool_bytes(c));
 }
 
 /* 1 when the common configuration is complete and consistent, else 0. */
