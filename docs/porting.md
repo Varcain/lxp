@@ -109,6 +109,8 @@ A guest's MemManage, BusFault or UsageFault must not take the system down.
    the frame is valid (no stacking error in CFSR) so the host can name the faulting file.
    On Zephyr this is best effort: it reports a single reason code, so a stacking error that
    comes with an access violation is reported as the violation and its frame is passed.
+   The address comes from MMFAR for a data access violation and from BFAR for a precise
+   bus error.
 3. A fault from privileged code is a host bug: pass it to the RTOS's fatal path.
 
 The handler must not execute a VFP instruction before it has dealt with a pending lazy FP

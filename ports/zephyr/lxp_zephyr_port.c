@@ -950,11 +950,11 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 
 			lxp_guest_fault_t fault = {
 				.detail = diag->cfsr ? diag->cfsr : reason,
-				.address = (diag->cfsr & LXP_CORTEX_M_SCB_CFSR_MMARVALID)
-						   ? diag->mmfar
-					   : (diag->cfsr & LXP_CORTEX_M_SCB_CFSR_BFARVALID)
-						   ? diag->bfar
-						   : 0u,
+				/* Zephyr has cleared CFSR; the reason says which register the
+				 * fault wrote. */
+				.address = reason == K_ERR_ARM_MEM_DATA_ACCESS	      ? diag->mmfar
+					   : reason == K_ERR_ARM_BUS_PRECISE_DATA_BUS ? diag->bfar
+										      : 0u,
 			};
 			/* CFSR is already cleared here, so only the reason code can say the
 			 * frame was never stacked. */
