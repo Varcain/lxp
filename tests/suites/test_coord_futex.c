@@ -4,8 +4,8 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * Coordinator tests for futex co-runner detection, FUTEX_WAKE bookkeeping and signal delivery
- * at a futex call that does not park.
+ * Coordinator tests for futex waits, FUTEX_WAKE bookkeeping and signal delivery at a futex
+ * call that does not park.
  */
 #include <setjmp.h> /* cmocka ordering */
 #include <stdarg.h>
@@ -20,34 +20,7 @@
 #include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_mock_engine.h"
 
-/* ---- futex: co-runner gate + FUTEX_WAKE bookkeeping ------------------------- */
-/* lxp_futex_has_corunner: a FUTEX_WAIT only parks when another live thread shares the region
- * (else nobody could ever wake it). */
-static void test_futex_has_corunner(void **state)
-{
-	(void)state;
-	g_lxp_rt.slots[0].proc.alive = 1;
-	g_lxp_rt.slots[0].proc.mm->region.index = 2;
-	assert_false(lxp_futex_has_corunner(&g_lxp_rt.slots[0].proc)); /* alone in region 2 */
-
-	g_lxp_rt.slots[1].proc.alive = 1;
-	g_lxp_rt.slots[1].proc.mm->region.index = 3;
-	/* a live proc, but a different region */
-	assert_false(lxp_futex_has_corunner(&g_lxp_rt.slots[0].proc));
-
-	lxp_proc_mm_put(&g_lxp_rt.slots[2].proc);
-	assert_int_equal(lxp_proc_mm_fork(&g_lxp_rt.slots[2].proc, &g_lxp_rt.slots[0].proc,
-					  LXP_CLONE_VM),
-			 0);
-	g_lxp_rt.slots[2].proc.alive = 1;
-	/* a co-runner shares the mm */
-	assert_true(lxp_futex_has_corunner(&g_lxp_rt.slots[0].proc));
-
-	g_lxp_rt.slots[2].proc.alive = 0;
-	/* it exited -> no longer a co-runner */
-	assert_false(lxp_futex_has_corunner(&g_lxp_rt.slots[0].proc));
-}
-
+/* ---- futex: FUTEX_WAKE bookkeeping ------------------------------------------ */
 /* FUTEX_WAKE marks up to `val` waiters queued on the same uaddr (and no others). The
  * addresses here are only compared, never dereferenced, so plain integers stand in for the
  * 32-bit guest pointers (the deref path is covered on-target by the M5 QEMU guest). */
@@ -168,8 +141,7 @@ static long futex_wait(lxp_proc_t *p, int op, uint32_t *word, const void *ts, in
 	return p->wait.kind == LXP_WAIT_FUTEX ? 1 : (long)(int32_t)f.r[0];
 }
 
-/* A single-threaded wait with nobody to wake it: untimed it returns -EAGAIN at once; timed,
- * a reached deadline or a bad timespec answers at once and the value check still wins. */
+/* A reached deadline or a bad timespec answers at once, and the value check still wins. */
 static void test_futex_wait_alone_without_parking(void **state)
 {
 	(void)state;
@@ -177,7 +149,6 @@ static void test_futex_wait_alone_without_parking(void **state)
 	uint32_t *m = futex_guest(&p);
 	int32_t *ts = (int32_t *)(m + 4);
 	m[0] = 5;
-	assert_int_equal(futex_wait(p, 0, m, NULL, 0), -LXP_EAGAIN);
 	ts[1] = 0; /* zero relative timeout */
 	assert_int_equal(futex_wait(p, 0, m, ts, 0), -LXP_ETIMEDOUT);
 	ts[1] = 1000; /* absolute 1 us: the mock clock's now */
@@ -217,6 +188,27 @@ static void test_futex_timed_wait_alone_times_out(void **state)
 	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
 }
 
+/* An untimed wait parks even with no other thread in its address space, as on Linux: a lock
+ * whose owner died sleeps until a FUTEX_WAKE or a signal instead of spinning on -EAGAIN. */
+static void test_futex_untimed_wait_alone_parks(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	m[0] = 5;
+	assert_int_equal(futex_wait(p, 0, m, NULL, 0), 1);
+	assert_int_equal(p->wait.data.futex.deadline_us, 0);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	struct lxp_blocked_scan s = lxp_scan_blocked(UINT64_C(1) << 40);
+	assert_false(s.progress); /* no deadline to reach */
+	assert_true(s.any_busy);  /* still a busy run for the idle watchdog */
+	assert_int_equal(g_mock.resume_calls, 0);
+	lxp_signal_latch(p, LXP_SIGINT); /* still killable */
+	assert_true(lxp_scan_blocked(UINT64_C(1) << 40).progress);
+	assert_int_equal(p->intent.kind, LXP_INTENT_EXIT);
+}
+
 /* futex_time64 keeps only the low 32 bits of tv_nsec, as Linux does for a 32-bit task: a
  * libc timespec with a 64-bit time_t has padding there that may hold garbage. */
 static void test_futex_time64_ignores_nsec_padding(void **state)
@@ -245,15 +237,15 @@ static long trap_futex(lxp_proc_t *p, int op, uint32_t *word, uint32_t val, stru
 	return (int32_t)f->r[0];
 }
 
-/* A lone wait returns -EAGAIN without parking, so a lock retry loop re-enters only futex: a
- * latched SIGINT must still be taken there, or the loop can never be interrupted or killed. */
+/* A wait whose value already moved returns -EAGAIN without parking, so a retry loop re-enters
+ * only futex: a latched SIGINT must still be taken there. */
 static void test_futex_without_park_takes_pending_signal(void **state)
 {
 	(void)state;
 	lxp_proc_t *p;
 	uint32_t *m = futex_guest(&p);
 	struct lxp_frame f;
-	m[0] = 5;
+	m[0] = 6;
 	lxp_signal_latch(p, LXP_SIGINT);
 	(void)trap_futex(p, 0, m, 5, &f);
 	assert_int_equal(p->intent.kind, LXP_INTENT_EXIT);
@@ -272,7 +264,7 @@ static void test_futex_without_park_runs_handler_with_result(void **state)
 	struct lxp_frame f;
 	p->sighand->handler[LXP_SIGUSR1] = 0x1234u;
 	p->sighand->restorer = 0x5678u;
-	m[0] = 5;
+	m[0] = 6;
 	lxp_signal_latch(p, LXP_SIGUSR1);
 	assert_int_equal(trap_futex(p, 0, m, 5, &f), LXP_SIGUSR1);
 	assert_int_equal(f.r[15], 0x1234u);
@@ -287,9 +279,7 @@ static void test_futex_without_park_runs_handler_with_result(void **state)
 	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 1);
 
 	p->sig_blocked = 0;
-	lxp_proc_mm_put(&g_lxp_rt.slots[2].proc);
-	assert_int_equal(lxp_proc_mm_fork(&g_lxp_rt.slots[2].proc, p, LXP_CLONE_VM), 0);
-	g_lxp_rt.slots[2].proc.alive = 1; /* a co-runner: the wait now parks */
+	m[0] = 5; /* the wait now parks */
 	lxp_signal_latch(p, LXP_SIGUSR1);
 	(void)trap_futex(p, 0, m, 5, &f);
 	assert_int_equal(p->wait.kind, LXP_WAIT_FUTEX);
@@ -300,11 +290,11 @@ static void test_futex_without_park_runs_handler_with_result(void **state)
 int test_coord_futex_run(void)
 {
 	const struct CMUnitTest tests[] = {
-		cmocka_unit_test_setup(test_futex_has_corunner, reset_state),
 		cmocka_unit_test_setup(test_futex_wake_marks_waiters, reset_state),
 		cmocka_unit_test_setup(test_futex_unsupported_ops_enosys, reset_state),
 		cmocka_unit_test_setup(test_futex_wait_alone_without_parking, reset_state),
 		cmocka_unit_test_setup(test_futex_timed_wait_alone_times_out, reset_state),
+		cmocka_unit_test_setup(test_futex_untimed_wait_alone_parks, reset_state),
 		cmocka_unit_test_setup(test_futex_time64_ignores_nsec_padding, reset_state),
 		cmocka_unit_test_setup(test_futex_without_park_takes_pending_signal, reset_state),
 		cmocka_unit_test_setup(test_futex_without_park_runs_handler_with_result,

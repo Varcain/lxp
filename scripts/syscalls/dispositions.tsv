@@ -176,7 +176,7 @@ tkill	run-loop-handled	signals the task with that tid; init: ESRCH
 tgkill	run-loop-handled	signals the task with that tid in thread group tgid; init: ESRCH
 sigreturn	run-loop-handled	restores the pre-signal frame
 rt_sigreturn	run-loop-handled	restores the pre-signal frame
-futex	run-loop-handled	co-running threads: WAIT parks, WAKE resumes (lxp_futex); other ops -ENOSYS
+futex	run-loop-handled	WAIT parks until a WAKE, its timeout or a signal, even with no other thread (as Linux); WAKE resumes waiters (lxp_futex); other ops -ENOSYS
 futex_time64	run-loop-handled	same as futex
 
 # ---- deliberately-enosys (intentionally unimplemented; falls to default) -----

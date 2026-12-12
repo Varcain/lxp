@@ -293,8 +293,8 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		lxp_park_frame(f, proc);
 		return;
 	}
-	/* futex: a co-running thread's WAIT parks here / WAKE resumes peers (needs the proc
-	 * table + event_post, so it is coordinator-handled, not a plain dispatch case). */
+	/* futex: WAIT parks here / WAKE resumes waiters (needs the proc table + event_post, so
+	 * it is coordinator-handled, not a plain dispatch case). */
 	if (nr == LXP_NR_futex || nr == LXP_NR_futex_time64) {
 		lxp_futex(f, proc, nr == LXP_NR_futex_time64);
 		/* A call that did not park is a signal boundary too: a lock retry loop on -EAGAIN

@@ -219,8 +219,6 @@ void lxp_coordinator_report_no_slot(const lxp_proc_t *proc, uint64_t soft_limit)
 void lxp_coordinator_exit_slot(int slot, int group, int status, uint8_t reason, uint32_t detail);
 /* futex(2) from the trap: answers in @p f->r[0] or parks the caller (src/run/lxp_futex.c). */
 void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64);
-/* Whether another live thread shares @p proc's address space and could wake its futex wait. */
-int lxp_futex_has_corunner(const lxp_proc_t *proc);
 /* The slots whose live address space lies in region @p region. */
 unsigned lxp_region_live_users(int region);
 lxp_region_ref_t lxp_region_ref_at(int region);

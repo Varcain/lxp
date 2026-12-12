@@ -4,8 +4,8 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * futex(2) for co-running CLONE_VM threads: waits park in the coordinator and wakes mark
- * the matching waiters for it to resume.
+ * futex(2): waits park in the coordinator and wakes mark the matching waiters for it to
+ * resume.
  */
 #include "lxp_guest.h"
 #include "lxp_internal.h"
@@ -14,30 +14,11 @@
 #include "run/lxp_coordinator.h"
 #include "run/lxp_runtime_store.h"
 
-/* Another live thread shares this proc's address space (a co-running CLONE_VM thread or its
- * creator) — the only case where a parked FUTEX_WAIT could ever be woken. Without one, an
- * untimed wait would deadlock, so the futex handler returns -EAGAIN instead of parking. */
-int lxp_futex_has_corunner(const lxp_proc_t *proc)
-{
-	if (!proc || !proc->mm)
-		return 0;
-	/* A suspended vfork parent shares our region but is frozen until we exec/exit, so it can
-	 * never FUTEX_WAKE us — exclude it (proc->vfork_parent.index), or a vfork child's libc
-	 * futex would park forever instead of failing with -EAGAIN and making progress. */
-	int vp = proc->vfork_parent.index;
-	for (int s = 0; s < LXP_NSLOT; s++) {
-		const lxp_proc_t *q = &g_lxp_rt.slots[s].proc;
-		if (q != proc && q->alive && q->mm == proc->mm && s != vp)
-			return 1;
-	}
-	return 0;
-}
-
-/* futex(2): a uaddr-keyed wait/wake over the shared region of co-running threads. FUTEX_WAIT
- * parks the caller when *uaddr still equals the expected value AND it has a timeout or a
- * co-runner exists to wake it (else -EAGAIN); FUTEX_WAKE marks up to `val` matching waiters and asks the coordinator to
- * resume them (with 0). Other ops fail with -ENOSYS. Intercepted here (not in the dispatch
- * switch) because the wake path needs the coordinator's proc table + event_post. */
+/* futex(2): a uaddr-keyed wait/wake. FUTEX_WAIT parks the caller when *uaddr still equals
+ * the expected value (else -EAGAIN), even with no other thread to wake it, as on Linux: a
+ * signal still ends the wait. FUTEX_WAKE marks up to `val` matching waiters and asks the
+ * coordinator to resume them (with 0). Other ops fail with -ENOSYS. Intercepted here (not in
+ * the dispatch switch) because the wake path needs the coordinator's proc table + event_post. */
 void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 {
 	uintptr_t uaddr = (uintptr_t)f->r[0];
@@ -89,14 +70,8 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 			f->r[0] = (uint32_t)-LXP_EAGAIN; /* value already moved: do not sleep */
 			return;
 		}
-		if (!utimeout && !lxp_futex_has_corunner(proc)) {
-			/* untimed and single-threaded: retry the userspace lock */
-			f->r[0] = (uint32_t)-LXP_EAGAIN;
-			return;
-		}
-		/* A timed wait parks even alone: the coordinator resumes it with -ETIMEDOUT at
-		 * the deadline, or a signal interrupts it. A deadline already reached (a zero
-		 * relative or past absolute timeout) times out at once. */
+		/* The coordinator resumes a timed wait with -ETIMEDOUT at the deadline. A deadline
+		 * already reached (a zero relative or past absolute timeout) times out at once. */
 		uint64_t deadline = 0;
 		if (utimeout) {
 			uint64_t now = 0;
