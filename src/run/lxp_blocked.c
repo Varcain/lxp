@@ -157,6 +157,7 @@ static int lxp_blocked_pending_fatal(const lxp_proc_t *proc)
 
 static void lxp_blocked_clear_stop(lxp_proc_t *proc)
 {
+	lxp_child_stop_cleared(proc);
 	proc->stopped = 0;
 	proc->stop_kind = LXP_STOP_NONE;
 	proc->stop_sig = 0;

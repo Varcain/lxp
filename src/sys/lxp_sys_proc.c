@@ -402,13 +402,7 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 		int pid = group->child_pid[i];
 		int code = group->child_status[i];
 		int kind = group->child_kind[i];
-		for (int j = i + 1; j < group->child_count; j++) {
-			group->child_pid[j - 1] = group->child_pid[j];
-			group->child_status[j - 1] = group->child_status[j];
-			group->child_kind[j - 1] = group->child_kind[j];
-			group->child_clone[j - 1] = group->child_clone[j];
-		}
-		group->child_count--;
+		lxp_child_record_drop(group, i);
 		if (status)
 			(void)lxp_guest_put_u32(proc, status,
 						(uint32_t)((kind == LXP_CHILD_STOPPED)

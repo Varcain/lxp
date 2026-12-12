@@ -1032,7 +1032,8 @@ static void assert_stop_only_signals_init(const lxp_proc_t *proc, const lxp_proc
 }
 
 /* An adopted child's stop only raises SIGCHLD in init, on every path a stop takes. Init
- * waits without WUNTRACED, so a queued STOPPED record would stay in its queue for good. */
+ * waits without WUNTRACED, so a queued STOPPED record would hold a queue entry until the
+ * child continues or dies. */
 static void test_adopted_child_stop_only_signals_init(void **state)
 {
 	(void)state;

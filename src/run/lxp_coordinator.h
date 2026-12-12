@@ -178,6 +178,8 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret);
 /* @p adopted: the child's group was handed to init (lxp_thread_group_t.adopted).
  * @p clone: its exit signal is not SIGCHLD, so only wait4(__WCLONE) sees the event. */
 void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int clone);
+/* @p child continues or dies: its parent may no longer collect the stop. */
+void lxp_child_stop_cleared(const lxp_proc_t *child);
 void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc);
 /* @p status: the wait(2) status word (lxp_encode_wstatus).
  * @p exit_signal: the signal the parent gets (clone's low byte; 0 = none). */

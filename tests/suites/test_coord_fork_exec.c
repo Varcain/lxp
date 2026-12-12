@@ -1550,6 +1550,87 @@ static void test_blocked_wait_ignores_clone_child_exit(void **state)
 	assert_int_equal(status, 2 << 8);
 }
 
+/* Park @p slot in a timer wait, as a sleeping thread. */
+static lxp_proc_t *park_sleeping(int slot)
+{
+	lxp_proc_t *proc = &g_lxp_rt.slots[slot].proc;
+	lxp_wait_t wait = {.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 1000};
+	assert_int_equal(lxp_wait_begin(proc, &wait), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(slot), LXP_OK);
+	return proc;
+}
+
+static void scan_signal(lxp_proc_t *proc, int sig)
+{
+	lxp_signal_latch(proc, sig);
+	assert_true(lxp_scan_blocked(1).progress);
+}
+
+static void kill_slot(int slot)
+{
+	scan_signal(&g_lxp_rt.slots[slot].proc, LXP_SIGKILL);
+	lxp_primary_slot_clear(slot);
+	(void)lxp_handle_exit(slot);
+}
+
+/* LinuxThreads' manager never waits with WUNTRACED. A thread stopped and continued any
+ * number of times must leave it free to clone and to collect the thread's exit. */
+static void test_continued_thread_leaves_manager_budget(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int m = clone_thread_like(0, 0, 20);
+	lxp_proc_t *manager = &g_lxp_rt.slots[m].proc;
+	int t = clone_thread_like(m, 33, 21);
+	lxp_proc_t *thread = park_sleeping(t);
+
+	for (int i = 0; i <= LXP_MAX_CHILD; i++) {
+		scan_signal(thread, LXP_SIGTSTP);
+		assert_true(thread->stopped);
+		scan_signal(thread, LXP_SIGCONT);
+		assert_false(thread->stopped);
+	}
+	assert_int_equal(manager->group->child_count, 0);
+	(void)clone_thread_like(m, 33, 22);
+	kill_slot(t);
+	assert_int_equal(wait_nohang(manager, -1, LXP_WCLONE), 21);
+}
+
+/* A job-control parent collects each stop once. A stop it did not collect before the
+ * child continued or died is gone, as on Linux; other children's records stay. */
+static void test_stop_report_follows_child_state(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *shell = &g_lxp_rt.slots[0].proc;
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	lxp_proc_t *job = park_sleeping(j);
+	int o = clone_thread_like(0, LXP_SIGCHLD, 22);
+	lxp_proc_t *other = park_sleeping(o);
+
+	scan_signal(job, LXP_SIGTSTP);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 21);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 0);
+	scan_signal(job, LXP_SIGCONT);
+
+	scan_signal(other, LXP_SIGTSTP);
+	scan_signal(job, LXP_SIGTSTP);
+	scan_signal(job, LXP_SIGCONT);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 22);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 0);
+
+	scan_signal(job, LXP_SIGTSTP);
+	kill_slot(o); /* its exit queues behind the stop, which the continue drops */
+	scan_signal(job, LXP_SIGCONT);
+	assert_int_equal(shell->group->child_status[0], LXP_SIGKILL);
+	assert_int_equal(wait_nohang(shell, -1, 0), 22);
+
+	scan_signal(job, LXP_SIGTSTP);
+	kill_slot(j);
+	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), 21); /* its exit only */
+	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), -LXP_ECHILD);
+}
+
 /* Init adopts a child whatever its exit signal and gets SIGCHLD for it. */
 static void test_adopted_clone_child_raises_sigchld_in_init(void **state)
 {
@@ -2665,6 +2746,8 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_wait_selects_clone_children, reset_state),
 		cmocka_unit_test_setup(test_wait_reaps_clone_zombie_only_with_wclone, reset_state),
 		cmocka_unit_test_setup(test_blocked_wait_ignores_clone_child_exit, reset_state),
+		cmocka_unit_test_setup(test_continued_thread_leaves_manager_budget, reset_state),
+		cmocka_unit_test_setup(test_stop_report_follows_child_state, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_pids, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_overflow_pid, reset_state),
 		cmocka_unit_test_setup(test_vfork_skips_kernel_pids, reset_state),

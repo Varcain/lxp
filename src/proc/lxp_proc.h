@@ -173,6 +173,19 @@ typedef struct lxp_thread_group {
 	int live_children;
 	uint64_t rlim_data[2]; /**< RLIMIT_DATA {soft, hard}: stored, not enforced. */
 } lxp_thread_group_t;
+
+/* Remove child record @p i, keeping the others in order. */
+static inline void lxp_child_record_drop(lxp_thread_group_t *group, int i)
+{
+	for (int j = i + 1; j < group->child_count; j++) {
+		group->child_pid[j - 1] = group->child_pid[j];
+		group->child_status[j - 1] = group->child_status[j];
+		group->child_kind[j - 1] = group->child_kind[j];
+		group->child_clone[j - 1] = group->child_clone[j];
+	}
+	group->child_count--;
+}
+
 /** One coordinator action requested by a guest task. The discriminant makes
  * fork/exec/exit/deferred-syscall publication structurally exclusive. */
 typedef enum lxp_intent_kind {

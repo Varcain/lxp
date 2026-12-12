@@ -128,6 +128,24 @@ void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int
 	child_event_publish(ppid, &event);
 }
 
+/* Linux keeps one stop state per child, cleared by SIGCONT or death: drop the stop
+ * notice the parent has not collected. The kind check keeps a reused pid's exit. */
+void lxp_child_stop_cleared(const lxp_proc_t *child)
+{
+	const struct lxp_child_event event = {.pid = child->pid, .kind = LXP_CHILD_STOPPED};
+	lxp_proc_t *parent = parent_task_for_child(child->group->ppid, &event);
+	if (!parent)
+		return;
+	lxp_thread_group_t *group = parent->group;
+	for (int i = 0; i < group->child_count; i++) {
+		if (group->child_kind[i] == LXP_CHILD_STOPPED &&
+		    group->child_pid[i] == child->pid) {
+			lxp_child_record_drop(group, i);
+			return;
+		}
+	}
+}
+
 int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
 {
 	for (int slot = 0; slot < LXP_NSLOT; slot++) {
