@@ -2400,6 +2400,65 @@ static void test_exec_reports_a_full_class(void **state)
 	assert_int_equal(g_no_slot_calls, 1);
 }
 
+/* As on Linux, an exec refused before its commit leaves the caller's close-on-exec fds,
+ * shared fd table and /proc/self/exe alone; a commit closes those fds in a private table. */
+static void test_refused_exec_keeps_the_caller_intact(void **state)
+{
+	(void)state;
+	static uint8_t image[128];
+	build_coord_fdpic(image);
+	static const lxp_file_t rootfs[] = {
+		{.path = "/bin/sh", .data = image, .size = sizeof(image), .mode = 0100755},
+		{.path = "/bin/big", .data = image, .size = sizeof(image), .mode = 0100755},
+	};
+	lxp_run_config_t cfg = {.rootfs = rootfs, .rootfs_count = 2};
+	g_lxp_rt.cfg = &cfg;
+	mixed_pools();
+	make_clone_parent(0, 2);
+	make_valid_running_slot(8, 0);
+	make_valid_running_slot(9, 1); /* the 256-byte class is full */
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	lxp_proc_set_rootfs(p, rootfs, 2);
+	memset(&g_mock_exec_captures[0], 0, sizeof(g_mock_exec_captures[0]));
+	lxp_proc_bind_exec_capture(p, &g_mock_exec_captures[0]);
+	p->exec_file_idx = 0;
+	p->group->rlim_data[0] = 200;
+	char *mem = (char *)g_mock_regions[2];
+	strcpy(mem, "/bin/big");
+	char **argv = (char **)(void *)(mem + 64);
+	argv[0] = mem;
+	argv[1] = NULL;
+	long cfd = lxp_syscall(p, LXP_NR_eventfd2, 0, LXP_EFD_CLOEXEC, 0, 0, 0, 0);
+	long nfd = lxp_syscall(p, LXP_NR_eventfd2, 0, 0, 0, 0, 0, 0);
+	assert_true(cfd >= 0 && nfd >= 0);
+	lxp_proc_t *peer = &g_lxp_rt.slots[clone_thread_like(0, 0, 20)].proc;
+
+	assert_int_equal(lxp_syscall(p, LXP_NR_execve, (long)(uintptr_t)mem, (long)(uintptr_t)argv,
+				     0, 0, 0, 0),
+			 0);
+	lxp_handle_exec(0);
+	assert_int_equal(g_mock.resume_r0, -LXP_ENOMEM);
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, cfd, LXP_F_GETFD, 0, 0, 0, 0),
+			 LXP_FD_CLOEXEC);
+	assert_int_equal(p->exec_file_idx, 0);
+	assert_ptr_equal(p->files, peer->files);
+
+	/* A small limit finds a free region and the exec commits. */
+	p->group->rlim_data[0] = 128;
+	assert_int_equal(lxp_syscall(p, LXP_NR_execve, (long)(uintptr_t)mem, (long)(uintptr_t)argv,
+				     0, 0, 0, 0),
+			 0);
+	lxp_handle_exec(0);
+	p = &g_lxp_rt.slots[0].proc;
+	assert_true(p->alive);
+	assert_int_equal(p->exec_file_idx, 1);
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, cfd, LXP_F_GETFD, 0, 0, 0, 0), -LXP_EBADF);
+	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, nfd, LXP_F_GETFD, 0, 0, 0, 0), 0);
+	/* The clone that shared the table keeps its own close-on-exec descriptor. */
+	assert_int_equal(lxp_syscall(peer, LXP_NR_fcntl64, cfd, LXP_F_GETFD, 0, 0, 0, 0),
+			 LXP_FD_CLOEXEC);
+}
+
 /* With one pool size every limit takes the first free region, as before classes. */
 static void test_exec_single_pool_size_takes_first_free_region(void **state)
 {
@@ -2630,6 +2689,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_exec_reserves_a_region_of_the_limit_class, reset_state),
 		cmocka_unit_test_setup(test_exec_refuses_a_full_small_class, reset_state),
 		cmocka_unit_test_setup(test_exec_reports_a_full_class, reset_state),
+		cmocka_unit_test_setup(test_refused_exec_keeps_the_caller_intact, reset_state),
 		cmocka_unit_test_setup(test_exec_single_pool_size_takes_first_free_region,
 				       reset_state),
 		cmocka_unit_test_setup(test_vfork_spare_follows_the_limit_class, reset_state),

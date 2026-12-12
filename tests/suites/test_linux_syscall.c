@@ -618,7 +618,7 @@ static void test_lnx_exec_script_symlink_interp(void **state)
 	assert_int_equal(rc, 0);
 	/* Re-targeted at the interpreter's target, not the script. */
 	assert_int_equal(p.intent.kind, LXP_INTENT_EXEC);
-	assert_string_equal(k_lnkfs[p.exec_file_idx].path, "/bin/busybox");
+	assert_string_equal(k_lnkfs[p.intent.data.exec.file_idx].path, "/bin/busybox");
 	assert_int_equal(p.exec_capture->argc, 2);
 	assert_string_equal(EXEC_ARG(p, 0), "/bin/sh");
 	assert_string_equal(EXEC_ARG(p, 1), "/etc/init.d/rcS");
@@ -1415,7 +1415,7 @@ static void test_lnx_execve(void **state)
 				     (long)(uintptr_t)argv, 0, 0, 0, 0),
 			 0);
 	assert_int_equal(p.intent.kind, LXP_INTENT_EXEC);
-	assert_string_equal(k_rootfs[p.exec_file_idx].path, "/bin/sh");
+	assert_string_equal(k_rootfs[p.intent.data.exec.file_idx].path, "/bin/sh");
 	assert_int_equal(p.exec_capture->argc, 2);
 	assert_string_equal(EXEC_ARG(p, 0), "prog");
 	assert_string_equal(EXEC_ARG(p, 1), "x");
@@ -1527,6 +1527,8 @@ static void test_lnx_exec_checks_interpreter(void **state)
 	fs[8].path = "/lib/ld-uClibc.so.0";
 	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), 0);
 	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+	(void)lxp_syscall(&p, LXP_NR_close, pfd[0], 0, 0, 0, 0, 0);
+	(void)lxp_syscall(&p, LXP_NR_close, pfd[1], 0, 0, 0, 0, 0);
 }
 
 static void test_lnx_exit_and_unknown(void **state)

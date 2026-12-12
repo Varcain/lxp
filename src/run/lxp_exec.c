@@ -26,7 +26,6 @@ void lxp_exec_txn_init(struct exec_txn *tx, int slot)
 	tx->group = tx->old->group;
 	tx->ppid = tx->old->group->ppid;
 	tx->adopted = tx->old->group->adopted;
-	tx->image_index = tx->old->exec_file_idx;
 	memcpy(tx->comm, tx->old->comm, sizeof(tx->comm));
 	tx->region = lxp_region_ref_none();
 	tx->new_ref = lxp_slot_ref_none();
@@ -301,6 +300,7 @@ void lxp_handle_exec(int slot)
 	/* Freeze the old image before reading its trusted capture. */
 	if (lxp_coordinator_park_slot(slot) != LXP_OK)
 		return;
+	int image_index = proc->intent.data.exec.file_idx;
 	(void)lxp_intent_complete(proc, LXP_INTENT_EXEC);
 	lxp_exec_capture_t *capture = proc->exec_capture;
 	if (!capture) {
@@ -316,6 +316,7 @@ void lxp_handle_exec(int slot)
 
 	struct exec_txn tx;
 	lxp_exec_txn_init(&tx, slot);
+	tx.image_index = image_index;
 	const uint8_t *image = NULL;
 	size_t image_size = 0;
 	int remote_exec = 0; /* a staged copy: its text is loaded into the region, not mapped */

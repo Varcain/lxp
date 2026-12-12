@@ -1528,9 +1528,10 @@ long lxp_netfs_retry(lxp_proc_t *p)
 		 * to resume the old image. */
 		(void)lxp_wait_complete(p, LXP_WAIT_NETFS);
 		lxp_exec_stage_publish(p, g_exec_size);
-		if (lxp_intent_begin(p, &(lxp_intent_t){.kind = LXP_INTENT_EXEC}) != 0)
+		lxp_intent_t intent = {.kind = LXP_INTENT_EXEC,
+				       .data.exec.file_idx = LXP_EXEC_STAGED};
+		if (lxp_intent_begin(p, &intent) != 0)
 			return -LXP_EAGAIN;
-		p->exec_file_idx = LXP_EXEC_STAGED;
 		return 0;
 	}
 #endif

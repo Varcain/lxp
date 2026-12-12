@@ -137,7 +137,7 @@ int lxp_netfs_busy(void);
 #if LXP_ENABLE_NETFS_EXEC
 /** execve of a /mnt path: submit walk/getattr/open + chained Tread of the whole ELF into the
  *  exec staging buffer (proc/lxp_exec_stage.h); parks with @c LXP_NETFSW_EXECFETCH. On
- *  completion the retry publishes an @c LXP_INTENT_EXEC with @c exec_file_idx =
+ *  completion the retry publishes an @c LXP_INTENT_EXEC whose target is
  *  @c LXP_EXEC_STAGED and the run loop launches the staged image. Returns 0 (parked) or a
  *  negative Linux errno inline. */
 long lxp_netfs_exec_fetch(lxp_proc_t *p, const char *abspath);

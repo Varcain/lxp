@@ -192,6 +192,9 @@ typedef struct lxp_intent {
 			uintptr_t child_stack;
 		} fork;
 		struct {
+			int file_idx; /* the program to run: a rootfs index or LXP_EXEC_STAGED */
+		} exec;
+		struct {
 			uint8_t group;
 		} exit;
 	} data;
@@ -329,9 +332,9 @@ typedef struct lxp_proc {
 	 * reason, preventing contradictory pending states. */
 	lxp_intent_t intent;
 	lxp_wait_t wait;
-	/* execve request: the target image identity and capture outlive the intent
-	 * while the coordinator relaunches the slot. */
-	int exec_file_idx;		  /**< Rootfs index of the program to run. */
+	/* The running program (/proc/self/exe) and the execve capture. An exec moves
+	 * exec_file_idx to its target only when it commits. */
+	int exec_file_idx;		  /**< Rootfs index of the running program. */
 	lxp_exec_capture_t *exec_capture; /**< Port-owned capture, or NULL if exec is unavailable. */
 	/* Concurrent process model: the run loop coordinates a live process set;
 	 * incarnation, resume, and host lifecycle live in its private slot-runtime

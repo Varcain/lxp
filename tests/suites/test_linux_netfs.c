@@ -717,7 +717,8 @@ static void test_netfs_browse(void **state)
 					   (long)(uintptr_t)xargv, 0, 0, 0, 0),
 				 0);
 		assert_int_equal(xp.intent.kind, LXP_INTENT_EXEC);
-		assert_int_equal(xp.exec_file_idx, LXP_EXEC_STAGED);
+		assert_int_equal(xp.intent.data.exec.file_idx, LXP_EXEC_STAGED);
+		assert_int_equal(xp.exec_file_idx, 0); /* the running program until the commit */
 		assert_int_equal(lxp_syscall(&xp, LXP_NR_fcntl64, pfds[0], LXP_F_GETFD, 0, 0, 0, 0),
 				 LXP_FD_CLOEXEC);
 		size_t xsz = 0;

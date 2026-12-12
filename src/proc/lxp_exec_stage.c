@@ -25,7 +25,7 @@ static int waits_for_stage(const lxp_proc_t *p)
 {
 	if (!p || !p->alive)
 		return 0;
-	if (p->intent.kind == LXP_INTENT_EXEC && p->exec_file_idx == LXP_EXEC_STAGED)
+	if (p->intent.kind == LXP_INTENT_EXEC && p->intent.data.exec.file_idx == LXP_EXEC_STAGED)
 		return 1;
 #if LXP_ENABLE_NETFS_EXEC
 	if (p->wait.kind == LXP_WAIT_NETFS && p->wait.op == LXP_NETFSW_EXECFETCH)

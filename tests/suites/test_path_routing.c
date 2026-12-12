@@ -807,7 +807,7 @@ static void test_exec_from_tmpfs(void **state)
 	long path = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/prog");
 	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), 0);
 	assert_int_equal(g_proc.intent.kind, LXP_INTENT_EXEC);
-	assert_int_equal(g_proc.exec_file_idx, LXP_EXEC_STAGED);
+	assert_int_equal(g_proc.intent.data.exec.file_idx, LXP_EXEC_STAGED);
 	size_t size = 0;
 	const uint8_t *image = lxp_exec_stage_image(&size);
 	assert_int_equal(size, sizeof(prog));

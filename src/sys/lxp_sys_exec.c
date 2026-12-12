@@ -8,7 +8,6 @@
  * argument and environment vectors, and hand the coordinator an exec intent.
  */
 #include "sys/lxp_sys.h"
-#include "fs/lxp_fd_private.h"
 #include "fs/lxp_mount.h"
 #include "fs/lxp_path.h"
 #include "lxp_guest.h"
@@ -275,15 +274,10 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 			return sr;
 		idx = LXP_EXEC_STAGED;
 	}
-	/* close-on-exec: the fd table survives execve (the run loop preserves it), so drop the
-	 * FD_CLOEXEC fds here — the exec is committed past every error check. dropbear confirms
-	 * the shell exec'd by its exec-status pipe (FD_CLOEXEC) closing this way. */
-	if (lxp_proc_files_unshare(p) != 0)
-		return -LXP_ENOMEM;
-	lxp_fd_close_on_exec(p);
+	/* The coordinator may still refuse; fds and exec_file_idx change at its commit. */
 	cap->argc = argc;
-	p->exec_file_idx = idx;
-	if (lxp_intent_begin(p, &(lxp_intent_t){.kind = LXP_INTENT_EXEC}) != 0)
+	lxp_intent_t intent = {.kind = LXP_INTENT_EXEC, .data.exec.file_idx = idx};
+	if (lxp_intent_begin(p, &intent) != 0)
 		return -LXP_EAGAIN;
 	return 0;
 }
