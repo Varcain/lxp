@@ -10,7 +10,6 @@
 #include "sys/lxp_sys.h"
 #include "lxp_guest.h"
 #include "lxp_linux_uapi.h"
-#include "signal/lxp_signal_policy.h"
 
 long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 {
@@ -100,18 +99,10 @@ long lxp_sys_rt_sigprocmask(lxp_proc_t *proc, const long a[6])
 /* (unewset, sigsetsize) */
 long lxp_sys_rt_sigsuspend(lxp_proc_t *proc, const long a[6])
 {
-	/* LinuxThreads suspend(): block until a signal (the restart) is delivered. If one is
-	 * already pending (a restart that beat us here), fall through so the dispatch delivers
-	 * it now; otherwise ask the run loop to park us — the coordinator runs the handler on
-	 * the restart kill() and resumes us. sigsuspend always "returns" -EINTR.
-	 *
-	 * INSTALL the mask arg (POSIX: atomically set the signal mask for the wait): the whole
-	 * point of the restart protocol is that the caller BLOCKS the restart signal normally and
-	 * sigsuspend UNBLOCKS it only while waiting. If we ignore the mask, the restart stays
-	 * blocked, lxp_pending_deliverable() skips it, and the parked thread is never
-	 * woken (deadlock — curl's LinuxThreads resolver: manager, main, and a sigwait thread all
-	 * stuck). The prior mask is restored when the delivered handler returns
-	 * (lxp_sig_restore). */
+	/* Install the wait mask (LinuxThreads unblocks its restart signal only here) and park as
+	 * pause() does, even with a signal already pending: the parked-signal scan gives Linux's
+	 * outcome. An ignored or dropped signal keeps the wait, a stop keeps it across SIGCONT,
+	 * and a caught one returns -EINTR through a handler frame that restores the prior mask. */
 	uintptr_t uset = (uintptr_t)a[0];
 	size_t sz = (size_t)a[1];
 	if (sz != 8)
@@ -119,19 +110,14 @@ long lxp_sys_rt_sigsuspend(lxp_proc_t *proc, const long a[6])
 	uint32_t w[2];
 	if (!uset || lxp_copy_from_guest(proc, w, uset, sizeof(w)) != 0)
 		return -LXP_EFAULT; /* the whole 8-byte mask, or nothing */
+	lxp_wait_t wait = {.kind = LXP_WAIT_SIGSUSPEND};
+	if (lxp_wait_begin(proc, &wait) != 0)
+		return -LXP_EAGAIN;
 	uint64_t m = (uint64_t)w[0] | ((uint64_t)w[1] << 32);
 	m &= ~(lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP)); /* never blockable */
 	proc->sigsuspend_saved_mask = proc->sig_blocked;
 	proc->sig_blocked = m;
 	proc->sigsuspend_active = 1;
-	/* Park unless a signal that is deliverable UNDER THE NEW MASK is already pending — then
-	 * fall through so the dispatch delivers it now. A signal pending but blocked by the new
-	 * mask must NOT keep us running (it stays pending until the mask is restored). */
-	if (!lxp_pending_deliverable(proc)) {
-		lxp_wait_t wait = {.kind = LXP_WAIT_SIGSUSPEND};
-		if (lxp_wait_begin(proc, &wait) != 0)
-			return -LXP_EAGAIN;
-	}
 	return -LXP_EINTR;
 }
 

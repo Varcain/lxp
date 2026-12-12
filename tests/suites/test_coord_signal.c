@@ -19,6 +19,7 @@
 #include "lxp_run_internal.h"
 #include "lxp_syscall.h"
 #include "../framework/lxp_coord_fixture.h"
+#include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_mock_engine.h"
 
 static void test_stopped_wait_completion_is_retained_until_sigcont(void **state)
@@ -1189,6 +1190,146 @@ static void test_pause_waits_for_a_caught_signal(void **state)
 	assert_int_equal(proc->sigsuspend_active, 0);
 }
 
+#define RESTART_SIG 32 /* LinuxThreads' restart signal, __SIGRTMIN */
+
+/* Running slot 0 with a handler for @p sig. */
+static lxp_proc_t *catching_task(int sig)
+{
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[sig] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	return proc;
+}
+
+/* Slot 0's @p proc, blocking @p blocked with @p sig pending, traps rt_sigsuspend(&empty)
+ * and the coordinator runs it. The wait mask sits in a low-4 GiB buffer so the 32-bit
+ * frame register can carry its address. */
+static void sigsuspend_with_pending(lxp_proc_t *proc, int sig, uint64_t blocked)
+{
+	static lxp_lowbuf_t buf;
+	if (!buf.base)
+		buf = lxp_lowbuf_map(64);
+	if (!buf.base || (uint64_t)(uintptr_t)buf.base + buf.cap - 1 > UINT32_MAX)
+		skip();
+	proc->mm->region_lo = (uintptr_t)buf.base;
+	proc->mm->region_hi = (uintptr_t)buf.base + buf.cap;
+	memset(buf.base, 0, buf.cap);
+	proc->sig_blocked = blocked;
+	lxp_signal_latch(proc, sig);
+	struct lxp_frame frame = {0};
+	frame.r[0] = (uint32_t)(uintptr_t)buf.base;
+	frame.r[1] = 8;
+	frame.r[7] = LXP_NR_rt_sigsuspend;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	lxp_execute_deferred(0);
+}
+
+/* The call ends in @p sig's handler with -EINTR as its result, and the handler's frame
+ * restores @p blocked. */
+static void assert_sigsuspend_handler(lxp_proc_t *proc, int sig, uint64_t blocked)
+{
+	for (int i = 0; i < 2 && g_mock.resume_calls == 0; i++)
+		(void)lxp_scan_blocked(1);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, sig);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, -LXP_EINTR);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask, blocked);
+	assert_int_equal(proc->sigsuspend_active, 0);
+}
+
+/* LinuxThreads' suspend with a default-ignored SIGCHLD, or a SIG_IGN signal, pending ahead
+ * of its restart signal: the ignored one is discarded and the call keeps waiting with its
+ * mask until the restart's handler runs, whose frame blocks the restart again. */
+static void test_sigsuspend_waits_past_an_ignored_signal(void **state)
+{
+	(void)state;
+	const int sigs[] = {LXP_SIGCHLD, LXP_SIGUSR2};
+	for (int i = 0; i < 2; i++) {
+		reset_state(NULL);
+		lxp_proc_t *proc = catching_task(RESTART_SIG);
+		proc->sighand->handler[LXP_SIGUSR2] = LXP_SIG_IGN;
+		uint64_t blocked = lxp_sig_bit(RESTART_SIG) | lxp_sig_bit(sigs[i]);
+		lxp_signal_latch(proc, RESTART_SIG);
+		sigsuspend_with_pending(proc, sigs[i], blocked);
+		assert_int_equal(g_mock.resume_calls, 0);
+		assert_int_equal(proc->wait.kind, LXP_WAIT_SIGSUSPEND);
+		assert_int_equal(proc->sig_blocked, 0);
+		assert_sigsuspend_handler(proc, RESTART_SIG, blocked);
+	}
+}
+
+/* A pending SIGTSTP that an orphaned group drops leaves the call waiting; one that stops
+ * the task leaves it waiting again after SIGCONT, with the wait mask still installed. */
+static void test_sigsuspend_waits_past_a_stop(void **state)
+{
+	(void)state;
+	for (int held = 0; held < 2; held++) {
+		reset_state(NULL);
+		lxp_proc_t *init;
+		lxp_proc_t *proc = orphaned_group(&init);
+		if (held) {
+			(void)group_member(3, 5, 1, 5); /* the job's shell */
+			proc->group->ppid = 5;
+		}
+		sigsuspend_with_pending(proc, LXP_SIGTSTP, lxp_sig_bit(LXP_SIGTSTP));
+		(void)lxp_scan_blocked(1);
+		assert_int_equal(proc->stopped, held);
+		lxp_signal_latch(proc, LXP_SIGCONT);
+		(void)lxp_scan_blocked(1);
+		assert_false(proc->stopped);
+		assert_int_equal(g_mock.resume_calls, 0);
+		assert_int_equal(proc->wait.kind, LXP_WAIT_SIGSUSPEND);
+		assert_int_equal(proc->sig_blocked, 0);
+	}
+}
+
+/* hush's wait: sigsuspend(oldset) from a block-all mask with an ignored SIGTSTP pending (^Z
+ * during `wait`), then its own sigprocmask(SIG_SETMASK, &oldset). However the call ended, a handler taken later at a
+ * syscall boundary must restore the mask in force then, not the block-all one. */
+static void test_sigsuspend_leaves_no_mask_for_a_later_handler(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = catching_task(LXP_SIGINT);
+	proc->sighand->handler[LXP_SIGTSTP] = LXP_SIG_IGN;
+	uint64_t all = ~(lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP));
+	sigsuspend_with_pending(proc, LXP_SIGTSTP, all);
+	if (proc->wait.kind == LXP_WAIT_SIGSUSPEND) { /* only a handler ends it */
+		lxp_signal_latch(proc, LXP_SIGINT);
+		assert_sigsuspend_handler(proc, LXP_SIGINT, all);
+		g_lxp_sig_save[0].depth = 0; /* the handler returned */
+	}
+	proc->sig_blocked = 0;
+	struct lxp_frame f = {0};
+	f.r[13] = 0x20001000u;
+	lxp_deliver_signal(&f, proc, LXP_SIGINT, 0);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask, 0);
+}
+
+/* A caught signal already pending still ends the call in its handler. */
+static void test_sigsuspend_runs_a_pending_caught_signal(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = catching_task(LXP_SIGALRM);
+	uint64_t blocked = lxp_sig_bit(LXP_SIGALRM) | lxp_sig_bit(LXP_SIGUSR2);
+	sigsuspend_with_pending(proc, LXP_SIGALRM, blocked);
+	assert_sigsuspend_handler(proc, LXP_SIGALRM, blocked);
+}
+
+/* A default-fatal signal pending at entry ends the call by terminating the task. */
+static void test_sigsuspend_ends_in_a_pending_fatal_signal(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = catching_task(LXP_SIGALRM);
+	sigsuspend_with_pending(proc, LXP_SIGTERM, lxp_sig_bit(LXP_SIGTERM));
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(proc->intent.kind, LXP_INTENT_EXIT);
+	assert_int_equal(proc->exit_signal, LXP_SIGTERM);
+	assert_int_equal(g_mock.resume_calls, 0);
+}
+
 /* An alarm reaches a task that never parks: the scan latches SIGALRM on the running task,
  * whose next syscall takes it, and wakes the coordinator for the next expiry. */
 static void test_alarm_reaches_a_running_task(void **state)
@@ -1423,6 +1564,12 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_at_boundary, reset_state),
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_in_wait, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_sigsuspend_waits_past_an_ignored_signal, reset_state),
+		cmocka_unit_test_setup(test_sigsuspend_waits_past_a_stop, reset_state),
+		cmocka_unit_test_setup(test_sigsuspend_leaves_no_mask_for_a_later_handler,
+				       reset_state),
+		cmocka_unit_test_setup(test_sigsuspend_runs_a_pending_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_sigsuspend_ends_in_a_pending_fatal_signal, reset_state),
 		cmocka_unit_test_setup(test_alarm_reaches_a_running_task, reset_state),
 		cmocka_unit_test_setup(test_interval_alarm_keeps_its_phase, reset_state),
 		cmocka_unit_test_setup(test_armed_alarm_keeps_a_paused_run_busy, reset_state),
