@@ -36,7 +36,7 @@ ioctl	implemented
 ftruncate64	implemented
 eventfd2	implemented	curl threaded-resolver wakeup
 brk	implemented
-mmap2	implemented	arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files
+mmap2	implemented	arena-backed anonymous/copied-file maps, 16-byte aligned; ENOMEM when the pool has no room, reported once per image through on_alloc_fail; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files
 munmap	implemented	exact arena-backed live extents (partial unmap EINVAL); zero-copy/device maps are no-op
 fstat64	implemented
 stat64	implemented
@@ -107,7 +107,7 @@ rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
 pause	implemented	parks until a signal runs a handler or terminates; returns -EINTR
 rt_sigtimedwait_time64	implemented	poll only: dequeues a pending signal in the set, else -EAGAIN; does not block for the timeout
 wait4	implemented	reaps / blocks via the run loop
-execve	implemented	captured; the run loop loads the image
+execve	implemented	captured; the run loop loads the image; a full slot class (ENOMEM) is reported through on_no_slot
 exit	implemented
 exit_group	implemented
 socket	implemented	NET-gated
@@ -169,7 +169,7 @@ set_tid_address	benign-stub	returns the caller's tid
 
 # ---- run-loop-handled (intercepted before dispatch, in src/run/lxp_trap.c) -
 fork	run-loop-handled	spawns a child sharing the parent region
-vfork	run-loop-handled	parent parks until the child execs/exits
+vfork	run-loop-handled	parent parks until the child execs/exits; a full slot class (ENOMEM) is reported through on_no_slot
 clone	run-loop-handled	CLONE_VM treated as a co-running thread
 kill	run-loop-handled	self-signal inline / cross-proc via pending_sig
 tkill	run-loop-handled	signals the task with that tid; init: ESRCH

@@ -20,7 +20,7 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 6 | close | implemented |  |
 | 9 | link | implemented |  |
 | 10 | unlink | implemented |  |
-| 11 | execve | implemented | captured; the run loop loads the image |
+| 11 | execve | implemented | captured; the run loop loads the image; a full slot class (ENOMEM) is reported through on_no_slot |
 | 12 | chdir | implemented |  |
 | 15 | chmod | implemented |  |
 | 19 | lseek | implemented |  |
@@ -86,9 +86,9 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 180 | pread64 | implemented |  |
 | 181 | pwrite64 | implemented |  |
 | 183 | getcwd | implemented |  |
-| 190 | vfork | run-loop-handled | parent parks until the child execs/exits |
+| 190 | vfork | run-loop-handled | parent parks until the child execs/exits; a full slot class (ENOMEM) is reported through on_no_slot |
 | 191 | ugetrlimit | implemented | getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFINITY = ~0UL) |
-| 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps, 16-byte aligned; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files |
+| 192 | mmap2 | implemented | arena-backed anonymous/copied-file maps, 16-byte aligned; ENOMEM when the pool has no room, reported once per image through on_alloc_fail; read-only rootfs zero-copy; device hook; tmpfs (/tmp, /dev/shm) and read-only /data maps are private copies, also MAP_SHARED; ENODEV for shared writable /data maps and /dev drivers without mmap; ESPIPE for /dev/zero, /dev/null, ttys and 9P files |
 | 194 | ftruncate64 | implemented |  |
 | 195 | stat64 | implemented |  |
 | 196 | lstat64 | implemented |  |

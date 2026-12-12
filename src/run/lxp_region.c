@@ -251,8 +251,10 @@ lxp_region_ref_t lxp_vfork_snapshot(lxp_proc_t *par, lxp_slot_ref_t child, uintp
 	 * exec region, even if the child changes its limit before exec. It must hold the
 	 * parent's pool span. */
 	int rsnap = lxp_region_pick(par->group->rlim_data[0]);
-	if (rsnap < 0)
+	if (rsnap < 0) {
+		lxp_coordinator_report_no_slot(par, par->group->rlim_data[0]);
 		return lxp_region_ref_none();
+	}
 	if (par->mm->is_dynamic &&
 	    lxp_region_pool_size(rsnap) < lxp_region_pool_size(par->mm->region.index))
 		return lxp_region_ref_none();

@@ -111,6 +111,12 @@ lxp_identity_t lxp_identity(void)
 	return (lxp_identity_t){LXP_DEFAULT_NODENAME, LXP_DEFAULT_FB_ID, LXP_DEFAULT_INPUT_NAME};
 }
 
+void lxp_report_alloc_fail(lxp_proc_t *proc, size_t len)
+{
+	(void)proc;
+	(void)len;
+}
+
 long lxp_rt_scope_read(char *buf, size_t cap)
 {
 	(void)buf;

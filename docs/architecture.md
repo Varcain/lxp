@@ -68,7 +68,8 @@ program gets the first free region whose dynamic pool is the smallest one at or 
 `RLIMIT_DATA` (the largest pool if none is); init's soft `RLIMIT_DATA` starts at the smallest
 pool (hard unlimited). There is no fallback to another size (ENOMEM); a vfork child keeps its
 snapshot slot even if it changes its limit before exec; and vfork and exec reserve a second
-region before releasing the old one, so they fail unless a slot of the limit's class is free.
+region before releasing the old one, so they fail unless a slot of the limit's class is free
+(reported through the launch policy's `on_no_slot` hook).
 There is no MMU, so `fork` is vfork-style: the child borrows the parent's region, whose
 writable data is snapshotted and restored when the child execs or exits. If a thread shares
 that memory, it keeps running through the window, so nothing is snapshotted or restored, as on
@@ -84,8 +85,8 @@ Linux.
   when its feature gate is on.
 
 The run configuration (`lxp_run_config_t`) adds the rootfs, the network interface, the netfs
-mount and the launch policy (`lxp_launch_config_t`): the console, environment, exit and
-ENOSYS hooks, and the names a guest sees for the system.
+mount and the launch policy (`lxp_launch_config_t`): the console, environment, the exit,
+ENOSYS, failed-mmap and no-free-slot hooks, and the names a guest sees for the system.
 
 ## Errors
 

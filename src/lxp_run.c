@@ -137,6 +137,16 @@ long lxp_rt_scope_read(char *buf, size_t cap)
 	return g_lxp_rt.cfg->launch.rt_scope_read(g_lxp_rt.cfg->launch.rt_scope_ctx, buf, cap);
 }
 
+void lxp_report_alloc_fail(lxp_proc_t *proc, size_t len)
+{
+	if (proc->mm->alloc_fail_logged || !g_lxp_rt.cfg || !g_lxp_rt.cfg->launch.on_alloc_fail)
+		return;
+	proc->mm->alloc_fail_logged = 1;
+	g_lxp_rt.cfg->launch.on_alloc_fail(proc->pid, proc->comm, len,
+					   lxp_arena_capacity(proc->mm->arena),
+					   lxp_arena_used(proc->mm->arena));
+}
+
 int lxp_region_commit_address_space(lxp_region_ref_t ref, lxp_slot_ref_t lease_owner);
 
 void lxp_get_resource_stats(struct lxp_resource_stats *out)
@@ -402,6 +412,13 @@ void lxp_coordinator_report_enosys(long nr, long result)
 	if (result == -LXP_ENOSYS && g_lxp_rt.cfg && g_lxp_rt.cfg->launch.on_enosys &&
 	    !(lxp_syscall_flags(nr) & LXP_SYS_QUIET_ENOSYS))
 		g_lxp_rt.cfg->launch.on_enosys(nr);
+}
+
+void lxp_coordinator_report_no_slot(const lxp_proc_t *proc, uint64_t soft_limit)
+{
+	if (g_lxp_rt.cfg && g_lxp_rt.cfg->launch.on_no_slot)
+		g_lxp_rt.cfg->launch.on_no_slot(proc->pid, proc->comm,
+						lxp_region_class(soft_limit));
 }
 
 uint32_t lxp_guest_sched_weight(int slot)

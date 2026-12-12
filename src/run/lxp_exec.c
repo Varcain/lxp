@@ -67,8 +67,10 @@ int lxp_exec_txn_reserve(struct exec_txn *tx)
 		tx->uses_snapshot = 1;
 	} else {
 		int ridx = lxp_region_pick(tx->group->rlim_data[0]);
-		if (ridx < 0)
+		if (ridx < 0) {
+			lxp_coordinator_report_no_slot(tx->old, tx->group->rlim_data[0]);
 			return -LXP_ENOMEM;
+		}
 		tx->region = lxp_region_reserve(ridx, tx->old_ref);
 		if (tx->region.index < 0)
 			return -LXP_ENOMEM;

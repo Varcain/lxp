@@ -10,6 +10,7 @@
 #include "sys/lxp_sys.h"
 #include "fs/lxp_vfs.h"
 #include "lxp_arena.h"
+#include "lxp_internal.h"
 #include "lxp_linux_uapi.h"
 #include <string.h>
 
@@ -79,8 +80,10 @@ static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int f
 	uint8_t *m = resume ? (uint8_t *)w->data.hostfs.map
 			    : lxp_arena_alloc_tracked(p->mm->arena, len);
 	size_t done = resume ? w->data.hostfs.done : 0;
-	if (!m)
+	if (!m) {
+		lxp_report_alloc_fail(p, len);
 		return -LXP_ENOMEM;
+	}
 	if (!resume)
 		memset(m, 0, len); /* anon reads as zero; also zero-fills a file map's tail */
 	while (file && done < len) {

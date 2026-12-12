@@ -14,6 +14,8 @@
 #include <cmocka.h>
 
 #include "lxp_internal.h"
+#include "lxp_linux_uapi.h"
+#include "../framework/lxp_test.h"
 #include "run/lxp_initial.h"
 #include "run/lxp_validate.h"
 #include "../framework/lxp_coord_fixture.h"
@@ -330,6 +332,76 @@ static void test_launch_identity_defaults_each_name(void **state)
 	g_lxp_rt.cfg = NULL;
 }
 
+static struct alloc_fail_call {
+	int calls, pid;
+	const char *comm;
+	size_t len, pool, used;
+} g_fail;
+
+static void capture_alloc_fail(int pid, const char *comm, size_t len, size_t pool, size_t used)
+{
+	g_fail = (struct alloc_fail_call){g_fail.calls + 1, pid, comm, len, pool, used};
+}
+
+static long mmap_anon(lxp_proc_t *p, size_t len)
+{
+	return lxp_syscall(p, LXP_NR_mmap2, 0, (long)len, 3, LXP_MAP_ANONYMOUS, -1, 0);
+}
+
+static void put_proc(lxp_proc_t *p)
+{
+	lxp_proc_resources_put(p);
+	lxp_proc_mm_put(p);
+	lxp_proc_group_put(p);
+}
+
+/* A guest mmap that does not fit its pool is reported once per process image. */
+static void test_alloc_fail_reported_once_per_image(void **state)
+{
+	(void)state;
+	static uint8_t pool[16384] __attribute__((aligned(16)));
+	const lxp_run_config_t cfg = {.launch.on_alloc_fail = capture_alloc_fail};
+	lxp_arena_t arena;
+	lxp_proc_t p, next;
+	assert_int_equal(lxp_arena_init(&arena, pool, sizeof(pool)), LXP_OK);
+	assert_int_equal(lxp_test_proc_init(&p, &arena, 0), LXP_OK);
+	p.pid = 14;
+	strcpy(p.comm, "qtmusic");
+	memset(&g_fail, 0, sizeof(g_fail));
+
+	long blk = mmap_anon(&p, 4096);
+	assert_true(blk > 0);
+	assert_int_equal(mmap_anon(&p, 32768), -LXP_ENOMEM); /* no host config: silent */
+	g_lxp_rt.cfg = &(const lxp_run_config_t){0};
+	assert_int_equal(mmap_anon(&p, 32768), -LXP_ENOMEM); /* no hook: silent */
+	g_lxp_rt.cfg = &cfg;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_mmap2, 0, 256, 3, 0, 9, 0), -LXP_EBADF);
+	assert_int_equal(g_fail.calls, 0);
+	/* used is the current use, not the peak. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_munmap, blk, 4096, 0, 0, 0, 0), 0);
+	assert_true(lxp_arena_used(&arena) < lxp_arena_high_water(&arena));
+	assert_int_equal(mmap_anon(&p, 32768), -LXP_ENOMEM);
+	assert_int_equal(g_fail.calls, 1);
+	assert_int_equal(g_fail.pid, 14);
+	assert_string_equal(g_fail.comm, "qtmusic");
+	assert_int_equal(g_fail.len, 32768);
+	assert_int_equal(g_fail.pool, sizeof(pool));
+	assert_int_equal(g_fail.used, lxp_arena_used(&arena));
+	/* A retry, or a thread sharing the image, adds no call. */
+	lxp_proc_t peer = p;
+	peer.pid = 15;
+	assert_int_equal(mmap_anon(&p, 32768), -LXP_ENOMEM);
+	assert_int_equal(mmap_anon(&peer, 65536), -LXP_ENOMEM);
+	assert_int_equal(g_fail.calls, 1);
+	/* A new image reports again. */
+	assert_int_equal(lxp_test_proc_init(&next, &arena, 0), LXP_OK);
+	assert_int_equal(mmap_anon(&next, 32768), -LXP_ENOMEM);
+	assert_int_equal(g_fail.calls, 2);
+	g_lxp_rt.cfg = NULL;
+	put_proc(&next);
+	put_proc(&p);
+}
+
 static void test_initial_launch_resolves_scripts_and_symlinks(void **state)
 {
 	(void)state;
@@ -558,6 +630,7 @@ int test_coord_run_run(void)
 		cmocka_unit_test_setup(test_failed_prepare_is_rolled_back, reset_state),
 		cmocka_unit_test_setup(test_run_reports_why_launch_failed, reset_state),
 		cmocka_unit_test_setup(test_launch_identity_defaults_each_name, reset_state),
+		cmocka_unit_test_setup(test_alloc_fail_reported_once_per_image, reset_state),
 		cmocka_unit_test_setup(test_initial_launch_resolves_scripts_and_symlinks,
 				       reset_state),
 		cmocka_unit_test_setup(test_rootfs_requires_one_explicit_trusted_window,

@@ -144,7 +144,8 @@ typedef struct lxp_mm {
 	uintptr_t pool_lo, pool_hi;
 	int is_dynamic;
 	uint8_t copied_text_executable;
-	uint8_t _policy_pad[3];
+	uint8_t alloc_fail_logged; /**< A failed mmap was reported for this image. */
+	uint8_t _policy_pad[2];
 	uintptr_t copied_text_base;
 	size_t copied_text_size;
 	uintptr_t dev_map_lo[2], dev_map_hi[2];

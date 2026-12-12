@@ -2360,6 +2360,46 @@ static void test_exec_refuses_a_full_small_class(void **state)
 	assert_int_equal(exec_region_for(256), 0);
 }
 
+static int g_no_slot_calls, g_no_slot_pid;
+static const char *g_no_slot_comm;
+static size_t g_no_slot_pool;
+
+static void capture_no_slot(int pid, const char *comm, size_t pool)
+{
+	g_no_slot_calls++;
+	g_no_slot_pid = pid;
+	g_no_slot_comm = comm;
+	g_no_slot_pool = pool;
+}
+
+static const lxp_run_config_t g_no_slot_cfg = {.launch.on_no_slot = capture_no_slot};
+
+/* Only an exec that finds its class full is reported, with the class pool size. */
+static void test_exec_reports_a_full_class(void **state)
+{
+	(void)state;
+	mixed_pools();
+	make_valid_running_slot(0, 2);
+	make_valid_running_slot(8, 0);
+	strcpy(g_lxp_rt.slots[0].proc.comm, "sh");
+	g_lxp_rt.cfg = &g_no_slot_cfg;
+	g_no_slot_calls = 0;
+	assert_int_equal(exec_region_for(128), 3);
+	assert_int_equal(g_no_slot_calls, 0);
+	make_valid_running_slot(9, 1);
+	g_lxp_rt.cfg = &(const lxp_run_config_t){0};
+	assert_int_equal(exec_region_for(200), -LXP_ENOMEM); /* no hook: silent */
+	g_lxp_rt.cfg = &g_no_slot_cfg;
+	assert_int_equal(exec_region_for(200), -LXP_ENOMEM);
+	assert_int_equal(g_no_slot_calls, 1);
+	assert_int_equal(g_no_slot_pid, 1);
+	assert_string_equal(g_no_slot_comm, "sh");
+	assert_int_equal(g_no_slot_pool, 256);
+	g_lxp_rt.cfg = NULL;
+	assert_int_equal(exec_region_for(256), -LXP_ENOMEM);
+	assert_int_equal(g_no_slot_calls, 1);
+}
+
 /* With one pool size every limit takes the first free region, as before classes. */
 static void test_exec_single_pool_size_takes_first_free_region(void **state)
 {
@@ -2412,6 +2452,31 @@ static void test_vfork_spare_follows_the_limit_class(void **state)
 		assert_true(lxp_region_free(r));
 	for (size_t i = 0; i < sizeof(g_mock_dyn_pools[2]); i++)
 		assert_true(g_mock_regions[2][i] == 0xee && g_mock_dyn_pools[2][i] == 0xee);
+
+	/* A full class is reported; a spare too small for the pool is not. */
+	reset_state(NULL);
+	mixed_pools();
+	p = vfork_parent_in(2, 200);
+	make_valid_running_slot(8, 0);
+	make_valid_running_slot(9, 1);
+	p->pid = 7;
+	strcpy(p->comm, "sh");
+	g_lxp_rt.cfg = &g_no_slot_cfg;
+	g_no_slot_calls = 0;
+	snapshot = lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[2] + 192u);
+	assert_int_equal(snapshot.index, -1);
+	assert_int_equal(g_no_slot_calls, 1);
+	assert_int_equal(g_no_slot_pid, 7);
+	assert_string_equal(g_no_slot_comm, "sh");
+	assert_int_equal(g_no_slot_pool, 256);
+	reset_state(NULL);
+	mixed_pools();
+	p = vfork_parent_in(0, 128);
+	g_lxp_rt.cfg = &g_no_slot_cfg;
+	snapshot = lxp_vfork_snapshot(p, lxp_slot_ref_at(1), (uintptr_t)g_mock_regions[0] + 192u);
+	assert_int_equal(snapshot.index, -1);
+	assert_int_equal(g_no_slot_calls, 1);
+	g_lxp_rt.cfg = NULL;
 
 	/* A small parent whose limit selects the big pool gets a big spare. */
 	reset_state(NULL);
@@ -2564,6 +2629,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_vfork_snapshot_refuses_no_spare_region, reset_state),
 		cmocka_unit_test_setup(test_exec_reserves_a_region_of_the_limit_class, reset_state),
 		cmocka_unit_test_setup(test_exec_refuses_a_full_small_class, reset_state),
+		cmocka_unit_test_setup(test_exec_reports_a_full_class, reset_state),
 		cmocka_unit_test_setup(test_exec_single_pool_size_takes_first_free_region,
 				       reset_state),
 		cmocka_unit_test_setup(test_vfork_spare_follows_the_limit_class, reset_state),

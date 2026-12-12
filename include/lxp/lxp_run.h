@@ -94,6 +94,14 @@ typedef struct lxp_launch_config {
 	lxp_rt_scope_read_fn rt_scope_read;
 	void *rt_scope_ctx; /**< Opaque, passed to @p rt_scope_read. */
 	lxp_identity_t identity; /**< Host, framebuffer and input names the guest sees. */
+	/** Optional: a guest mmap of @p len bytes did not fit its pool of @p pool bytes
+	 * (@p used in use). Called from the coordinator task, once per process image.
+	 * @p comm is valid only for the duration of the callback. */
+	void (*on_alloc_fail)(int pid, const char *comm, size_t len, size_t pool, size_t used);
+	/** Optional: an exec or vfork by @p pid was refused because no slot of its class
+	 * (a pool of @p pool bytes) was free. Called from the coordinator task.
+	 * @p comm is valid only for the duration of the callback. */
+	void (*on_no_slot)(int pid, const char *comm, size_t pool);
 } lxp_launch_config_t;
 
 /** Host configuration for a personality run. Zero-initialize it (a designated initializer

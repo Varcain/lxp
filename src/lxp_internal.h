@@ -83,6 +83,9 @@ const char *lxp_system_version(void);
 #define LXP_DEFAULT_INPUT_NAME "lxp-touch"
 lxp_identity_t lxp_identity(void);
 
+/* Report a guest mmap that found no room in its pool, once per process image. */
+void lxp_report_alloc_fail(lxp_proc_t *proc, size_t len);
+
 /* Format the active run's optional host real-time snapshot. */
 long lxp_rt_scope_read(char *buf, size_t cap);
 

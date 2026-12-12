@@ -209,6 +209,8 @@ void lxp_vfork_guard_reset(int slot);
 void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc);
 void lxp_deferred_state_store(int slot, uint8_t state);
 void lxp_coordinator_report_enosys(long nr, long result);
+/* Tell the host that @p proc found no free slot of the class @p soft_limit selects. */
+void lxp_coordinator_report_no_slot(const lxp_proc_t *proc, uint64_t soft_limit);
 /* End @p slot's process for a coordinator reason (not a signal): record the status,
  * reason and detail, ask for its exit (its whole thread group when @p group), and mark
  * the slot for the primary loop (src/run/lxp_exit.c). */
