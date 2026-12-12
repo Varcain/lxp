@@ -32,6 +32,33 @@ int lxp_signal_send(const lxp_proc_t *skip, int pid, int pgid, int sig)
 	return recipients;
 }
 
+/* The process group of the live thread group @p tgid, or 0 if there is none. */
+static int tgid_pgid(int tgid)
+{
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		const lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
+		if (p->alive && p->group && p->group->tgid == tgid)
+			return p->group->pgid;
+	}
+	return 0;
+}
+
+/* Linux drops a default SIGTSTP/SIGTTIN/SIGTTOU in an orphaned process group. LXP has no
+ * sessions, so any parent other than init that is outside the group holds it. */
+int lxp_stop_discarded(const lxp_proc_t *proc, int sig)
+{
+	if (sig == LXP_SIGSTOP || !proc->group)
+		return 0;
+	int pgid = proc->group->pgid;
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		const lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
+		if (p->alive && p->group && p->group->pgid == pgid && p->group->ppid > 1 &&
+		    tgid_pgid(p->group->ppid) != pgid)
+			return 0;
+	}
+	return 1;
+}
+
 int lxp_signal_process_group(int pgid, int sig)
 {
 	if (pgid <= 0 || sig <= 0 || sig >= LXP_NSIG)

@@ -1585,7 +1585,7 @@ static void test_continued_thread_leaves_manager_budget(void **state)
 	lxp_proc_t *thread = park_sleeping(t);
 
 	for (int i = 0; i <= LXP_MAX_CHILD; i++) {
-		scan_signal(thread, LXP_SIGTSTP);
+		scan_signal(thread, LXP_SIGSTOP);
 		assert_true(thread->stopped);
 		scan_signal(thread, LXP_SIGCONT);
 		assert_false(thread->stopped);
@@ -1608,24 +1608,24 @@ static void test_stop_report_follows_child_state(void **state)
 	int o = clone_thread_like(0, LXP_SIGCHLD, 22);
 	lxp_proc_t *other = park_sleeping(o);
 
-	scan_signal(job, LXP_SIGTSTP);
+	scan_signal(job, LXP_SIGSTOP);
 	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 21);
 	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 0);
 	scan_signal(job, LXP_SIGCONT);
 
-	scan_signal(other, LXP_SIGTSTP);
-	scan_signal(job, LXP_SIGTSTP);
+	scan_signal(other, LXP_SIGSTOP);
+	scan_signal(job, LXP_SIGSTOP);
 	scan_signal(job, LXP_SIGCONT);
 	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 22);
 	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 0);
 
-	scan_signal(job, LXP_SIGTSTP);
+	scan_signal(job, LXP_SIGSTOP);
 	kill_slot(o); /* its exit queues behind the stop, which the continue drops */
 	scan_signal(job, LXP_SIGCONT);
 	assert_int_equal(shell->group->child_status[0], LXP_SIGKILL);
 	assert_int_equal(wait_nohang(shell, -1, 0), 22);
 
-	scan_signal(job, LXP_SIGTSTP);
+	scan_signal(job, LXP_SIGSTOP);
 	kill_slot(j);
 	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), 21); /* its exit only */
 	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), -LXP_ECHILD);

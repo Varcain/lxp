@@ -1074,6 +1074,89 @@ static void test_adopted_child_stop_only_signals_init(void **state)
 	assert_stop_only_signals_init(proc, init);
 }
 
+/* Make @p slot a live, runnable process @p pid with the given parent and group. */
+static lxp_proc_t *group_member(int slot, int pid, int ppid, int pgid)
+{
+	make_valid_running_slot(slot, slot);
+	lxp_proc_t *p = &g_lxp_rt.slots[slot].proc;
+	p->pid = p->group->tgid = pid;
+	p->group->ppid = ppid;
+	p->group->pgid = pgid;
+	return p;
+}
+
+/* A threaded program exec'd by the login shell: group 7's leader is init's child and its
+ * LinuxThreads manager (pid 8) the leader's, so the group is orphaned. */
+static lxp_proc_t *orphaned_group(lxp_proc_t **init)
+{
+	g_lxp_rt.cfg = &g_mock_cfg;
+	*init = group_member(1, 1, 0, 1);
+	(void)group_member(2, 8, 7, 7);
+	return group_member(0, 7, 1, 7);
+}
+
+/* A default SIGTSTP, SIGTTIN or SIGTTOU in an orphaned group is dropped at a syscall boundary
+ * and on a kill of itself; SIGSTOP still stops. */
+static void test_orphaned_group_ignores_stop_at_boundary(void **state)
+{
+	(void)state;
+	lxp_proc_t *init;
+	lxp_proc_t *proc = orphaned_group(&init);
+	const int sigs[] = {LXP_SIGTSTP, LXP_SIGTTIN, LXP_SIGTTOU, LXP_SIGSTOP};
+	for (int i = 0; i < 4; i++) {
+		struct lxp_frame frame = {0};
+		frame.r[7] = LXP_NR_gettid;
+		lxp_signal_latch(proc, sigs[i]);
+		assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+		assert_int_equal(proc->stopped, sigs[i] == LXP_SIGSTOP);
+		assert_int_equal(proc->pending_sigs, 0);
+		assert_int_not_equal(proc->intent.kind, LXP_INTENT_EXIT);
+		if (sigs[i] != LXP_SIGSTOP)
+			assert_int_equal(frame.r[0], 7);
+		if (i == 0) {
+			assert_int_equal(trap_call(proc, LXP_NR_kill, 7, LXP_SIGTSTP, 0), 0);
+			assert_false(proc->stopped);
+		}
+	}
+}
+
+/* A dropped stop leaves a parked wait running. A parent in another group holds the group,
+ * whether it is the receiver's own (a one-process job) or another member's. */
+static void test_orphaned_group_ignores_stop_in_wait(void **state)
+{
+	(void)state;
+	lxp_proc_t *init;
+	lxp_proc_t *proc = orphaned_group(&init);
+	lxp_wait_t wait = {.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 1000};
+	assert_int_equal(lxp_wait_begin(proc, &wait), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_signal_latch(proc, LXP_SIGTSTP);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+	assert_false(scan.progress);
+	assert_false(proc->stopped);
+	assert_int_equal(proc->pending_sigs, 0);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_TIMER);
+	assert_int_equal(scan.next_deadline_us, 1000);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_false(init->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+
+	(void)group_member(3, 5, 1, 5); /* the job's shell */
+	proc->group->ppid = 5;
+	lxp_signal_latch(proc, LXP_SIGTSTP);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_true(proc->stopped);
+	lxp_signal_latch(proc, LXP_SIGCONT);
+	(void)lxp_scan_blocked(1);
+	assert_false(proc->stopped);
+
+	proc->group->ppid = 1;
+	(void)group_member(4, 9, 5, 7);
+	lxp_signal_latch(proc, LXP_SIGTSTP);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_true(proc->stopped);
+	assert_int_equal(proc->stop_sig, LXP_SIGTSTP);
+}
+
 /* pause() parks until a signal runs a handler: an ignored SIGCHLD keeps it waiting, a
  * caught SIGALRM enters the handler, the call returns -EINTR and the handler's return
  * restores the caller's own mask. */
@@ -1337,6 +1420,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_stop_notify_wakes_wuntraced_waiter, reset_state),
 		cmocka_unit_test_setup(test_stop_notify_queues_without_wuntraced, reset_state),
 		cmocka_unit_test_setup(test_adopted_child_stop_only_signals_init, reset_state),
+		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_at_boundary, reset_state),
+		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_in_wait, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
 		cmocka_unit_test_setup(test_alarm_reaches_a_running_task, reset_state),
 		cmocka_unit_test_setup(test_interval_alarm_keeps_its_phase, reset_state),

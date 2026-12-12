@@ -85,7 +85,7 @@ enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig, uint32_t sp
 	if (!proc || !delivery || sig < 1 || sig >= LXP_NSIG)
 		return LXP_SIGNAL_INVALID;
 	if (lxp_sig_stops_proc(proc, sig))
-		return LXP_SIGNAL_STOP;
+		return lxp_stop_discarded(proc, sig) ? LXP_SIGNAL_IGNORE : LXP_SIGNAL_STOP;
 	if (lxp_sig_swallowed(proc, sig))
 		return LXP_SIGNAL_IGNORE;
 

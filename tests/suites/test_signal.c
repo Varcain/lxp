@@ -6,10 +6,10 @@
  *
  * Signal-delivery tests: drive src/lxp_signal.c (lxp_resolve_handler / lxp_sig_swallowed /
  * lxp_deliver_signal / lxp_sig_restore) directly over a synthetic svc frame. lxp_signal.c is
- * coupled to the coordinator only through three symbols (g_lxp_sig_save / lxp_slot_of /
- * lxp_park_frame, normally in the excluded lxp_run.c); this suite provides host stubs for
- * them, giving the signal TU its first unit coverage (before this it was reachable only
- * indirectly through QEMU).
+ * coupled to the coordinator only through four symbols (g_lxp_sig_save / lxp_slot_of /
+ * lxp_park_frame / lxp_stop_discarded, normally in the excluded lxp_run.c and
+ * lxp_signal_route.c); this suite provides host stubs for them, giving the signal TU its first
+ * unit coverage (before this it was reachable only indirectly through QEMU).
  */
 #include "../framework/lxp_test.h"
 #include "lxp/lxp_seam.h"
@@ -31,6 +31,12 @@ void lxp_park_frame(struct lxp_frame *f, lxp_proc_t *proc)
 	(void)f;
 	(void)proc;
 	g_park_calls++;
+}
+int lxp_stop_discarded(const lxp_proc_t *proc, int sig)
+{
+	(void)proc;
+	(void)sig;
+	return 0; /* no process table: no orphaned group */
 }
 
 #define SIG_CUSTOM 10 /* a signal with a custom handler (not SIGCHLD, in [1, NSIG)) */

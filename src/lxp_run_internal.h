@@ -67,6 +67,8 @@ struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig, uint32_t sp);
 enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig, uint32_t sp,
 					  struct lxp_signal_delivery *delivery);
 void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret);
+/* 1 if the default stop @p sig is dropped: @p proc's group is orphaned (lxp_signal_route.c). */
+int lxp_stop_discarded(const lxp_proc_t *proc, int sig);
 void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc);
 
 #endif /* LXP_RUN_INTERNAL_H */

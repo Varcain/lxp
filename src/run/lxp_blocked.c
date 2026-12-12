@@ -282,6 +282,8 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 	int sig = !lxp_slot_runnable_load(slot) ? lxp_pending_deliverable(proc) : 0;
 	if (sig && lxp_sig_stops_proc(proc, sig)) {
 		proc->pending_sigs &= ~lxp_sig_bit(sig);
+		if (lxp_stop_discarded(proc, sig))
+			return 0; /* dropped like an ignored signal: the wait goes on */
 		proc->stopped = 1;
 		proc->stop_kind = LXP_STOP_PARKED;
 		proc->stop_sig = (uint8_t)sig;
