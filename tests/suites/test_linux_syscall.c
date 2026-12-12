@@ -929,7 +929,9 @@ static void test_clone_resource_sharing_flags(void **state)
 	assert_int_equal(parent.files->refs, 1);
 
 	lxp_proc_t copied = parent;
+	parent.sighand->nocldwait = 1;
 	assert_int_equal(lxp_proc_resources_fork(&copied, &parent, 0), 0);
+	assert_true(copied.sighand->nocldwait);
 	assert_ptr_not_equal(copied.files, parent.files);
 	assert_ptr_not_equal(copied.fs_context, parent.fs_context);
 	assert_ptr_not_equal(copied.sighand, parent.sighand);

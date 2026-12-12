@@ -49,6 +49,14 @@ static int child_wait_status(const struct lxp_child_event *event)
 	return event->kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(event->value) : event->value;
 }
 
+static void child_wait_finish(lxp_proc_t *parent, long result)
+{
+	int slot = lxp_slot_of(parent);
+	(void)lxp_wait_complete(parent, LXP_WAIT_CHILD);
+	lxp_coordinator_park_slot(slot);
+	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), result);
+}
+
 static void child_event_publish(int ppid, const struct lxp_child_event *event)
 {
 	lxp_proc_t *parent = parent_task_for_child(ppid, event);
@@ -64,14 +72,26 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 	if (event->kind == LXP_CHILD_EXITED && parent->group->live_children > 0)
 		parent->group->live_children--;
 
+	/* As Linux's do_notify_parent(): a SIGCHLD child of a parent that ignores SIGCHLD
+	 * or set SA_NOCLDWAIT leaves no zombie, and a blocked wait4 fails with ECHILD once
+	 * no waitable child is left. Only SA_NOCLDWAIT still sends SIGCHLD. */
+	uintptr_t handler = lxp_sig_handler_get(parent, LXP_SIGCHLD);
+	if (event->kind == LXP_CHILD_EXITED && (!event->clone || event->notify == LXP_SIGCHLD) &&
+	    (handler == LXP_SIG_IGN || lxp_sig_nocldwait(parent))) {
+		if (child_wait_accepts(parent, event) &&
+		    !lxp_child_waitable(parent, parent->wait.data.child.pid,
+					(unsigned)parent->wait.data.child.options))
+			child_wait_finish(parent, -LXP_ECHILD);
+		if (event->notify && handler != LXP_SIG_IGN)
+			lxp_signal_latch(parent, event->notify);
+		return;
+	}
+
 	if (child_wait_accepts(parent, event)) {
 		if (parent->wait.data.child.status)
 			*(int *)(uintptr_t)parent->wait.data.child.status =
 				child_wait_status(event);
-		int slot = lxp_slot_of(parent);
-		(void)lxp_wait_complete(parent, LXP_WAIT_CHILD);
-		lxp_coordinator_park_slot(slot);
-		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), event->pid);
+		child_wait_finish(parent, event->pid);
 		return;
 	}
 

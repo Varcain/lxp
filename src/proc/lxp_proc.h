@@ -119,6 +119,8 @@ typedef struct lxp_fs_context {
  * pending signals remain task-local in @ref lxp_proc. */
 typedef struct lxp_sighand {
 	uint16_t refs;
+	/** SIGCHLD has SA_NOCLDWAIT: exited children leave no zombie. */
+	uint8_t nocldwait;
 	uintptr_t handler[LXP_NSIG];
 	uintptr_t restorer;
 	/** Signals whose handler has SA_RESTART, as lxp_sig_bit() masks. */
@@ -418,6 +420,12 @@ static inline uintptr_t lxp_sig_restorer_get(const lxp_proc_t *proc)
 static inline int lxp_sig_restarts(const lxp_proc_t *proc, int sig)
 {
 	return proc && proc->sighand && (proc->sighand->restart & lxp_sig_bit(sig)) != 0;
+}
+
+/** Whether SIGCHLD has SA_NOCLDWAIT. */
+static inline int lxp_sig_nocldwait(const lxp_proc_t *proc)
+{
+	return proc && proc->sighand && proc->sighand->nocldwait;
 }
 
 /** Descriptor introspection for descriptor-aware backing-object layers. */

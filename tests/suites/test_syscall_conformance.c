@@ -1582,6 +1582,22 @@ static void test_conf_signal(void **state)
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 0, 0, 0),
 			 0);
 	assert_int_equal(oact[1], LXP_SA_RESTORER);
+	/* SIGCHLD keeps SA_NOCLDWAIT too; another signal neither reports nor clears it. */
+	act[1] = LXP_SA_NOCLDWAIT;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act, 0, 0, 0, 0),
+			 0);
+	act[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, (long)(uintptr_t)act,
+			    (long)(uintptr_t)oact, 0, 0, 0),
+			 0);
+	assert_false(oact[1] & LXP_SA_NOCLDWAIT);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act,
+			    (long)(uintptr_t)oact, 0, 0, 0),
+			 0);
+	assert_int_equal(oact[1], LXP_SA_NOCLDWAIT | LXP_SA_RESTORER);
+	assert_int_equal(
+		SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 0, 0, 0), 0);
+	assert_int_equal(oact[1], LXP_SA_RESTORER);
 	/* an out-of-range signal is -EINVAL. */
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_NSIG, (long)(uintptr_t)act, 0, 0, 0, 0),
 			 -LXP_EINVAL);

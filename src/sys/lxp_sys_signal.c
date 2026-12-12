@@ -31,7 +31,8 @@ long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 	if (uoact && !lxp_guest_access_ok(proc, (void *)uoact, sizeof(act), 1))
 		return -LXP_EFAULT;
 	uint32_t oflags = (lxp_sig_restarts(proc, sig) ? LXP_SA_RESTART : 0u) |
-			  (lxp_sig_restorer_get(proc) ? LXP_SA_RESTORER : 0u);
+			  (lxp_sig_restorer_get(proc) ? LXP_SA_RESTORER : 0u) |
+			  (sig == LXP_SIGCHLD && lxp_sig_nocldwait(proc) ? LXP_SA_NOCLDWAIT : 0u);
 	if (uoact &&
 	    (lxp_guest_put_u32(proc, uoact, (uint32_t)lxp_sig_handler_get(proc, sig)) != 0 ||
 	     lxp_guest_put_u32(proc, uoact + 4, oflags) != 0 ||
@@ -44,6 +45,8 @@ long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 			proc->sighand->restart |= lxp_sig_bit(sig);
 		else
 			proc->sighand->restart &= ~lxp_sig_bit(sig);
+		if (sig == LXP_SIGCHLD)
+			proc->sighand->nocldwait = (act[1] & LXP_SA_NOCLDWAIT) != 0;
 	}
 	return 0;
 }

@@ -1550,6 +1550,99 @@ static void test_blocked_wait_ignores_clone_child_exit(void **state)
 	assert_int_equal(status, 2 << 8);
 }
 
+/* A parent ignoring SIGCHLD leaves no zombies, so it forks past the child budget (BusyBox
+ * httpd); a clone child, with another exit signal, still leaves its record unless the
+ * parent exec'd since, which makes it signal SIGCHLD. */
+static void test_ignored_sigchld_leaves_no_zombies(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	for (int i = 0; i <= LXP_MAX_CHILD; i++)
+		exit_slot(clone_thread_like(0, LXP_SIGCHLD, 21 + i), 0);
+	assert_int_equal(parent->group->child_count, 0);
+	assert_false(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(wait_nohang(parent, -1, 0), -LXP_ECHILD);
+	exit_slot(clone_thread_like(0, 33, 300), 0);
+	assert_int_equal(wait_nohang(parent, -1, LXP_WCLONE), 300);
+	int m = clone_thread_like(0, 0, 301);
+	g_lxp_rt.slots[m].proc.group->parent_execd = 1;
+	exit_slot(m, 0);
+	assert_int_equal(wait_nohang(parent, -1, LXP_WALL), -LXP_ECHILD);
+}
+
+/* Its blocked wait4 sleeps until the last child exits, then fails with ECHILD. */
+static void test_ignored_sigchld_wait_ends_in_echild(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	int a = clone_thread_like(0, LXP_SIGCHLD, 21);
+	int b = clone_thread_like(0, LXP_SIGCHLD, 22);
+	int status = -1;
+	set_child_wait(parent, -1, 0, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	exit_slot(a, 1);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_CHILD);
+	exit_slot(b, 2);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_r0, -LXP_ECHILD);
+	assert_int_equal(status, -1);
+}
+
+/* SA_NOCLDWAIT with a handler also leaves no zombie, but SIGCHLD is still sent. */
+static void test_nocldwait_leaves_no_zombie_but_signals(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sighand->handler[LXP_SIGCHLD] = 0x1001;
+	parent->sighand->nocldwait = 1;
+	exit_slot(clone_thread_like(0, LXP_SIGCHLD, 21), 0);
+	assert_int_equal(parent->group->child_count, 0);
+	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(wait_nohang(parent, -1, 0), -LXP_ECHILD);
+}
+
+/* A vfork child that dies before exec notifies no signal but is still reaped. */
+static void test_ignored_sigchld_reaps_vfork_child_before_exec(void **state)
+{
+	(void)state;
+	make_vfork_pair(0);
+	g_lxp_rt.slots[0].proc.sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	exit_vfork_child_127();
+	assert_int_equal(g_mock.resume_r0, 2);
+	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 0);
+}
+
+/* Under SIG_IGN a stop is still reported, and a blocked wait4 ends in ECHILD once no
+ * child its own pid and options select is left, even with a clone child alive. */
+static void test_ignored_sigchld_keeps_stops_and_wait_filters(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	int a = clone_thread_like(0, LXP_SIGCHLD, 21);
+	int b = clone_thread_like(0, LXP_SIGCHLD, 22);
+	(void)clone_thread_like(0, 0, 23);
+	lxp_notify_parent_stopped(parent->group->tgid, 22, LXP_SIGTSTP, 0, 0);
+	assert_int_equal(wait_nohang(parent, -1, LXP_WUNTRACED), 22);
+	int status = -1;
+	set_child_wait(parent, 21, 0, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	exit_slot(a, 1);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_r0, -LXP_ECHILD);
+	set_child_wait(parent, -1, 0, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	exit_slot(b, 2);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_r0, -LXP_ECHILD);
+}
+
 /* Park @p slot in a timer wait, as a sleeping thread. */
 static lxp_proc_t *park_sleeping(int slot)
 {
@@ -2746,6 +2839,13 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_wait_selects_clone_children, reset_state),
 		cmocka_unit_test_setup(test_wait_reaps_clone_zombie_only_with_wclone, reset_state),
 		cmocka_unit_test_setup(test_blocked_wait_ignores_clone_child_exit, reset_state),
+		cmocka_unit_test_setup(test_ignored_sigchld_leaves_no_zombies, reset_state),
+		cmocka_unit_test_setup(test_ignored_sigchld_wait_ends_in_echild, reset_state),
+		cmocka_unit_test_setup(test_nocldwait_leaves_no_zombie_but_signals, reset_state),
+		cmocka_unit_test_setup(test_ignored_sigchld_reaps_vfork_child_before_exec,
+				       reset_state),
+		cmocka_unit_test_setup(test_ignored_sigchld_keeps_stops_and_wait_filters,
+				       reset_state),
 		cmocka_unit_test_setup(test_continued_thread_leaves_manager_budget, reset_state),
 		cmocka_unit_test_setup(test_stop_report_follows_child_state, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_pids, reset_state),
