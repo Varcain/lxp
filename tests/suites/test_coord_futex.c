@@ -46,6 +46,8 @@ static void test_futex_wake_marks_waiters(void **state)
 	lxp_futex(&f, &g_lxp_rt.slots[0].proc, 0);
 
 	assert_int_equal(f.r[0], 1); /* reported one woken */
+	/* the wake posts, so the coordinator need not poll futex waits */
+	assert_int_equal(g_mock.event_posts, 1);
 	assert_int_equal(g_lxp_rt.slots[1].proc.wait.data.futex.woken +
 				 g_lxp_rt.slots[2].proc.wait.data.futex.woken,
 			 1);
@@ -180,7 +182,10 @@ static void test_futex_timed_wait_alone_times_out(void **state)
 	assert_int_equal(p->wait.data.futex.deadline_us, 1 + 200000); /* the mock clock reads 1 */
 	/* the coordinator parks the slot when it reaps the park event */
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
-	assert_false(lxp_scan_blocked(200000).progress);
+	struct lxp_blocked_scan s = lxp_scan_blocked(200000);
+	assert_false(s.progress);
+	assert_int_equal(s.next_deadline_us, 200001); /* the coordinator wakes on time */
+	assert_int_equal(lxp_coordinator_wait_timeout(s.wait_policy, 0, 0), 50);
 	assert_int_equal(g_mock.resume_calls, 0);
 	assert_true(lxp_scan_blocked(200001).progress);
 	assert_int_equal(g_mock.resume_calls, 1);
@@ -203,8 +208,14 @@ static void test_futex_untimed_wait_alone_parks(void **state)
 	struct lxp_blocked_scan s = lxp_scan_blocked(UINT64_C(1) << 40);
 	assert_false(s.progress); /* no deadline to reach */
 	assert_true(s.any_busy);  /* still a busy run for the idle watchdog */
+	/* WAKE and signals post, so the coordinator sleeps its full timeout */
+	assert_int_equal(lxp_coordinator_wait_timeout(s.wait_policy, 0, 0), 50);
 	assert_int_equal(g_mock.resume_calls, 0);
-	lxp_signal_latch(p, LXP_SIGINT); /* still killable */
+	int posts = g_mock.event_posts;
+	p->pid = 2; /* kill(2) never targets init */
+	/* still killable, and the kill wakes the coordinator */
+	assert_int_equal(lxp_signal_send(NULL, 2, 0, LXP_SIGINT), 1);
+	assert_int_equal(g_mock.event_posts, posts + 1);
 	assert_true(lxp_scan_blocked(UINT64_C(1) << 40).progress);
 	assert_int_equal(p->intent.kind, LXP_INTENT_EXIT);
 }

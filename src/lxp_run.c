@@ -268,8 +268,8 @@ static void lxp_block_ready(const void *context)
 
 /*
  * Socket and console waits only need the short retry timeout when their host
- * providers cannot publish readiness changes. Other wait classes retain their
- * polling fallback.
+ * providers cannot publish readiness changes. Pipe, pty, device and netfs waits
+ * always use it; the other wait classes are posted.
  */
 unsigned lxp_coordinator_wait_timeout(uint32_t wait_policy, int socket_ready_events,
 				  int console_ready_events)

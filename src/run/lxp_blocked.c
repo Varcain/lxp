@@ -119,7 +119,6 @@ static uint32_t lxp_blocked_wait_policy(lxp_wait_kind_t kind)
 	case LXP_WAIT_DEVICE:
 	case LXP_WAIT_NETFS:
 	case LXP_WAIT_PTY:
-	case LXP_WAIT_FUTEX:
 		return LXP_BLOCKED_WAIT_POLL;
 	case LXP_WAIT_CONSOLE:
 		return LXP_BLOCKED_WAIT_CONSOLE;
@@ -128,6 +127,7 @@ static uint32_t lxp_blocked_wait_policy(lxp_wait_kind_t kind)
 		return LXP_BLOCKED_WAIT_SOCKET;
 	case LXP_WAIT_NONE:
 	case LXP_WAIT_TIMER:
+	case LXP_WAIT_FUTEX: /* FUTEX_WAKE and signals post; a timed wait's deadline is noted */
 	case LXP_WAIT_CHILD:
 	case LXP_WAIT_HOSTFS:
 	case LXP_WAIT_SIGSUSPEND:
