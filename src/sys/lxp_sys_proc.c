@@ -388,8 +388,9 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 	 * an exited zombie always; a STOPPED notification only with WUNTRACED (job control).
 	 * A pid filter (wpid > 0) must match, and __WCLONE/__WALL select clone children.
 	 * A STOPPED entry leaves live_children intact — the child is alive, only the notice
-	 * is consumed. Else, if a child this call can wait for is still live, block in a CHILD
-	 * wait until the coordinator observes a change. None → -ECHILD. */
+	 * is consumed. Then, with WCONTINUED, a child continued since its last stop. Else, if
+	 * a child this call can wait for is still live, block in a CHILD wait until the
+	 * coordinator observes a change. None → -ECHILD. */
 	lxp_thread_group_t *group = proc->group;
 	if (!group)
 		return -LXP_ECHILD;
@@ -409,6 +410,14 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 								   ? lxp_encode_wstopped(code)
 								   : code));
 		return pid;
+	}
+	int cpid = (options & LXP_WCONTINUED)
+			   ? lxp_child_take_continued(proc, wpid, (unsigned)options)
+			   : 0;
+	if (cpid) {
+		if (status)
+			(void)lxp_guest_put_u32(proc, status, LXP_WSTATUS_CONTINUED);
+		return cpid;
 	}
 	if (!lxp_child_waitable(proc, wpid, (unsigned)options))
 		return -LXP_ECHILD;

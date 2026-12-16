@@ -57,11 +57,11 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table |
 | 97 | setpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table, nice clamped to [-20, 19] |
 | 104 | setitimer | implemented | ITIMER_REAL -> SIGALRM |
-| 114 | wait4 | implemented | reaps / blocks via the run loop |
+| 114 | wait4 | implemented | reaps / blocks via the run loop; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL |
 | 116 | sysinfo | implemented | uptime plus live-process and free slot/region capacity |
 | 118 | fsync | implemented | provider-backed files and block devices flush durable state |
 | 119 | sigreturn | run-loop-handled | restores the pre-signal frame |
-| 120 | clone | run-loop-handled | CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops are reported per thread) |
+| 120 | clone | run-loop-handled | CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops and continues are reported per thread) |
 | 122 | uname | implemented | Linux identity plus current RTOS, RTOS version, oveRTOS revision, and lxp revision |
 | 125 | mprotect | benign-stub | no-op (NOMMU: no page protection) |
 | 140 | _llseek | implemented |  |
@@ -80,7 +80,7 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 168 | poll | implemented |  |
 | 172 | prctl | benign-stub | accepted (inert) |
 | 173 | rt_sigreturn | run-loop-handled | restores the pre-signal frame |
-| 174 | rt_sigaction | implemented | records the per-signal disposition, SA_RESTART and SIGCHLD SA_NOCLDWAIT |
+| 174 | rt_sigaction | implemented | records the per-signal disposition, SA_RESTART and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP |
 | 175 | rt_sigprocmask | implemented | maintains the per-proc blocked mask; honored at delivery |
 | 179 | rt_sigsuspend | implemented | LinuxThreads suspend(): parks, returns -EINTR |
 | 180 | pread64 | implemented |  |

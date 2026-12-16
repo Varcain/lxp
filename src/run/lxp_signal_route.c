@@ -90,6 +90,7 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
 	 * task is already parked. Retain its result and let SIGCONT resume it. */
 	if (action == LXP_SIGNAL_STOP) {
 		proc->stopped = 1;
+		proc->continued = 0;
 		proc->stop_kind = LXP_STOP_PARKED;
 		proc->stop_sig = (uint8_t)sig;
 		proc->stop_r0 = 0;

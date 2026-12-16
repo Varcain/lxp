@@ -101,12 +101,12 @@ times	implemented	uptime ticks; per-proc breakdown zeroed
 setitimer	implemented	ITIMER_REAL -> SIGALRM
 getrandom	implemented	host `random_fill`; bounded; fails closed when unavailable
 reboot	implemented	HALT/POWEROFF/RESTART latch the run
-rt_sigaction	implemented	records the per-signal disposition, SA_RESTART and SIGCHLD SA_NOCLDWAIT
+rt_sigaction	implemented	records the per-signal disposition, SA_RESTART and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP
 rt_sigprocmask	implemented	maintains the per-proc blocked mask; honored at delivery
 rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
 pause	implemented	parks until a signal runs a handler or terminates; returns -EINTR
 rt_sigtimedwait_time64	implemented	poll only: dequeues a pending signal in the set, else -EAGAIN; does not block for the timeout
-wait4	implemented	reaps / blocks via the run loop
+wait4	implemented	reaps / blocks via the run loop; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL
 execve	implemented	captured; the run loop loads the image; a full slot class (ENOMEM) is reported through on_no_slot
 exit	implemented
 exit_group	implemented
@@ -170,7 +170,7 @@ set_tid_address	benign-stub	returns the caller's tid
 # ---- run-loop-handled (intercepted before dispatch, in src/run/lxp_trap.c) -
 fork	run-loop-handled	spawns a child sharing the parent region
 vfork	run-loop-handled	parent parks until the child execs/exits; a full slot class (ENOMEM) is reported through on_no_slot
-clone	run-loop-handled	CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops are reported per thread)
+clone	run-loop-handled	CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops and continues are reported per thread)
 kill	run-loop-handled	self-signal inline / cross-proc via pending_sig
 tkill	run-loop-handled	signals the task with that tid; init: ESRCH
 tgkill	run-loop-handled	signals the task with that tid in thread group tgid; init: ESRCH

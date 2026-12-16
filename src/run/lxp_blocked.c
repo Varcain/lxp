@@ -251,6 +251,7 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		if (!caught || can_deliver)
 			proc->pending_sigs &= ~lxp_sig_bit(LXP_SIGCONT);
 		lxp_blocked_clear_stop(proc);
+		lxp_notify_parent_continued(proc);
 		if (can_deliver) {
 			long ret = stop_r0;
 			if (!ready) {
@@ -285,6 +286,7 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 		if (lxp_stop_discarded(proc, sig))
 			return 0; /* dropped like an ignored signal: the wait goes on */
 		proc->stopped = 1;
+		proc->continued = 0;
 		proc->stop_kind = LXP_STOP_PARKED;
 		proc->stop_sig = (uint8_t)sig;
 		proc->stop_r0 = 0;

@@ -1073,6 +1073,12 @@ static void test_adopted_child_stop_only_signals_init(void **state)
 	lxp_signal_latch(proc, LXP_SIGSTOP);
 	assert_true(lxp_scan_blocked(1).progress);
 	assert_stop_only_signals_init(proc, init);
+	/* Init's SA_NOCLDSTOP silences the continue. */
+	init->sighand->nocldstop = 1;
+	init->pending_sigs = 0;
+	lxp_signal_latch(proc, LXP_SIGCONT);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(init->pending_sigs, 0);
 }
 
 /* Make @p slot a live, runnable process @p pid with the given parent and group. */

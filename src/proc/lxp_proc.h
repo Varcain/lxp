@@ -41,6 +41,7 @@ extern "C" {
 /* Ready-child queue entry kind (child_kind[]): an exited zombie vs a stop notification. */
 #define LXP_CHILD_EXITED 0
 #define LXP_CHILD_STOPPED 1
+#define LXP_CHILD_CONTINUED 2 /* an event only: kept in lxp_proc.continued, never queued */
 
 /* Whether wait4 with @p options sees a child: one whose exit signal is not SIGCHLD (a
  * clone child) only with __WCLONE, any other only without it; __WALL sees both. */
@@ -121,6 +122,8 @@ typedef struct lxp_sighand {
 	uint16_t refs;
 	/** SIGCHLD has SA_NOCLDWAIT: exited children leave no zombie. */
 	uint8_t nocldwait;
+	/** SIGCHLD has SA_NOCLDSTOP: a child's stop or continue sends no SIGCHLD. */
+	uint8_t nocldstop;
 	uintptr_t handler[LXP_NSIG];
 	uintptr_t restorer;
 	/** Signals whose handler has SA_RESTART, as lxp_sig_bit() masks. */
@@ -329,6 +332,7 @@ typedef struct lxp_proc {
 	int stopped;	   /**< Non-zero while job-control-stopped (SIGSTOP/SIGTSTP). */
 	uint8_t stop_kind; /**< LXP_STOP_PARKED / LXP_STOP_READY. */
 	uint8_t stop_sig;  /**< The stop signal, for the WIFSTOPPED status word. */
+	uint8_t continued; /**< Continued since the last stop; wait4(WCONTINUED) not yet told. */
 	long stop_r0;	   /**< LXP_STOP_READY: result restored when SIGCONT resumes. */
 	/* Signal disposition: per-signal handler address (or SIG_DFL/SIG_IGN). The
 	 * sa_restorer the engine returns to after a handler is ONE value per proc, not one
@@ -426,6 +430,12 @@ static inline int lxp_sig_restarts(const lxp_proc_t *proc, int sig)
 static inline int lxp_sig_nocldwait(const lxp_proc_t *proc)
 {
 	return proc && proc->sighand && proc->sighand->nocldwait;
+}
+
+/** Whether SIGCHLD has SA_NOCLDSTOP. */
+static inline int lxp_sig_nocldstop(const lxp_proc_t *proc)
+{
+	return proc && proc->sighand && proc->sighand->nocldstop;
 }
 
 /** Descriptor introspection for descriptor-aware backing-object layers. */

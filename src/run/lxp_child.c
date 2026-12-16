@@ -25,8 +25,9 @@ static int child_wait_accepts(const lxp_proc_t *proc, const struct lxp_child_eve
 	return proc->wait.kind == LXP_WAIT_CHILD &&
 	       (proc->wait.data.child.pid <= 0 || proc->wait.data.child.pid == event->pid) &&
 	       lxp_wait_sees((unsigned)proc->wait.data.child.options, event->clone) &&
-	       (event->kind != LXP_CHILD_STOPPED ||
-		(proc->wait.data.child.options & LXP_WUNTRACED));
+	       (event->kind == LXP_CHILD_EXITED ||
+		(proc->wait.data.child.options &
+		 (event->kind == LXP_CHILD_STOPPED ? LXP_WUNTRACED : LXP_WCONTINUED)));
 }
 
 static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event *event)
@@ -46,6 +47,8 @@ static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event 
 
 static int child_wait_status(const struct lxp_child_event *event)
 {
+	if (event->kind == LXP_CHILD_CONTINUED)
+		return LXP_WSTATUS_CONTINUED;
 	return event->kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(event->value) : event->value;
 }
 
@@ -71,17 +74,27 @@ static void child_waiters_echild(int ppid)
 	}
 }
 
-static void child_event_publish(int ppid, const struct lxp_child_event *event)
+/* As Linux's do_notify_parent_cldstop(): a stop or continue sends no SIGCHLD to a
+ * parent that ignores SIGCHLD or set SA_NOCLDSTOP; wait4 still sees it. */
+static int child_event_notifies(const lxp_proc_t *parent, const struct lxp_child_event *event)
+{
+	return event->notify && (event->kind == LXP_CHILD_EXITED ||
+				 (lxp_sig_handler_get(parent, LXP_SIGCHLD) != LXP_SIG_IGN &&
+				  !lxp_sig_nocldstop(parent)));
+}
+
+/* Returns 1 when a parked wait4 took the event. */
+static int child_event_publish(int ppid, const struct lxp_child_event *event)
 {
 	lxp_proc_t *parent = parent_task_for_child(ppid, event);
 	if (!parent)
-		return;
+		return 0;
 	/* An adopted child is reaped here: init only gets SIGCHLD, so orphans never use
 	 * its bounded child budget or crowd out its own children's records. */
 	if (event->adopted) {
-		if (event->notify)
+		if (child_event_notifies(parent, event))
 			lxp_signal_latch(parent, event->notify);
-		return;
+		return 0;
 	}
 	if (event->kind == LXP_CHILD_EXITED && parent->group->live_children > 0)
 		parent->group->live_children--;
@@ -95,7 +108,7 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 		child_waiters_echild(ppid);
 		if (event->notify && handler != LXP_SIG_IGN)
 			lxp_signal_latch(parent, event->notify);
-		return;
+		return 0;
 	}
 
 	if (child_wait_accepts(parent, event)) {
@@ -105,18 +118,21 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 		child_wait_finish(parent, event->pid);
 		if (event->kind == LXP_CHILD_EXITED)
 			child_waiters_echild(ppid);
-		return;
+		return 1;
 	}
 
-	if (parent->group->child_count >= 0 && parent->group->child_count < LXP_MAX_CHILD) {
+	/* A continue stays in the child (lxp_notify_parent_continued) and is never queued. */
+	if (event->kind != LXP_CHILD_CONTINUED && parent->group->child_count >= 0 &&
+	    parent->group->child_count < LXP_MAX_CHILD) {
 		int index = parent->group->child_count++;
 		parent->group->child_pid[index] = event->pid;
 		parent->group->child_status[index] = event->value;
 		parent->group->child_kind[index] = event->kind;
 		parent->group->child_clone[index] = event->clone;
 	}
-	if (event->notify)
+	if (child_event_notifies(parent, event))
 		lxp_signal_latch(parent, event->notify);
+	return 0;
 }
 
 void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int adopted, int clone)
@@ -129,7 +145,7 @@ void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int ado
 		.adopted = adopted != 0,
 		.clone = clone != 0,
 	};
-	child_event_publish(ppid, &event);
+	(void)child_event_publish(ppid, &event);
 }
 
 /* Linux hands a dead process's children to init: their getppid() then reads 1, which
@@ -158,7 +174,7 @@ void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int
 		.adopted = adopted != 0,
 		.clone = clone != 0,
 	};
-	child_event_publish(ppid, &event);
+	(void)child_event_publish(ppid, &event);
 }
 
 /* Linux keeps one stop state per child, cleared by SIGCONT or death: drop the stop
@@ -177,6 +193,35 @@ void lxp_child_stop_cleared(const lxp_proc_t *child)
 			return;
 		}
 	}
+}
+
+/* Linux keeps one continued state per child, which a new stop or wait4(WCONTINUED)
+ * clears: it costs no child record, so a parent that never asks pays nothing. */
+void lxp_notify_parent_continued(lxp_proc_t *child)
+{
+	const struct lxp_child_event event = {
+		.pid = child->pid,
+		.kind = LXP_CHILD_CONTINUED,
+		.notify = LXP_SIGCHLD,
+		.adopted = child->group->adopted,
+		.clone = child->group->exit_signal != LXP_SIGCHLD,
+	};
+	child->continued = !child_event_publish(child->group->ppid, &event);
+}
+
+int lxp_child_take_continued(const lxp_proc_t *parent, int pid, unsigned options)
+{
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		lxp_proc_t *p = lxp_slot_proc(slot);
+		if (p && p->alive && p->continued && p->group &&
+		    p->group->ppid == parent->group->tgid && !p->group->adopted &&
+		    (pid <= 0 || p->pid == pid) &&
+		    lxp_wait_sees(options, p->group->exit_signal != LXP_SIGCHLD)) {
+			p->continued = 0;
+			return p->pid;
+		}
+	}
+	return 0;
 }
 
 int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)

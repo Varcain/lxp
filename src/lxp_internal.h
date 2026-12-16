@@ -32,6 +32,8 @@ long lxp_random_fill_guest(void *buf, size_t count, int unavailable_errno);
 int lxp_signal_process_group(int pgid, int sig);
 /* Whether @p parent has a live child that wait4(@p pid, ..., @p options) could wait for. */
 int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options);
+/* Take a continue wait4(@p pid, ..., @p options) may report: the child's pid, or 0. */
+int lxp_child_take_continued(const lxp_proc_t *parent, int pid, unsigned options);
 
 /* Console input discipline (src/run/lxp_console_input.c), driven by the console tty's
  * termios. The coordinator's ^C/^Z check reads input while no guest is reading the
@@ -107,5 +109,8 @@ static inline int lxp_encode_wstopped(int stopsig)
 {
 	return ((stopsig & 0xff) << 8) | 0x7f;
 }
+
+/* The WIFCONTINUED wait status. */
+#define LXP_WSTATUS_CONTINUED 0xffff
 
 #endif /* LXP_INTERNAL_H */

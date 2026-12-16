@@ -1784,6 +1784,154 @@ static void test_stop_report_follows_child_state(void **state)
 	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), -LXP_ECHILD);
 }
 
+/* A shell in slot 0 with a sleeping job, pid 21. */
+static lxp_proc_t *shell_with_job(lxp_proc_t **job)
+{
+	make_clone_parent(0, 0);
+	*job = park_sleeping(clone_thread_like(0, LXP_SIGCHLD, 21));
+	return &g_lxp_rt.slots[0].proc;
+}
+
+/* SIGCHLD announces a continue and wait4(WCONTINUED) reports it once, as 0xffff, to a
+ * call whose pid and options select the child. Continues nobody collects cost no child
+ * record or fork budget. */
+static void test_wait_reports_continue_once(void **state)
+{
+	(void)state;
+	lxp_proc_t *job;
+	lxp_proc_t *shell = shell_with_job(&job);
+	for (int i = 0; i <= LXP_MAX_CHILD; i++) {
+		scan_signal(job, LXP_SIGSTOP);
+		shell->pending_sigs = 0;
+		scan_signal(job, LXP_SIGCONT);
+		assert_true(shell->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	}
+	assert_int_equal(shell->group->child_count, 0);
+	assert_true(lxp_fork_capacity_available(shell));
+	assert_int_equal(wait_nohang(shell, 22, LXP_WCONTINUED), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED | LXP_WCLONE), -LXP_ECHILD);
+	job->group->adopted = 1;
+	assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED), -LXP_ECHILD);
+	job->group->adopted = 0;
+	int *status = (int *)(uintptr_t)shell->mm->region_lo;
+	assert_int_equal(lxp_syscall(shell, LXP_NR_wait4, -1, (long)(uintptr_t)status,
+				     LXP_WNOHANG | LXP_WUNTRACED | LXP_WCONTINUED, 0, 0, 0),
+			 21);
+	assert_int_equal(*status, 0xffff);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED), 0);
+}
+
+/* A continue completes a parked wait4 only when it passed WCONTINUED, and a clone
+ * child's only with __WCLONE; killing a stopped child is no continue. */
+static void test_continue_wakes_only_wcontinued_wait(void **state)
+{
+	(void)state;
+	lxp_proc_t *job;
+	lxp_proc_t *shell = shell_with_job(&job);
+	lxp_proc_t *clone = park_sleeping(clone_thread_like(0, 0, 22));
+	int status = -1;
+	scan_signal(job, LXP_SIGSTOP);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 21);
+	set_child_wait(shell, -1, LXP_WUNTRACED, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	scan_signal(job, LXP_SIGCONT);
+	assert_int_equal(shell->wait.kind, LXP_WAIT_CHILD);
+	assert_int_equal(status, -1);
+	scan_signal(job, LXP_SIGSTOP);
+	assert_int_equal(status, lxp_encode_wstopped(LXP_SIGSTOP));
+
+	set_child_wait(shell, -1, LXP_WCONTINUED, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	scan_signal(clone, LXP_SIGSTOP);
+	scan_signal(clone, LXP_SIGCONT);
+	assert_int_equal(shell->wait.kind, LXP_WAIT_CHILD);
+	scan_signal(job, LXP_SIGCONT);
+	assert_int_equal(shell->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_r0, 21);
+	assert_int_equal(status, 0xffff);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED), 0);
+
+	scan_signal(job, LXP_SIGSTOP);
+	set_child_wait(shell, -1, LXP_WCONTINUED, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	scan_signal(job, LXP_SIGKILL);
+	assert_int_equal(shell->wait.kind, LXP_WAIT_CHILD);
+}
+
+/* SIGCHLD ignored, or SA_NOCLDSTOP, silences a child's stop and continue; wait4 still
+ * reports both, and SA_NOCLDSTOP keeps the exit's SIGCHLD. */
+static void test_nocldstop_silences_stop_and_continue(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *shell = &g_lxp_rt.slots[0].proc;
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	lxp_proc_t *job = park_sleeping(j);
+	uint32_t *act = (uint32_t *)(uintptr_t)shell->mm->region_lo;
+	const uint32_t handler[] = {LXP_SIG_IGN, 0x1001};
+	const uint32_t flags[] = {0, LXP_SA_NOCLDSTOP};
+	for (int i = 0; i < 2; i++) {
+		act[0] = handler[i];
+		act[1] = flags[i];
+		act[2] = 0;
+		assert_int_equal(lxp_syscall(shell, LXP_NR_rt_sigaction, LXP_SIGCHLD,
+					     (long)(uintptr_t)act, 0, 8, 0, 0),
+				 0);
+		shell->pending_sigs = 0;
+		scan_signal(job, LXP_SIGSTOP);
+		assert_int_equal(shell->pending_sigs, 0);
+		assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED), 21);
+		scan_signal(job, LXP_SIGCONT);
+		assert_int_equal(shell->pending_sigs, 0);
+		assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED), 21);
+	}
+	kill_slot(j);
+	assert_true(shell->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+}
+
+/* Stop @p slot's running task at a syscall boundary through the primary stop event. */
+static void stop_at_boundary(int slot)
+{
+	struct lxp_frame frame = {0};
+	frame.r[7] = LXP_NR_gettid;
+	lxp_signal_latch(&g_lxp_rt.slots[slot].proc, LXP_SIGSTOP);
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(slot), &frame), LXP_OK);
+	unsigned cursor = 0;
+	struct lxp_claimed_event claimed = lxp_coordinator_claim_event(&cursor);
+	assert_int_equal(claimed.slot, slot);
+	assert_int_equal(claimed.type, LXP_EV_STOP);
+	int next_pid = 99;
+	(void)lxp_handle_primary_event(claimed.slot, claimed.type, &next_pid);
+}
+
+/* A new stop replaces a continue the parent has not collected, on every path a stop
+ * takes: in a parked wait (21), at a syscall boundary (22) and at a deferred
+ * completion (23). */
+static void test_new_stop_drops_uncollected_continue(void **state)
+{
+	(void)state;
+	lxp_proc_t *job;
+	lxp_proc_t *shell = shell_with_job(&job);
+	int r = clone_thread_like(0, LXP_SIGCHLD, 22);
+	int d = clone_thread_like(0, LXP_SIGCHLD, 23);
+	lxp_proc_t *deferred = &g_lxp_rt.slots[d].proc;
+
+	scan_signal(job, LXP_SIGSTOP);
+	scan_signal(job, LXP_SIGCONT);
+	scan_signal(job, LXP_SIGSTOP);
+	stop_at_boundary(r);
+	scan_signal(&g_lxp_rt.slots[r].proc, LXP_SIGCONT);
+	stop_at_boundary(r);
+	lxp_deliver_signal_parked(d, deferred, LXP_SIGSTOP, 0);
+	scan_signal(deferred, LXP_SIGCONT);
+	lxp_deliver_signal_parked(d, deferred, LXP_SIGSTOP, 0);
+
+	assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED), 0);
+	for (int pid = 21; pid <= 23; pid++)
+		assert_int_equal(wait_nohang(shell, pid, LXP_WUNTRACED | LXP_WCONTINUED), pid);
+	assert_int_equal(wait_nohang(shell, -1, LXP_WUNTRACED | LXP_WCONTINUED), 0);
+}
+
 /* A stopped task killed by another path than a fatal signal, here a corruption kill,
  * leaves its exit and not its stop, even when that exit fills the parent's queue. */
 static void corrupt_kill(int slot)
@@ -1952,6 +2100,7 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	old->sighand->restart = lxp_sig_bit(sighup) | lxp_sig_bit(LXP_SIGINT);
 	old->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
 	old->pending_sigs = lxp_sig_bit(LXP_SIGUSR1);
+	old->continued = 1;
 	uint8_t image[128];
 
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
@@ -1979,6 +2128,7 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGUSR1));
 	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_LOAD);
 	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+	assert_true(proc->continued);
 }
 
 /* fork() and vfork() are clone(SIGCHLD). */
@@ -3002,6 +3152,10 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_continued_thread_leaves_manager_budget, reset_state),
 		cmocka_unit_test_setup(test_stop_report_follows_child_state, reset_state),
+		cmocka_unit_test_setup(test_wait_reports_continue_once, reset_state),
+		cmocka_unit_test_setup(test_continue_wakes_only_wcontinued_wait, reset_state),
+		cmocka_unit_test_setup(test_nocldstop_silences_stop_and_continue, reset_state),
+		cmocka_unit_test_setup(test_new_stop_drops_uncollected_continue, reset_state),
 		cmocka_unit_test_setup(test_corruption_kill_drops_stop_report, reset_state),
 		cmocka_unit_test_setup(test_full_queue_keeps_exit_of_stopped_child, reset_state),
 		cmocka_unit_test_setup(test_group_exit_drops_stopped_thread_report, reset_state),

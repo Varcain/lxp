@@ -43,6 +43,7 @@ struct exec_txn {
 	uint64_t saved_mask;
 	uint64_t saved_pending;
 	int saved_nice;
+	uint8_t saved_continued;
 	char comm[sizeof(((lxp_proc_t *)0)->comm)];
 	uint8_t region_acquired;
 	uint8_t uses_snapshot;

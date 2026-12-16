@@ -92,6 +92,7 @@ static void exec_txn_detach_old(struct exec_txn *tx)
 	tx->saved_group = old->group;
 	tx->saved_mask = old->sig_blocked;
 	tx->saved_pending = old->pending_sigs;
+	tx->saved_continued = old->continued;
 	tx->saved_nice = lxp_proc_nice_get(old);
 	old->files = NULL;
 	old->fs_context = NULL;
@@ -174,6 +175,7 @@ void lxp_exec_txn_adopt_old_resources(struct exec_txn *tx)
 	image->group = tx->saved_group;
 	image->sig_blocked = tx->saved_mask;
 	image->pending_sigs = tx->saved_pending;
+	image->continued = tx->saved_continued;
 	/* As Linux, caught signals reset to SIG_DFL but ignored ones stay ignored
 	 * (nohup), all without flags or restorer: the fresh table has none. */
 	for (int sig = 1; sig < LXP_NSIG; sig++)

@@ -182,6 +182,15 @@ int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
 	return parent->group->live_children > 0;
 }
 
+/* No process table: no child carries a continue report. */
+int lxp_child_take_continued(const lxp_proc_t *parent, int pid, unsigned options)
+{
+	(void)parent;
+	(void)pid;
+	(void)options;
+	return 0;
+}
+
 /* No shared executable rootfs window: user pointers must fall in the guest's own
  * regions. */
 void lxp_rootfs_bounds(uintptr_t *lo, uintptr_t *hi)
