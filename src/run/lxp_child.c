@@ -57,6 +57,20 @@ static void child_wait_finish(lxp_proc_t *parent, long result)
 	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), result);
 }
 
+/* Linux wakes every wait4 of the parent's thread group on a child's exit: each that has
+ * no waitable child left fails with ECHILD. */
+static void child_waiters_echild(int ppid)
+{
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		lxp_proc_t *proc = lxp_slot_proc(slot);
+		if (proc && proc->alive && proc->group && proc->group->tgid == ppid &&
+		    proc->wait.kind == LXP_WAIT_CHILD &&
+		    !lxp_child_waitable(proc, proc->wait.data.child.pid,
+					(unsigned)proc->wait.data.child.options))
+			child_wait_finish(proc, -LXP_ECHILD);
+	}
+}
+
 static void child_event_publish(int ppid, const struct lxp_child_event *event)
 {
 	lxp_proc_t *parent = parent_task_for_child(ppid, event);
@@ -78,10 +92,7 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 	uintptr_t handler = lxp_sig_handler_get(parent, LXP_SIGCHLD);
 	if (event->kind == LXP_CHILD_EXITED && (!event->clone || event->notify == LXP_SIGCHLD) &&
 	    (handler == LXP_SIG_IGN || lxp_sig_nocldwait(parent))) {
-		if (child_wait_accepts(parent, event) &&
-		    !lxp_child_waitable(parent, parent->wait.data.child.pid,
-					(unsigned)parent->wait.data.child.options))
-			child_wait_finish(parent, -LXP_ECHILD);
+		child_waiters_echild(ppid);
 		if (event->notify && handler != LXP_SIG_IGN)
 			lxp_signal_latch(parent, event->notify);
 		return;
@@ -92,6 +103,8 @@ static void child_event_publish(int ppid, const struct lxp_child_event *event)
 			*(int *)(uintptr_t)parent->wait.data.child.status =
 				child_wait_status(event);
 		child_wait_finish(parent, event->pid);
+		if (event->kind == LXP_CHILD_EXITED)
+			child_waiters_echild(ppid);
 		return;
 	}
 

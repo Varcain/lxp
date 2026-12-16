@@ -1134,6 +1134,66 @@ static void test_reap_wakes_waiter_in_parent_thread_group(void **state)
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 0);
 }
 
+/* Tasks 10 and 11 of one thread group wait4 for child 17, task 12 for any child, and
+ * child 18 lives on. */
+static void park_group_child_waiters(int status[3])
+{
+	for (int s = 0; s < 4; s++)
+		lxp_deferred_slot_reassign(s);
+	lxp_proc_t *leader = &g_lxp_rt.slots[0].proc;
+	leader->alive = 1;
+	leader->pid = 10;
+	leader->group->tgid = 10;
+	leader->group->live_children = 2;
+	for (int s = 1; s < 3; s++) {
+		lxp_proc_t *task = &g_lxp_rt.slots[s].proc;
+		lxp_proc_group_put(task);
+		assert_int_equal(lxp_proc_group_fork(task, leader, LXP_CLONE_THREAD, 10 + s), 0);
+		task->alive = 1;
+		task->pid = 10 + s;
+	}
+	lxp_proc_t *child = &g_lxp_rt.slots[3].proc;
+	child->alive = 1;
+	child->pid = 18;
+	child->group->tgid = 18;
+	child->group->ppid = 10;
+	child->group->exit_signal = LXP_SIGCHLD;
+	for (int s = 0; s < 3; s++) {
+		set_child_wait(&g_lxp_rt.slots[s].proc, s < 2 ? 17 : -1, 0, &status[s]);
+		g_lxp_rt.slots[s].host_state = SLOT_PARKED;
+	}
+}
+
+/* As on Linux, the waiter that reaps child 17 gets its pid and the other gets ECHILD;
+ * task 12, which child 18 still serves, stays parked. */
+static void test_reap_fails_childless_group_waiters(void **state)
+{
+	(void)state;
+	int status[3] = {-1, -1, -1};
+	park_group_child_waiters(status);
+	lxp_reap_to_parent(10, 17, 9 << 8, LXP_SIGCHLD, 0, 0);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_mock.resume_order[0], 0);
+	assert_int_equal(g_mock.resume_results[0], 17);
+	assert_int_equal(g_mock.resume_order[1], 1);
+	assert_int_equal(g_mock.resume_results[1], -LXP_ECHILD);
+	assert_int_equal(g_lxp_rt.slots[2].proc.wait.kind, LXP_WAIT_CHILD);
+}
+
+/* Under SIG_IGN child 17 leaves no zombie: both of its waiters get ECHILD. */
+static void test_auto_reap_fails_childless_group_waiters(void **state)
+{
+	(void)state;
+	int status[3] = {-1, -1, -1};
+	park_group_child_waiters(status);
+	g_lxp_rt.slots[0].proc.sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	lxp_reap_to_parent(10, 17, 9 << 8, LXP_SIGCHLD, 0, 0);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_mock.resume_results[0], -LXP_ECHILD);
+	assert_int_equal(g_mock.resume_results[1], -LXP_ECHILD);
+	assert_int_equal(g_lxp_rt.slots[2].proc.wait.kind, LXP_WAIT_CHILD);
+}
+
 /* A signal-killed child wakes the waiter with its WIFSIGNALED status word. */
 static void test_reap_signaled_child_status(void **state)
 {
@@ -2918,6 +2978,8 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_reap_wakes_blocking_parent, reset_state),
 		cmocka_unit_test_setup(test_reap_wakes_waiter_in_parent_thread_group, reset_state),
+		cmocka_unit_test_setup(test_reap_fails_childless_group_waiters, reset_state),
+		cmocka_unit_test_setup(test_auto_reap_fails_childless_group_waiters, reset_state),
 		cmocka_unit_test_setup(test_reap_signaled_child_status, reset_state),
 		cmocka_unit_test_setup(test_exit_code_above_128_is_wifexited, reset_state),
 		cmocka_unit_test_setup(test_signal_death_is_wifsignaled, reset_state),
