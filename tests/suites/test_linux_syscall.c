@@ -1295,6 +1295,52 @@ static void test_lnx_tmpfs_create_needs_parent(void **state)
 #undef S
 }
 
+static long create_fd(lxp_proc_t *p, const char *path)
+{
+	return lxp_syscall(p, LXP_NR_open, (long)(uintptr_t)path, LXP_O_WRONLY | LXP_O_CREAT, 0644,
+			   0, 0, 0);
+}
+
+/* A full tmpfs is ENOSPC, as on Linux, whether it ran out of bytes or of nodes: not
+ * EFBIG (a file-size limit) or EMFILE (the descriptor table). Everything made here is
+ * removed before the checks, so a failure cannot leave the shared tmpfs full. */
+static void test_lnx_tmpfs_full_is_enospc(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
+#define S(x) ((long)(uintptr_t)(x))
+	static char chunk[1024];
+	long fd = create_fd(&p, "/tmp/fill");
+	long wr = 0;
+	for (size_t i = 0; i < LXP_WFS_POOL / sizeof(chunk) + 2 && wr >= 0; i++) /* past the pool */
+		wr = lxp_syscall(&p, LXP_NR_write, fd, S(chunk), sizeof(chunk), 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	int bad = lxp_syscall(&p, LXP_NR_unlink, S("/tmp/fill"), 0, 0, 0, 0, 0) != 0;
+
+	/* Each descriptor is closed again, so only the node table can run out. */
+	char name[32];
+	long nfd = 0;
+	int n = 0;
+	for (; n < 1000; n++) {
+		snprintf(name, sizeof(name), "/tmp/n%d", n);
+		if ((nfd = create_fd(&p, name)) < 0)
+			break;
+		lxp_syscall(&p, LXP_NR_close, nfd, 0, 0, 0, 0, 0);
+	}
+	while (n-- > 0) {
+		snprintf(name, sizeof(name), "/tmp/n%d", n);
+		bad |= lxp_syscall(&p, LXP_NR_unlink, S(name), 0, 0, 0, 0, 0) != 0;
+	}
+	assert_true(fd >= 3);
+	assert_int_equal(wr, -LXP_ENOSPC);
+	assert_int_equal(nfd, -LXP_ENOSPC);
+	assert_false(bad);
+#undef S
+}
+
 /* unlink removes the name but an existing open-file description keeps the
  * inode and bytes alive. SQLite opens and immediately unlinks temp databases. */
 static void test_lnx_tmpfs_unlink_open(void **state)
@@ -2144,6 +2190,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_tmpfs_unlink_reclaims_bytes),
 		cmocka_unit_test(test_lnx_tmpfs_unlink_open),
 		cmocka_unit_test(test_lnx_tmpfs_create_needs_parent),
+		cmocka_unit_test(test_lnx_tmpfs_full_is_enospc),
 		cmocka_unit_test(test_lnx_getdents),
 		cmocka_unit_test(test_lnx_execve),
 		cmocka_unit_test(test_lnx_exec_checks_interpreter),

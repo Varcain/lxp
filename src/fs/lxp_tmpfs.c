@@ -231,7 +231,7 @@ static long fop_pwrite_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, const void *buf, size_
 	if (local_off + len < len) /* off+len wrapped a 32-bit size_t → tiny reserve, OOB write */
 		return -LXP_EINVAL;
 	if (lxp_wfs_reserve(s->file_idx, local_off + len) != 0)
-		return -LXP_EFBIG; /* writable-fs pool exhausted */
+		return -LXP_ENOSPC; /* writable-fs pool full, as on Linux tmpfs */
 	if (local_off > t->size) /* zero the sparse hole (else it leaks stale pool bytes) */
 		memset(t->data + t->size, 0, local_off - t->size);
 	if (lxp_copy_from_guest(p, t->data + local_off, (uintptr_t)buf, len) != 0)

@@ -72,7 +72,7 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 				return rc;
 			wi = lxp_wfs_create(path, LXP_S_IFREG | 0644u);
 			if (wi < 0)
-				return -LXP_EMFILE;
+				return -LXP_ENOSPC;
 		} else {
 			if (is_dir(lxp_wnode_at(wi)->mode))
 				return -LXP_EISDIR;
