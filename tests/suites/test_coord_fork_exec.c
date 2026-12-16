@@ -1327,14 +1327,14 @@ static void make_clone_parent(int slot, int region)
 	g_lxp_rt.slots[slot].resume.sp = (uintptr_t)g_mock_regions[region] + 256u;
 }
 
-/* A LinuxThreads-style clone of @p parent_slot with @p exit_signal in the flags' low
- * byte; returns the child's slot. */
-static int clone_thread_like(int parent_slot, uint32_t exit_signal, int pid)
+/* A LinuxThreads-style clone of @p parent_slot plus @p flags (the exit signal in the low
+ * byte, or CLONE_THREAD); returns the child's slot. */
+static int clone_thread_like(int parent_slot, uint32_t flags, int pid)
 {
 	g_lxp_rt.slots[parent_slot].proc.intent = (lxp_intent_t){
 		.kind = LXP_INTENT_FORK,
 		.data.fork.flags = LXP_CLONE_VM | LXP_CLONE_FS | LXP_CLONE_FILES |
-				   LXP_CLONE_SIGHAND | exit_signal,
+				   LXP_CLONE_SIGHAND | flags,
 		.data.fork.child_stack = g_lxp_rt.slots[parent_slot].resume.sp - 64u,
 	};
 	int next_pid = pid;
@@ -1722,6 +1722,98 @@ static void test_stop_report_follows_child_state(void **state)
 	kill_slot(j);
 	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), 21); /* its exit only */
 	assert_int_equal(wait_nohang(shell, 21, LXP_WUNTRACED), -LXP_ECHILD);
+}
+
+/* A stopped task killed by another path than a fatal signal, here a corruption kill,
+ * leaves its exit and not its stop, even when that exit fills the parent's queue. */
+static void corrupt_kill(int slot)
+{
+	lxp_guest_view_failure(slot, -LXP_EFAULT);
+	lxp_primary_slot_clear(slot);
+	(void)lxp_handle_exit(slot);
+}
+
+static void test_corruption_kill_drops_stop_report(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_thread_group_t *group = g_lxp_rt.slots[0].proc.group;
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	scan_signal(park_sleeping(j), LXP_SIGSTOP);
+	corrupt_kill(j);
+	assert_int_equal(group->child_count, 1);
+	assert_int_equal(group->child_kind[0], LXP_CHILD_EXITED);
+}
+
+static void test_full_queue_keeps_exit_of_stopped_child(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_thread_group_t *group = g_lxp_rt.slots[0].proc.group;
+	int last = 0;
+	for (int i = 0; i < LXP_MAX_CHILD; i++) {
+		last = clone_thread_like(0, LXP_SIGCHLD, 21 + i);
+		if (i < LXP_MAX_CHILD - 1)
+			exit_slot(last, i);
+	}
+	scan_signal(park_sleeping(last), LXP_SIGSTOP);
+	corrupt_kill(last);
+	assert_int_equal(group->child_count, LXP_MAX_CHILD);
+	assert_int_equal(group->child_pid[LXP_MAX_CHILD - 1], 21 + LXP_MAX_CHILD - 1);
+	assert_int_equal(group->child_kind[LXP_MAX_CHILD - 1], LXP_CHILD_EXITED);
+}
+
+/* A failed host abort leaves the task alive and stopped: its stop stays until the
+ * retried exit commits. */
+static void test_failed_abort_keeps_stop_report(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_thread_group_t *group = g_lxp_rt.slots[0].proc.group;
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	scan_signal(park_sleeping(j), LXP_SIGSTOP);
+	g_mock.abort_failures = 1;
+	g_mock.abort_fail_slot = j;
+	corrupt_kill(j);
+	assert_int_equal(group->child_count, 1);
+	assert_int_equal(group->child_kind[0], LXP_CHILD_STOPPED);
+	lxp_primary_slot_clear(j);
+	(void)lxp_handle_exit(j);
+	assert_int_equal(group->child_count, 1);
+	assert_int_equal(group->child_kind[0], LXP_CHILD_EXITED);
+}
+
+/* A task a fatal signal already ended may take a stop before its exit runs. */
+static void test_stop_after_kill_leaves_only_exit(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_thread_group_t *group = g_lxp_rt.slots[0].proc.group;
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	lxp_proc_t *job = park_sleeping(j);
+	scan_signal(job, LXP_SIGKILL);
+	scan_signal(job, LXP_SIGSTOP);
+	lxp_primary_slot_clear(j);
+	(void)lxp_handle_exit(j);
+	assert_int_equal(group->child_count, 1);
+	assert_int_equal(group->child_kind[0], LXP_CHILD_EXITED);
+}
+
+/* A stopped CLONE_THREAD thread dies with its group: its stop goes with it. */
+static void test_group_exit_drops_stopped_thread_report(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_thread_group_t *group = g_lxp_rt.slots[0].proc.group;
+	int c = clone_thread_like(0, LXP_SIGCHLD, 21);
+	int t = clone_thread_like(c, LXP_CLONE_THREAD, 22);
+	scan_signal(park_sleeping(t), LXP_SIGSTOP);
+	exit_slot(c, 3);
+	lxp_primary_slot_clear(t);
+	(void)lxp_handle_exit(t);
+	assert_int_equal(group->child_count, 1);
+	assert_int_equal(group->child_pid[0], 21);
+	assert_int_equal(group->child_kind[0], LXP_CHILD_EXITED);
 }
 
 /* Init adopts a child whatever its exit signal and gets SIGCHLD for it. */
@@ -2848,6 +2940,11 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_continued_thread_leaves_manager_budget, reset_state),
 		cmocka_unit_test_setup(test_stop_report_follows_child_state, reset_state),
+		cmocka_unit_test_setup(test_corruption_kill_drops_stop_report, reset_state),
+		cmocka_unit_test_setup(test_full_queue_keeps_exit_of_stopped_child, reset_state),
+		cmocka_unit_test_setup(test_group_exit_drops_stopped_thread_report, reset_state),
+		cmocka_unit_test_setup(test_failed_abort_keeps_stop_report, reset_state),
+		cmocka_unit_test_setup(test_stop_after_kill_leaves_only_exit, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_pids, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_overflow_pid, reset_state),
 		cmocka_unit_test_setup(test_vfork_skips_kernel_pids, reset_state),

@@ -51,6 +51,9 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 #if LXP_ENABLE_DEV
 	lxp_dev_cancel(proc);
 #endif
+	/* Death ends a stop: drop a stop notice the parent has not collected. */
+	if (proc->stopped)
+		lxp_child_stop_cleared(proc);
 	lxp_thread_group_t *group = proc->group;
 	int pid = proc->pid;
 	int tgid = group->tgid;

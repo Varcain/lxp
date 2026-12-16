@@ -61,7 +61,7 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 116 | sysinfo | implemented | uptime plus live-process and free slot/region capacity |
 | 118 | fsync | implemented | provider-backed files and block devices flush durable state |
 | 119 | sigreturn | run-loop-handled | restores the pre-signal frame |
-| 120 | clone | run-loop-handled | CLONE_VM treated as a co-running thread |
+| 120 | clone | run-loop-handled | CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops are reported per thread) |
 | 122 | uname | implemented | Linux identity plus current RTOS, RTOS version, oveRTOS revision, and lxp revision |
 | 125 | mprotect | benign-stub | no-op (NOMMU: no page protection) |
 | 140 | _llseek | implemented |  |
