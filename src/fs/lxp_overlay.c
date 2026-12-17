@@ -57,7 +57,8 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 {
 	int wi = lxp_wfs_find(path);
 	if ((flags & LXP_O_ACCMODE) != LXP_O_RDONLY || (flags & LXP_O_CREAT)) {
-		if (wi < 0) {
+		int creating = wi < 0;
+		if (creating) {
 			int fi = lxp_fs_lookup(p, path);
 			if (fi >= 0) {
 				/* A rootfs name, followed to what a write would reach. */
@@ -73,13 +74,18 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 			wi = lxp_wfs_create(path, LXP_S_IFREG | 0644u);
 			if (wi < 0)
 				return -LXP_ENOSPC;
-		} else {
-			if (is_dir(lxp_wnode_at(wi)->mode))
-				return -LXP_EISDIR;
-			if (flags & LXP_O_TRUNC)
-				lxp_wnode_at(wi)->size = 0;
+		} else if (is_dir(lxp_wnode_at(wi)->mode)) {
+			return -LXP_EISDIR;
 		}
-		return lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);
+		int fd = lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);
+		if (fd < 0) {
+			if (creating)
+				lxp_wfs_free(wi);
+			return fd;
+		}
+		if (flags & LXP_O_TRUNC)
+			lxp_wnode_at(wi)->size = 0;
+		return fd;
 	}
 	if (wi >= 0)
 		return lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);

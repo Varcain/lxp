@@ -1303,6 +1303,49 @@ static long create_fd(lxp_proc_t *p, const char *path)
 			   0, 0, 0);
 }
 
+static void test_lnx_tmpfs_failed_open_preserves_files(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
+#define S(x) ((long)(uintptr_t)(x))
+	const char *keep = "/tmp/keep", *fresh = "/tmp/fresh";
+	int flags = LXP_O_WRONLY | LXP_O_CREAT | LXP_O_TRUNC;
+	long fd = lxp_syscall(&p, LXP_NR_open, S(keep), LXP_O_CREAT | LXP_O_RDWR, 0644, 0, 0, 0);
+	long written = ap_write(&p, fd, "keep");
+
+	/* Fill only the descriptor table, leaving room for new tmpfs nodes. */
+	long dup = 0;
+	for (int i = 0; i < LXP_MAX_FDS && dup >= 0; i++)
+		dup = lxp_syscall(&p, LXP_NR_dup, fd, 0, 0, 0, 0, 0);
+	long create = lxp_syscall(&p, LXP_NR_open, S(fresh), flags, 0644, 0, 0, 0);
+	long trunc = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, S(keep), flags, 0644, 0, 0);
+	long missing = lxp_syscall(&p, LXP_NR_unlink, S(fresh), 0, 0, 0, 0, 0);
+	char buf[4];
+	long before = lxp_syscall(&p, LXP_NR_pread64, fd, S(buf), sizeof(buf), 0, 0, 0);
+
+	/* Retry without O_CREAT to check that the original name survived too. */
+	lxp_fd_close(&p, 0);
+	long retry = lxp_syscall(&p, LXP_NR_open, S(keep), LXP_O_WRONLY | LXP_O_TRUNC, 0, 0, 0, 0);
+	char byte;
+	long after = lxp_syscall(&p, LXP_NR_pread64, fd, S(&byte), 1, 0, 0, 0);
+	lxp_fd_close_all(&p);
+	long removed = lxp_syscall(&p, LXP_NR_unlink, S(keep), 0, 0, 0, 0, 0);
+#undef S
+	assert_int_equal(written, 4);
+	assert_int_equal(dup, -LXP_EMFILE);
+	assert_int_equal(create, -LXP_EMFILE);
+	assert_int_equal(trunc, -LXP_EMFILE);
+	assert_int_equal(missing, -LXP_ENOENT);
+	assert_int_equal(before, 4);
+	assert_memory_equal(buf, "keep", 4);
+	assert_int_equal(retry, 0);
+	assert_int_equal(after, 0);
+	assert_int_equal(removed, 0);
+}
+
 /* A full tmpfs is ENOSPC, as on Linux, whether it ran out of bytes or of nodes: not
  * EFBIG (a file-size limit) or EMFILE (the descriptor table). Everything made here is
  * removed before the checks, so a failure cannot leave the shared tmpfs full. */
@@ -2192,6 +2235,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_tmpfs_unlink_reclaims_bytes),
 		cmocka_unit_test(test_lnx_tmpfs_unlink_open),
 		cmocka_unit_test(test_lnx_tmpfs_create_needs_parent),
+		cmocka_unit_test(test_lnx_tmpfs_failed_open_preserves_files),
 		cmocka_unit_test(test_lnx_tmpfs_full_is_enospc),
 		cmocka_unit_test(test_lnx_getdents),
 		cmocka_unit_test(test_lnx_execve),
