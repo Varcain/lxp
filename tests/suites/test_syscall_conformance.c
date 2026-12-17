@@ -708,6 +708,7 @@ static void test_conf_stat_kinds(void **state)
 	stat_fd_both(&p, fx, fd, buf, &k, &x);
 	assert_int_equal(k.mode, LXP_S_IFDIR);
 	assert_int_equal(k.ino, 2);
+	uint64_t root_dev = k.dev;
 	assert_int_equal(x.mode, k.mode);
 	assert_int_equal(x.ino, k.ino);
 
@@ -740,12 +741,23 @@ static void test_conf_stat_kinds(void **state)
 	stat_fd_both(&p, fx, fd, buf, &k, &x);
 	assert_int_equal(k.mode, LXP_S_IFREG | 0444u);
 	assert_int_equal(INO_BASE(k.ino), 0x200000);
+	assert_int_not_equal(k.dev, root_dev);
+	assert_int_equal(k.dev, 0xfd);
+	assert_int_equal(x.dev, k.dev);
 	assert_int_equal(x.mode, k.mode);
 	assert_int_equal(x.ino, k.ino);
 	fd = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)lxp_conf_str(fx, "/proc"),
 		LXP_O_RDONLY | LXP_O_DIRECTORY, 0, 0, 0);
 	stat_fd_both(&p, fx, fd, buf, &k, &x);
 	assert_int_equal(k.mode, LXP_S_IFDIR | 0555u);
+	assert_int_equal(k.dev, 0xfd);
+	assert_int_equal(x.dev, k.dev);
+	long proc = (long)(uintptr_t)lxp_conf_str(fx, "/proc");
+	assert_int_equal(SC(&p, LXP_NR_stat64, proc, (long)(uintptr_t)buf, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).dev, k.dev);
+	assert_int_equal(SC(&p, LXP_NR_statx, LXP_AT_FDCWD, proc, 0, 0, (long)(uintptr_t)buf, 0),
+			 0);
+	assert_int_equal(lxp_view_statx(buf).dev, k.dev);
 	assert_int_equal(x.mode, k.mode);
 
 	/* console, pipe and eventfd: a bare character device from both. */
@@ -1792,14 +1804,14 @@ static void test_conf_deliberate(void **state)
 	 * they are not exercised through lxp_syscall() here — the on-target M5 guest drives the
 	 * real uaddr-keyed wait/wake between co-running threads. */
 
-	/* Synthetic proc mount lifecycle remains accepted; /data is provider-backed. */
+	/* Boot can mount the fixed proc filesystem, but cannot detach it. */
 	assert_int_equal(SC(&p, LXP_NR_mount, (long)(uintptr_t)lxp_conf_str(fx, "proc"),
 			    (long)(uintptr_t)lxp_conf_str(fx, "/proc"),
 			    (long)(uintptr_t)lxp_conf_str(fx, "proc"), 0, 0, 0),
 			 0);
-	assert_int_equal(SC(&p, LXP_NR_umount2,
-			    (long)(uintptr_t)lxp_conf_str(fx, "/proc"), 0, 0, 0, 0, 0),
-			 0);
+	assert_int_equal(SC(&p, LXP_NR_umount2, (long)(uintptr_t)lxp_conf_str(fx, "/proc"), 0, 0, 0,
+			    0, 0),
+			 -LXP_EBUSY);
 	assert_int_equal(SC(&p, LXP_NR_utimensat, LXP_AT_FDCWD, 0, 0, 0, 0, 0), 0);
 
 	/* privilege drop + identity: inert, all "root". */

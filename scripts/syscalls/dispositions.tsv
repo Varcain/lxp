@@ -134,7 +134,7 @@ ugetrlimit	implemented	getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFI
 
 # ---- benign-stub (accepted, inert on purpose) --------------------------------
 mount	implemented	synthetic /proc; provider-backed /data block mount
-umount2	implemented	provider-backed /data unmount with open-handle exclusion
+umount2	implemented	Fixed /proc returns EBUSY. Open handles prevent unmounting provider-backed /data.
 mprotect	benign-stub	no-op (NOMMU: no page protection)
 utimensat	benign-stub	times not tracked
 utimensat_time64	benign-stub	times not tracked

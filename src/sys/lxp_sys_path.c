@@ -201,7 +201,7 @@ static long sys_umount(lxp_proc_t *p, const char *target, int flags)
 	if (rc < 0)
 		return rc;
 	if (strcmp(target_path, "/proc") == 0)
-		return 0;
+		return -LXP_EBUSY;
 #if LXP_ENABLE_FS
 	if (strcmp(target_path, lxp_hostfs_mount_path()) == 0)
 		return lxp_hostfs_unmount(p, target_path);

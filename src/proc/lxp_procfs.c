@@ -383,8 +383,7 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 		lxp_text_puts(&text,
 			      "processor\t: 0\nmodel name\t: ARM Cortex-M\nFeatures\t: thumb\n\n");
 	} else if (strcmp(abs, "/proc/mounts") == 0) {
-		lxp_text_puts(&text, "rootfs / rootfs ro 0 0\nproc /proc proc rw 0 0\n"
-				     "tmpfs /tmp tmpfs rw 0 0\n");
+		lxp_text_puts(&text, "rootfs / rootfs rw 0 0\nproc /proc proc ro 0 0\n");
 #if LXP_ENABLE_FS
 		if (lxp_hostfs_is_mounted()) {
 			p_mount_field(&text, lxp_hostfs_mount_source());
@@ -485,6 +484,7 @@ uint32_t lxp_procfs_child_inode(const char *dir, const char *name)
 }
 
 /* ---- /proc descriptors (content generated on open) ------------------------ */
+#define LXP_PROC_DEV_MINOR 0xfdu
 #define LXP_NPROCF 12
 #define LXP_PROCBUF 1024
 #define LXP_PROCPATH 64 /* /proc paths are short ("/proc/<pid>/status"); not LXP_PATH_MAX */
@@ -565,6 +565,7 @@ static long fop_fstat_proc(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 	lxp_stat_init(st, lxp_procfs_inode(g_procf[s->file_idx].path),
 		      g_procf[s->file_idx].is_dir ? (LXP_S_IFDIR | 0555u) : (LXP_S_IFREG | 0444u),
 		      g_procf[s->file_idx].len);
+	st->dev_minor = LXP_PROC_DEV_MINOR;
 	return 0;
 }
 
@@ -614,6 +615,7 @@ static long procfs_mount_stat(lxp_proc_t *p, const char *path, int follow, struc
 	if (follow && (mode & LXP_S_IFMT) == LXP_S_IFLNK) /* /proc/self: the caller's pid dir */
 		mode = LXP_S_IFDIR | 0555u;
 	lxp_stat_init(st, lxp_procfs_inode(path), mode, 0);
+	st->dev_minor = LXP_PROC_DEV_MINOR;
 	return 0;
 }
 

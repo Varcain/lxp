@@ -452,6 +452,17 @@ static void check_proc_text(const lxp_proc_t *reader, const char *path, const ch
 	assert_non_null(strstr(out, expected));
 }
 
+static void test_proc_mounts_without_provider(void **state)
+{
+	(void)state;
+	const char expected[] = "rootfs / rootfs rw 0 0\nproc /proc proc ro 0 0\n";
+	char out[128];
+
+	assert_int_equal(lxp_proc_gen("/proc/mounts", NULL, out, sizeof(out)),
+			 sizeof(expected) - 1);
+	assert_memory_equal(out, expected, sizeof(expected) - 1);
+}
+
 static void test_proc_partitions_without_block(void **state)
 {
 	(void)state;
@@ -582,6 +593,7 @@ int test_coord_diag_run(void)
 		cmocka_unit_test_setup(test_notify_guest_exit_locates_fault_pc_in_rootfs,
 				       reset_state),
 		cmocka_unit_test_setup(test_fault_report_publishes_pc_until_next_exit, reset_state),
+		cmocka_unit_test_setup(test_proc_mounts_without_provider, reset_state),
 		cmocka_unit_test_setup(test_proc_partitions_without_block, reset_state),
 		cmocka_unit_test_setup(test_proc_groups_before_refresh, reset_state),
 		cmocka_unit_test_setup(test_refresh_records_process_group, reset_state),

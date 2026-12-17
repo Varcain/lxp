@@ -38,7 +38,7 @@ Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 42 | pipe | implemented |  |
 | 43 | times | implemented | uptime ticks; per-proc breakdown zeroed |
 | 45 | brk | implemented |  |
-| 52 | umount2 | implemented | provider-backed /data unmount with open-handle exclusion |
+| 52 | umount2 | implemented | Fixed /proc returns EBUSY. Open handles prevent unmounting provider-backed /data. |
 | 54 | ioctl | implemented |  |
 | 55 | fcntl | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 57 | setpgid | implemented | Negative pgid returns EINVAL. Only pid 0 or the caller's task ID changes the group. Group 0 selects that task ID. Other targets succeed without effect. |
