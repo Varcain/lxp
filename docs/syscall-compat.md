@@ -132,13 +132,13 @@ Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 288 | socketpair | implemented | AF_UNIX SOCK_STREAM only, as two cross-connected pipes; no fd passing |
 | 289 | send | implemented | NET-gated |
 | 290 | sendto | implemented | NET-gated |
-| 291 | recv | implemented | NET-gated |
-| 292 | recvfrom | implemented | NET-gated |
+| 291 | recv | implemented | NET-gated. UDP MSG_PEEK and full-length MSG_TRUNC with sock_recv_dgram (otherwise EOPNOTSUPP for these flags). No stream or raw flag support for these probes |
+| 292 | recvfrom | implemented | NET-gated. Same UDP flags as recv |
 | 293 | shutdown | implemented | NET-gated |
 | 294 | setsockopt | implemented | NET-gated |
 | 295 | getsockopt | implemented | NET-gated |
 | 296 | sendmsg | implemented | NET-gated; iovec gather, no ancillary data |
-| 297 | recvmsg | implemented | NET-gated; iovec scatter, no ancillary data |
+| 297 | recvmsg | implemented | NET-gated. First nonempty iovec up to the syscall quantum, no ancillary data. Same UDP flags as recv, output MSG_TRUNC on short buffers with sock_recv_dgram |
 | 322 | openat | implemented |  |
 | 323 | mkdirat | implemented |  |
 | 327 | fstatat64 | implemented |  |

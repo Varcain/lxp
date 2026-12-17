@@ -122,10 +122,10 @@ getsockname	implemented	NET-gated
 getpeername	implemented	NET-gated
 send	implemented	NET-gated
 sendto	implemented	NET-gated
-recv	implemented	NET-gated
-recvfrom	implemented	NET-gated
+recv	implemented	NET-gated. UDP MSG_PEEK and full-length MSG_TRUNC with sock_recv_dgram (otherwise EOPNOTSUPP for these flags). No stream or raw flag support for these probes
+recvfrom	implemented	NET-gated. Same UDP flags as recv
 sendmsg	implemented	NET-gated; iovec gather, no ancillary data
-recvmsg	implemented	NET-gated; iovec scatter, no ancillary data
+recvmsg	implemented	NET-gated. First nonempty iovec up to the syscall quantum, no ancillary data. Same UDP flags as recv, output MSG_TRUNC on short buffers with sock_recv_dgram
 shutdown	implemented	NET-gated
 setsockopt	implemented	NET-gated
 getsockopt	implemented	NET-gated

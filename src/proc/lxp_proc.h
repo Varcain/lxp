@@ -268,13 +268,11 @@ typedef struct lxp_wait {
 		} io;
 		struct {
 			int object;
-			int nfds;
 			uintptr_t buffer;
 			size_t length;
-			uint64_t deadline_us;
-			uintptr_t readfds;
-			uintptr_t writefds;
-			uintptr_t exceptfds;
+			void *src;
+			void *srclen;
+			uintptr_t msg_flags;
 		} socket;
 		struct {
 			uintptr_t pollfds; /**< poll: the guest pollfd array */

@@ -82,15 +82,11 @@ static long sys_sendmsg(lxp_proc_t *p, int oi, const lxp_msghdr *umsg, int flags
 	return total;
 }
 
-/* recvmsg(2): scatter received bytes into the message's iovec. A single underlying recv
- * fills the first non-empty segment — a short read is always legal, and it keeps the
- * blocking recv's single-buffer park valid on the resume. No ancillary data is produced
- * (msg_controllen/msg_flags are cleared); msg_name, when present, is filled with the
- * source address (and msg_namelen updated) as recvfrom does. */
-static long sys_recvmsg(lxp_proc_t *p, int oi, lxp_msghdr *umsg, int flags)
+/* recvmsg(2) parks with one buffer, so receive into the first nonempty segment. */
+static long sys_recvmsg(lxp_proc_t *p, int oi, uintptr_t umsg, int flags)
 {
 	lxp_msghdr m;
-	if (lxp_copy_from_guest(p, &m, (uintptr_t)umsg, sizeof(m)) != 0)
+	if (lxp_copy_from_guest(p, &m, umsg, sizeof(m)) != 0)
 		return -LXP_EFAULT;
 	if (m.msg_iovlen > LXP_SYSCALL_MAX_IOV)
 		return -LXP_EINVAL;
@@ -99,17 +95,12 @@ static long sys_recvmsg(lxp_proc_t *p, int oi, lxp_msghdr *umsg, int flags)
 		return -LXP_EFAULT;
 	m.msg_controllen = 0; /* no ancillary data is ever produced */
 	m.msg_flags = 0;
-	if (lxp_copy_to_guest(p, (uintptr_t)umsg, &m, sizeof(m)) != 0)
+	if (lxp_copy_to_guest(p, umsg, &m, sizeof(m)) != 0)
 		return -LXP_EFAULT;
 
-	/* Receive into the first non-empty segment only. A blocking recv parks with a single
-	 * guest buffer, so a multi-segment scatter cannot be resumed after a park — and the
-	 * transport does not report a datagram's true length, so MSG_TRUNC cannot be set. This is
-	 * a legal short read for a stream socket; for a datagram it means the tail of a message
-	 * larger than the first segment is lost. Callers that need the whole datagram should pass
-	 * a single sufficiently large segment. */
 	void *src = (m.msg_name && m.msg_namelen) ? m.msg_name : NULL;
-	void *srclen = src ? &umsg->msg_namelen : NULL;
+	void *srclen = src ? (void *)(umsg + offsetof(lxp_msghdr, msg_namelen)) : NULL;
+	uintptr_t msg_flags = umsg + offsetof(lxp_msghdr, msg_flags);
 	for (size_t i = 0; i < m.msg_iovlen; i++) {
 		lxp_iovec entry;
 		if (lxp_copy_from_guest(p, &entry, (uintptr_t)&iov[i], sizeof(entry)) != 0)
@@ -119,9 +110,11 @@ static long sys_recvmsg(lxp_proc_t *p, int oi, lxp_msghdr *umsg, int flags)
 		size_t len = entry.iov_len;
 		if (len > LXP_SYSCALL_QUANTUM_BYTES)
 			len = LXP_SYSCALL_QUANTUM_BYTES;
-		return lxp_sock_recv(p, oi, entry.iov_base, len, flags, src, srclen);
+		return lxp_sock_recv(p, oi, entry.iov_base, len, flags, src, srclen, msg_flags);
 	}
-	return 0; /* no buffer space in the iov: nothing received */
+	if (lxp_sock_is_dgram(oi))
+		return lxp_sock_recv(p, oi, NULL, 0, flags, src, srclen, msg_flags);
+	return 0;
 }
 
 /* send/sendto on socket fd a[0]; @p dest/@p destlen are sendto's address. */
@@ -142,7 +135,7 @@ static long sock_recv_common(lxp_proc_t *proc, const long a[6], void *src, void 
 	if (oi < 0)
 		return -LXP_ENOTSOCK;
 	return lxp_sock_recv(proc, oi, (void *)(uintptr_t)a[1], (size_t)a[2], (int)a[3], src,
-			     srclen);
+			     srclen, 0);
 }
 
 /* accept/accept4 on socket fd a[0] with accept4's @p flags. */
@@ -295,7 +288,7 @@ long lxp_sys_recvmsg(lxp_proc_t *proc, const long a[6])
 	int oi = sock_slot(proc, (int)a[0]);
 	if (oi < 0)
 		return -LXP_ENOTSOCK;
-	return sys_recvmsg(proc, oi, (lxp_msghdr *)(uintptr_t)a[1], (int)a[2]);
+	return sys_recvmsg(proc, oi, (uintptr_t)a[1], (int)a[2]);
 }
 
 #endif /* LXP_ENABLE_NET */

@@ -111,9 +111,14 @@ typedef struct lxp_net_ops {
 			      const lxp_sockaddr_t *gw);
 	int (*netif_set_up)(lxp_netif_t nif, int up);
 
-	/* LXP_NET_CAP_* bits. Kept last so older designated initializers default to
-	 * the polling fallback without moving existing members. */
+	/* LXP_NET_CAP_* bits. Zero selects the polling fallback. */
 	unsigned capabilities;
+
+	/* Optional nonblocking datagram receive. Copy at most n bytes (n > 0),
+	 * leave the packet queued if peek, and report its full length even when
+	 * truncated. An empty datagram succeeds with *full = 0. src is optional. */
+	int (*sock_recv_dgram)(lxp_socket_t s, void *b, size_t n, size_t *full, lxp_sockaddr_t *src,
+			       int peek);
 } lxp_net_ops_t;
 
 #ifdef __cplusplus

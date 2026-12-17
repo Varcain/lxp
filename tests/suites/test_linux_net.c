@@ -852,6 +852,102 @@ static void test_net_sendmsg_dgram(void **state)
 	close(hs);
 }
 
+#ifdef __linux__
+static void test_net_udp_peek(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_DGRAM, 0, 0, 0, 0);
+	assert_true(fd >= 3);
+	lxp_sockaddr_in dst, src;
+	guest_addr(&dst, 0);
+	unsigned len = sizeof(dst);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_bind, fd, (long)&dst, len, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getsockname, fd, (long)&dst, (long)&len, 0, 0, 0),
+			 0);
+	int hs = socket(AF_INET, SOCK_DGRAM, 0);
+	assert_true(hs >= 0);
+	struct sockaddr_in sa = {.sin_family = AF_INET,
+				 .sin_port = dst.sin_port,
+				 .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	assert_int_equal(connect(hs, (struct sockaddr *)&sa, sizeof(sa)), 0);
+	socklen_t sl = sizeof(sa);
+	assert_int_equal(getsockname(hs, (struct sockaddr *)&sa, &sl), 0);
+	assert_int_equal(send(hs, "hello", 5, 0), 5);
+	assert_int_equal(send(hs, "xy", 2, 0), 2);
+
+	char buf[6] = {0};
+	int peek = MSG_PEEK | MSG_DONTWAIT;
+	const lxp_net_ops_t *ops = g_lxp_net_ops;
+	lxp_net_ops_t legacy = *ops;
+	legacy.sock_recv_dgram = NULL;
+	publish_net(&legacy);
+	long unsupported = lxp_syscall(&p, LXP_NR_recv, fd, (long)buf, 1, peek, 0, 0);
+	publish_net(ops);
+	assert_int_equal(unsupported, -LXP_EOPNOTSUPP);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recv, fd, (long)buf, 1, peek, 0, 0), 1);
+	assert_int_equal(buf[0], 'h');
+	buf[0] = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recv, fd, (long)buf, 1, peek | MSG_TRUNC, 0, 0), 5);
+	assert_memory_equal(buf, "h", 2);
+	lxp_pollfd pf = {.fd = (int)fd, .events = LXP_POLLIN};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_poll, (long)&pf, 1, 0, 0, 0, 0), 1);
+	assert_true(pf.revents & LXP_POLLIN);
+	lxp_iovec iov = {buf, sizeof(buf)};
+	lxp_msghdr m = {
+		.msg_name = &src, .msg_namelen = sizeof(src), .msg_iov = &iov, .msg_iovlen = 1};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recvmsg, fd, (long)&m, MSG_DONTWAIT, 0, 0, 0), 5);
+	assert_memory_equal(buf, "hello", 5);
+	assert_int_equal(m.msg_flags, 0);
+	assert_int_equal(src.sin_port, sa.sin_port);
+
+	iov.iov_len = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recvmsg, fd, (long)&m, peek, 0, 0, 0), 1);
+	assert_int_equal(m.msg_flags, MSG_TRUNC);
+	assert_memory_equal(buf, "xe", 2);
+	src.sin_port = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recvfrom, fd, (long)buf, 1, MSG_TRUNC, (long)&src,
+				     (long)&len),
+			 2);
+	assert_int_equal(src.sin_port, sa.sin_port);
+	assert_memory_equal(buf, "xe", 2);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recv, fd, (long)buf, 1, peek, 0, 0), -LXP_EAGAIN);
+
+	src.sin_port = 0;
+	/* A guest header can be unaligned, including across a parked receive. */
+	_Alignas(lxp_msghdr) unsigned char storage[sizeof(m) + 1];
+	unsigned char *header = storage + 1;
+	m.msg_namelen = sizeof(src) - 1;
+	memcpy(header, &m, sizeof(m));
+	lxp_syscall(&p, LXP_NR_recvmsg, fd, (long)header, MSG_PEEK | MSG_TRUNC, 0, 0, 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_SOCKET);
+	assert_int_equal(send(hs, "abc", 3, 0), 3);
+	assert_int_equal(lxp_sock_retry(&p), 3);
+	(void)lxp_wait_complete(&p, LXP_WAIT_SOCKET);
+	memcpy(&m, header, sizeof(m));
+	assert_int_equal(m.msg_namelen, sizeof(src));
+	assert_int_equal(src.sin_port, sa.sin_port);
+	assert_int_equal(m.msg_flags, MSG_TRUNC);
+	assert_memory_equal(buf, "ae", 2);
+
+	m.msg_iovlen = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recvmsg, fd, (long)&m, peek | MSG_TRUNC, 0, 0, 0),
+			 3);
+	assert_int_equal(m.msg_flags, MSG_TRUNC);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recv, fd, 0, 0, MSG_DONTWAIT, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recv, fd, 0, 0, peek, 0, 0), -LXP_EAGAIN);
+	assert_int_equal(send(hs, "", 0, 0), 0);
+	src.sin_port = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recvmsg, fd, (long)&m, MSG_DONTWAIT, 0, 0, 0), 0);
+	assert_int_equal(m.msg_flags, 0);
+	assert_int_equal(src.sin_port, sa.sin_port);
+	close(hs);
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+#endif
+
 int test_linux_net_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -862,6 +958,9 @@ int test_linux_net_run(void)
 		cmocka_unit_test(test_net_bind_address_not_available),
 		cmocka_unit_test(test_net_loopback_roundtrip),
 		cmocka_unit_test(test_net_sendmsg_recvmsg),
+#ifdef __linux__
+		cmocka_unit_test(test_net_udp_peek),
+#endif
 		cmocka_unit_test(test_net_sendmsg_dgram),
 		cmocka_unit_test(test_net_nonblock),
 		cmocka_unit_test(test_net_dup_close),

@@ -258,16 +258,15 @@ static int p_sendto(lxp_socket_t s, const void *d, size_t n, size_t *sent,
 		*sent = (size_t)r;
 	return LXP_OK;
 }
-static int p_recvfrom(lxp_socket_t s, void *b, size_t n, size_t *got, lxp_sockaddr_t *src,
-		      uint64_t to)
+static int recvfrom_flags(lxp_socket_t s, void *b, size_t n, size_t *got, lxp_sockaddr_t *src,
+			  int flags)
 {
-	(void)to;
 	struct lxp_socket *socket = pool_lookup(s);
 	if (!socket || (!b && n != 0))
 		return LXP_ERR_INVALID_PARAM;
 	struct sockaddr_in sin;
 	socklen_t sl = sizeof(sin);
-	ssize_t r = recvfrom(socket->fd, b, n, 0, (struct sockaddr *)&sin, &sl);
+	ssize_t r = recvfrom(socket->fd, b, n, flags, (struct sockaddr *)&sin, &sl);
 	if (r < 0)
 		return to_lxp_err(errno);
 	if (got)
@@ -276,6 +275,19 @@ static int p_recvfrom(lxp_socket_t s, void *b, size_t n, size_t *got, lxp_sockad
 		from_sin(&sin, src);
 	return LXP_OK;
 }
+static int p_recvfrom(lxp_socket_t s, void *b, size_t n, size_t *got, lxp_sockaddr_t *src,
+		      uint64_t to)
+{
+	(void)to;
+	return recvfrom_flags(s, b, n, got, src, 0);
+}
+#ifdef __linux__
+static int p_recv_dgram(lxp_socket_t s, void *b, size_t n, size_t *full, lxp_sockaddr_t *src,
+			int peek)
+{
+	return recvfrom_flags(s, b, n, full, src, MSG_DONTWAIT | MSG_TRUNC | (peek ? MSG_PEEK : 0));
+}
+#endif
 static int p_set_nonblock(lxp_socket_t s, int nb)
 {
 	struct lxp_socket *socket = pool_lookup(s);
@@ -434,6 +446,9 @@ static const lxp_net_ops_t g_posix_net_ops = {
 	.sock_recv = p_recv,
 	.sock_sendto = p_sendto,
 	.sock_recvfrom = p_recvfrom,
+#ifdef __linux__
+	.sock_recv_dgram = p_recv_dgram,
+#endif
 	.sock_set_nonblock = p_set_nonblock,
 	.sock_poll = p_poll,
 	.sock_shutdown = p_shutdown,

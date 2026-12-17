@@ -60,6 +60,8 @@ extern "C" {
 #define LXP_SOL_SOCKET 1
 #define LXP_SO_TYPE 3
 #define LXP_SO_ERROR 4
+#define LXP_MSG_PEEK 0x02
+#define LXP_MSG_TRUNC 0x20
 #define LXP_MSG_DONTWAIT 0x40 /**< Per-call non-blocking hint for send/recv. */
 
 /** @c struct sockaddr_in (Linux/ARM, 16 bytes). @c sin_port / @c sin_addr are
@@ -160,9 +162,9 @@ int lxp_sock_is_dgram(int oi);
 long lxp_sock_sendmsg(lxp_proc_t *p, int oi, const lxp_iovec *iov, int iovcnt, int flags,
 		      const void *udest, unsigned destlen);
 /** recv(2)/recvfrom(2). @p usrc NULL => recv; non-NULL => recvfrom (fills
- *  @p usrc / @p usrclen). Returns bytes received, 0 (peer closed), errno, or parks. */
+ *  @p usrc / @p usrclen). Datagram MSG_TRUNC returns the full packet length. */
 long lxp_sock_recv(lxp_proc_t *p, int oi, void *ubuf, size_t len, int flags, void *usrc,
-		   void *usrclen);
+		   void *usrclen, uintptr_t msg_flags);
 long lxp_sock_shutdown(int oi, int how);
 long lxp_sock_getsockname(lxp_proc_t *p, int oi, void *uaddr, void *uaddrlen);
 long lxp_sock_getpeername(lxp_proc_t *p, int oi, void *uaddr, void *uaddrlen);

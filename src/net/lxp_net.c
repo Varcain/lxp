@@ -39,8 +39,6 @@ struct sock_open {
 	uint8_t connecting;  /* a non-blocking connect is in flight */
 	uint8_t type;	     /* lxp_sock_type_t: STREAM / DGRAM / RAW; SO_TYPE, sendmsg gathering */
 	uint16_t oflags;     /* guest fd status flags (O_NONBLOCK gates parking) */
-	uintptr_t rx_src;    /* parked recvfrom: user sockaddr* to fill (0 => recv) */
-	uintptr_t rx_srclen; /* parked recvfrom: user socklen_t* */
 	lxp_socket_t sock;   /* host-owned handle; the adapter owns the storage */
 };
 
@@ -200,13 +198,33 @@ static long sock_try_send(struct sock_open *o, const void *buf, size_t len,
 	return lxp_net_errno_from_err(r);
 }
 
-/* Receive up to @p len bytes, filling the guest's source address when @p usrc is set:
- * the bytes received, 0 at the peer's orderly shutdown, or a negated errno. */
-static long sock_try_recv(lxp_proc_t *p, struct sock_open *o, void *buf, size_t len,
-			  void *usrc, void *usrclen)
+static long sock_try_recv(lxp_proc_t *p, struct sock_open *o, const lxp_wait_t *wait)
 {
+	void *buf = (void *)wait->data.socket.buffer;
+	size_t len = wait->data.socket.length;
+	void *usrc = wait->data.socket.src;
+	void *usrclen = wait->data.socket.srclen;
+	if (len && (!buf || !lxp_guest_access_ok(p, buf, len, 1)))
+		return -LXP_EFAULT;
 	size_t got = 0;
 	lxp_sockaddr_t src;
+	if (o->type == LXP_SOCK_DGRAM && g_lxp_net_ops->sock_recv_dgram) {
+		/* Some providers require a nonempty buffer even for a length probe. */
+		char sink;
+		int r = g_lxp_net_ops->sock_recv_dgram(o->sock, len ? buf : &sink, len ? len : 1,
+						       &got, usrc ? &src : NULL,
+						       (wait->flags & LXP_MSG_PEEK) != 0);
+		if (r != LXP_OK)
+			return lxp_net_errno_from_err(r);
+		if (usrc && (!usrclen || copy_sockaddr_out(p, usrc, usrclen, &src)))
+			return -LXP_EFAULT;
+		if (wait->data.socket.msg_flags && lxp_guest_put_u32(p, wait->data.socket.msg_flags,
+								     got > len ? LXP_MSG_TRUNC : 0))
+			return -LXP_EFAULT;
+		return (long)((wait->flags & LXP_MSG_TRUNC) || got <= len ? got : len);
+	}
+	if (o->type == LXP_SOCK_DGRAM && wait->flags)
+		return -LXP_EOPNOTSUPP;
 	int r = usrc ? g_lxp_net_ops->sock_recvfrom(o->sock, buf, len, &got, &src,
 						    LXP_WAIT_FOREVER)
 		     : g_lxp_net_ops->sock_recv(o->sock, buf, len, &got, LXP_WAIT_FOREVER);
@@ -450,30 +468,26 @@ long lxp_sock_sendmsg(lxp_proc_t *p, int oi, const lxp_iovec *iov, int iovcnt, i
 }
 
 long lxp_sock_recv(lxp_proc_t *p, int oi, void *ubuf, size_t len, int flags, void *usrc,
-		   void *usrclen)
+		   void *usrclen, uintptr_t msg_flags)
 {
 	struct sock_open *o = open_slot(oi);
 	if (!o)
 		return -LXP_EBADF;
-	if (len && (!ubuf || !lxp_guest_access_ok(p, ubuf, len, 1)))
-		return -LXP_EFAULT;
-
-	long r = sock_try_recv(p, o, ubuf, len, usrc, usrclen);
-	if (r == -LXP_EAGAIN) {
-		if ((o->oflags & LXP_O_NONBLOCK) || (flags & LXP_MSG_DONTWAIT))
-			return -LXP_EAGAIN;
-		o->rx_src = (uintptr_t)usrc; /* non-zero => recvfrom on the retry */
-		o->rx_srclen = (uintptr_t)usrclen;
-		lxp_wait_t wait = {
-			.kind = LXP_WAIT_SOCKET,
-			.op = LXP_SOCKW_RECV,
-			.data.socket.object = oi,
-			.data.socket.buffer = (uintptr_t)ubuf,
-			.data.socket.length = len,
-		};
-		return lxp_wait_park(p, &wait); /* parked */
-	}
-	return r; /* bytes, 0 at the peer's orderly shutdown, or an error */
+	lxp_wait_t wait = {
+		.kind = LXP_WAIT_SOCKET,
+		.op = LXP_SOCKW_RECV,
+		.flags = flags & (LXP_MSG_PEEK | LXP_MSG_TRUNC),
+		.data.socket.object = oi,
+		.data.socket.buffer = (uintptr_t)ubuf,
+		.data.socket.length = len,
+		.data.socket.src = usrc,
+		.data.socket.srclen = usrclen,
+		.data.socket.msg_flags = msg_flags,
+	};
+	long r = sock_try_recv(p, o, &wait);
+	if (r == -LXP_EAGAIN && !(o->oflags & LXP_O_NONBLOCK) && !(flags & LXP_MSG_DONTWAIT))
+		return lxp_wait_park(p, &wait);
+	return r;
 }
 
 long lxp_sock_shutdown(int oi, int how)
@@ -787,9 +801,7 @@ long lxp_sock_retry(lxp_proc_t *p)
 		return sock_try_send(o, (const void *)p->wait.data.socket.buffer,
 				     p->wait.data.socket.length, NULL);
 	case LXP_SOCKW_RECV:
-		return sock_try_recv(p, o, (void *)p->wait.data.socket.buffer,
-				     p->wait.data.socket.length, (void *)o->rx_src,
-				     (void *)o->rx_srclen);
+		return sock_try_recv(p, o, &p->wait);
 	case LXP_SOCKW_ACCEPT:
 		/* Re-run the mint: a new fd when a client is now pending, -EAGAIN to stay
 		 * parked, or a negative errno. The wait payload holds the user addr/len. */
@@ -803,7 +815,7 @@ long lxp_sock_retry(lxp_proc_t *p)
 /* ---- FD_SOCKET file operations ---- */
 static long fop_read_socket(lxp_proc_t *p, lxp_ofd_t *s, void *buf, size_t len)
 {
-	return lxp_sock_recv(p, s->file_idx, buf, len, 0, NULL, NULL);
+	return lxp_sock_recv(p, s->file_idx, buf, len, 0, NULL, NULL, 0);
 }
 
 static long fop_write_socket(lxp_proc_t *p, lxp_ofd_t *s, const void *buf, size_t len)
