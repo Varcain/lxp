@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -41,12 +41,12 @@ Surface: 158 LXP_NR_* — 116 implemented, 26 benign-stub, 0 refused-eopnotsupp,
 | 52 | umount2 | implemented | provider-backed /data unmount with open-handle exclusion |
 | 54 | ioctl | implemented |  |
 | 55 | fcntl | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
-| 57 | setpgid | benign-stub | accepted (inert) |
+| 57 | setpgid | implemented | Negative pgid returns EINVAL. Only pid 0 or the caller's task ID changes the group. Group 0 selects that task ID. Other targets succeed without effect. |
 | 60 | umask | implemented | stored per-proc, returns previous |
 | 63 | dup2 | implemented |  |
 | 64 | getppid | implemented |  |
-| 65 | getpgrp | benign-stub | returns pid; process group == pid |
-| 66 | setsid | benign-stub | returns pid; no session machinery |
+| 65 | getpgrp | implemented | returns caller's process group |
+| 66 | setsid | benign-stub | Sets the group to the caller's task ID and returns that ID. Sessions are not tracked. |
 | 78 | gettimeofday | implemented |  |
 | 79 | settimeofday | implemented | sets CLOCK_REALTIME; the timezone is ignored |
 | 83 | symlink | implemented |  |

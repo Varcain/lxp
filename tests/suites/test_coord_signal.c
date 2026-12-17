@@ -547,6 +547,30 @@ static void test_tgkill_targets_thread_in_group(void **state)
 	assert_int_equal(lxp_syscall(thread, LXP_NR_set_tid_address, 0, 0, 0, 0, 0, 0), 11);
 }
 
+static void test_setpgid_validates_group(void **state)
+{
+	(void)state;
+	lxp_proc_t *caller = three_tasks(), *peer = &g_lxp_rt.slots[2].proc;
+	caller->group->pgid = 42;
+	peer->group->pgid = 43;
+
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, 0, -1, 0), -LXP_EINVAL);
+	assert_int_equal(trap_call(caller, LXP_NR_getpgrp, 0, 0, 0), 42);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, caller->pid, INT32_MIN, 0), -LXP_EINVAL);
+	assert_int_equal(trap_call(caller, LXP_NR_getpgrp, 0, 0, 0), 42);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, peer->pid, -1, 0), -LXP_EINVAL);
+	assert_int_equal(caller->group->pgid, 42);
+	assert_int_equal(peer->group->pgid, 43);
+
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, peer->pid, 44, 0), 0);
+	assert_int_equal(caller->group->pgid, 42);
+	assert_int_equal(peer->group->pgid, 43);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, 0, 0, 0), 0);
+	assert_int_equal(caller->group->pgid, caller->pid);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, caller->pid, INT32_MAX, 0), 0);
+	assert_int_equal(caller->group->pgid, INT32_MAX);
+}
+
 /* setpgid(0,pgid)/getpgrp track a real per-proc group; setsid makes the caller a leader. */
 static void test_setpgid_getpgrp_track_group(void **state)
 {
@@ -578,7 +602,7 @@ static void test_setpgid_getpgrp_track_group(void **state)
 	memset(&f, 0, sizeof(f));
 	f.r[7] = LXP_NR_setsid;
 	lxp_trap_dispatch(&f, p);
-	assert_int_equal((int32_t)f.r[0], 7); /* setsid -> new session, pgid = pid */
+	assert_int_equal((int32_t)f.r[0], 7); /* setsid -> pgid = pid */
 	assert_int_equal(p->group->pgid, 7);
 }
 
@@ -1540,6 +1564,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_tkill_rejects_bad_tid, reset_state),
 		cmocka_unit_test_setup(test_tkill_self_is_inline, reset_state),
 		cmocka_unit_test_setup(test_tgkill_targets_thread_in_group, reset_state),
+		cmocka_unit_test_setup(test_setpgid_validates_group, reset_state),
 		cmocka_unit_test_setup(test_setpgid_getpgrp_track_group, reset_state),
 		cmocka_unit_test_setup(test_running_stop_parks_at_boundary_and_continues,
 				       reset_state),

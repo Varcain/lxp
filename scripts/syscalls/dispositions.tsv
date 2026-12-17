@@ -70,6 +70,8 @@ chdir	implemented
 getcwd	implemented
 umask	implemented	stored per-proc, returns previous
 getpid	implemented
+setpgid	implemented	Negative pgid returns EINVAL. Only pid 0 or the caller's task ID changes the group. Group 0 selects that task ID. Other targets succeed without effect.
+getpgrp	implemented	returns caller's process group
 getppid	implemented
 nice	implemented	updates the current process niceness within the Linux range
 getpriority	run-loop-handled	PRIO_PROCESS/PGRP/USER over the process table
@@ -142,9 +144,7 @@ fdatasync	implemented	same provider-backed durability path as fsync
 syncfs	implemented	flushes the provider volume selected by fd
 sched_yield	benign-stub	accepted hint; host scheduling owns fairness
 prctl	benign-stub	accepted (inert)
-setpgid	benign-stub	accepted (inert)
-setsid	benign-stub	returns pid; no session machinery
-getpgrp	benign-stub	returns pid; process group == pid
+setsid	benign-stub	Sets the group to the caller's task ID and returns that ID. Sessions are not tracked.
 fchmod	benign-stub	modes not tracked
 fchown32	benign-stub	ownership not enforced
 chown32	benign-stub	ownership not enforced (dropbear chowns the pty)

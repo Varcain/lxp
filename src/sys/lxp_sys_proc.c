@@ -188,6 +188,8 @@ long lxp_sys_umask(lxp_proc_t *proc, const long a[6])
 long lxp_sys_setpgid(lxp_proc_t *proc, const long a[6])
 {
 	int tpid = (int)a[0], tpgid = (int)a[1];
+	if (tpgid < 0)
+		return -LXP_EINVAL;
 	/* Only a self-target is tracked here (pid 0, or my own pid); pgid 0 means "use my
 	 * pid" (become group leader). A child sets its OWN group via setpgid(0, …) after
 	 * fork, so a cross-proc setpgid is accepted inert (no proc table at this layer). */
@@ -203,7 +205,7 @@ long lxp_sys_getpgrp(lxp_proc_t *proc, const long a[6])
 	return proc->group->pgid;
 }
 
-/* getty/login start a new session: the caller leads its own group */
+/* Use the caller's task ID as the group ID. Sessions are not tracked. */
 long lxp_sys_setsid(lxp_proc_t *proc, const long a[6])
 {
 	(void)a;
