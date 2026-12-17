@@ -17,6 +17,7 @@
 #include "lxp_internal.h"
 #include "lxp_stats.h"
 #include "lxp_syscall.h"
+#include "proc/lxp_procfs.h"
 #include "run/lxp_fork_private.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_mock_engine.h"
@@ -1405,6 +1406,81 @@ static int clone_thread_like(int parent_slot, uint32_t flags, int pid)
 			return s;
 	fail();
 	return -1;
+}
+
+static void assert_proc_comm(lxp_proc_t *reader, const char *path, const char *want)
+{
+	char buf[32];
+	long n = lxp_proc_gen(path, reader, buf, sizeof(buf));
+	assert_int_equal(n, strlen(want));
+	assert_memory_equal(buf, want, n);
+}
+
+static void check_clone_snapshot(int full)
+{
+	make_clone_parent(1, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[1].proc;
+	strcpy(parent->comm, "shell");
+	lxp_stats_reset();
+	lxp_diag_refresh();
+	lxp_stats_charge(2, 10);
+	lxp_stats_charge(2, 70);
+	lxp_stats_set_cpu(100, 200);
+	/* Leave either one free row for the child or none. */
+	for (int i = 0; i < LXP_MAX_PENT - 2 + full; i++)
+		assert_int_equal(lxp_stats_add(LXP_KPID_BASE + i, 0, 0, "native", 'S', 42, 0, 1),
+				 LXP_OK);
+
+	parent->intent = (lxp_intent_t){
+		.kind = LXP_INTENT_FORK,
+		.data.fork.flags = LXP_CLONE_VM | LXP_SIGCHLD,
+		.data.fork.child_stack = g_lxp_rt.slots[1].resume.sp - 64u,
+	};
+	int next_pid = 20;
+	(void)lxp_handle_primary_event(1, LXP_EV_FORK, &next_pid);
+	assert_int_equal(next_pid, 21);
+	assert_proc_comm(parent, "/proc/20/comm", "shell\n");
+	assert_int_equal(lxp_pent_find(20)->ppid, 2);
+	assert_int_equal(lxp_pent_find(2)->cpu_us, 60);
+	if (!full) {
+		uint64_t idle, busy;
+		lxp_cpu_totals(&idle, &busy);
+		assert_int_equal(idle, 100);
+		assert_int_equal(busy, 200);
+		assert_int_equal(lxp_pent_count(), LXP_MAX_PENT);
+		assert_int_equal(lxp_pent_find(LXP_KPID_BASE)->cpu_us, 42);
+	}
+}
+
+static void test_clone_updates_snapshot(void **state)
+{
+	(void)state;
+	check_clone_snapshot(0);
+}
+
+static void test_clone_refreshes_full_snapshot(void **state)
+{
+	(void)state;
+	check_clone_snapshot(1);
+}
+
+static void test_exit_updates_snapshot_after_abort_succeeds(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int child = clone_thread_like(0, LXP_SIGCHLD, 20);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	lxp_stats_reset();
+	lxp_diag_refresh();
+	g_mock.abort_fail_slot = child;
+	g_mock.abort_failures = 1;
+	lxp_coordinator_exit_slot(child, 0, 0, 0, 0);
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_non_null(lxp_pent_find(20));
+	assert_true(lxp_proc_mode("/proc/20", parent));
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_null(lxp_pent_find(20));
+	assert_false(lxp_proc_mode("/proc/20", parent));
 }
 
 /* Clone two children of slot 0 from @p next_pid. ps and /proc number kernel threads
@@ -2908,11 +2984,15 @@ static void test_refused_exec_keeps_the_caller_intact(void **state)
 	long nfd = lxp_syscall(p, LXP_NR_eventfd2, 0, 0, 0, 0, 0, 0);
 	assert_true(cfd >= 0 && nfd >= 0);
 	lxp_proc_t *peer = &g_lxp_rt.slots[clone_thread_like(0, 0, 20)].proc;
+	strcpy(p->comm, "sh");
+	lxp_stats_reset();
+	lxp_diag_refresh();
 
 	assert_int_equal(lxp_syscall(p, LXP_NR_execve, (long)(uintptr_t)mem, (long)(uintptr_t)argv,
 				     0, 0, 0, 0),
 			 0);
-	lxp_handle_exec(0);
+	(void)lxp_handle_primary_event(0, LXP_EV_EXEC, NULL);
+	assert_proc_comm(peer, "/proc/1/comm", "sh\n");
 	assert_int_equal(g_mock.resume_r0, -LXP_ENOMEM);
 	assert_int_equal(lxp_syscall(p, LXP_NR_fcntl64, cfd, LXP_F_GETFD, 0, 0, 0, 0),
 			 LXP_FD_CLOEXEC);
@@ -2924,7 +3004,8 @@ static void test_refused_exec_keeps_the_caller_intact(void **state)
 	assert_int_equal(lxp_syscall(p, LXP_NR_execve, (long)(uintptr_t)mem, (long)(uintptr_t)argv,
 				     0, 0, 0, 0),
 			 0);
-	lxp_handle_exec(0);
+	(void)lxp_handle_primary_event(0, LXP_EV_EXEC, NULL);
+	assert_proc_comm(peer, "/proc/1/comm", "big\n");
 	p = &g_lxp_rt.slots[0].proc;
 	assert_true(p->alive);
 	assert_int_equal(p->exec_file_idx, 1);
@@ -3185,6 +3266,10 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_exec_reserves_a_region_of_the_limit_class, reset_state),
 		cmocka_unit_test_setup(test_exec_refuses_a_full_small_class, reset_state),
 		cmocka_unit_test_setup(test_exec_reports_a_full_class, reset_state),
+		cmocka_unit_test_setup(test_clone_updates_snapshot, reset_state),
+		cmocka_unit_test_setup(test_clone_refreshes_full_snapshot, reset_state),
+		cmocka_unit_test_setup(test_exit_updates_snapshot_after_abort_succeeds,
+				       reset_state),
 		cmocka_unit_test_setup(test_refused_exec_keeps_the_caller_intact, reset_state),
 		cmocka_unit_test_setup(test_exec_single_pool_size_takes_first_free_region,
 				       reset_state),

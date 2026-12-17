@@ -153,6 +153,7 @@ void lxp_diag_forget_natives(void);
 void lxp_diag_lifecycle_changed(void);
 /* Rebuild the ps/top snapshot and the native-task census (run-loop thread only). */
 void lxp_diag_refresh(void);
+void lxp_diag_refresh_guests(void);
 /* Validate the world and record the outcome in the health record. */
 void lxp_diag_checkpoint(void);
 void lxp_diag_reset_health(void);

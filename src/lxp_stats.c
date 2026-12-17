@@ -106,6 +106,21 @@ void lxp_stats_begin(void)
 		g_pent[i].live = 0;
 }
 
+int lxp_stats_begin_guests(int guests)
+{
+	int available = LXP_MAX_PENT;
+	for (int i = 0; i < g_npent; i++)
+		if (g_pent[i].live && g_pent[i].is_kernel)
+			available--;
+	if (guests > available)
+		return LXP_ERR_QUEUE_FULL;
+
+	for (int i = 0; i < g_npent; i++)
+		if (!g_pent[i].is_kernel)
+			g_pent[i].live = 0;
+	return LXP_OK;
+}
+
 int lxp_stats_add(int pid, int ppid, int pgid, const char *comm, char state, uint64_t cpu_us,
 		  int nice, int is_kernel)
 {

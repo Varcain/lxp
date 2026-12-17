@@ -44,9 +44,11 @@ struct lxp_pentry {
 /* ---- written by the run-loop thread only ---------------------------------- */
 void lxp_stats_reset(void); /* clear everything (at lxp_run start) */
 /* Reclaim cumulative-CPU records whose Linux PID was absent from the previous
- * completed snapshot. Call once at the start of each refresh. */
+ * completed snapshot. Call once at the start of each full refresh. */
 void lxp_stats_prune(void);
 void lxp_stats_begin(void); /* start a refresh: mark all entries not-live */
+/* Invalidate only guest rows if all replacements fit alongside cached native rows. */
+int lxp_stats_begin_guests(int guests);
 /* Add/update one entry (matched by pid). */
 int lxp_stats_add(int pid, int ppid, int pgid, const char *comm, char state, uint64_t cpu_us,
 		  int nice, int is_kernel);

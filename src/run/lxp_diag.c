@@ -36,6 +36,42 @@ static int diag_native_census_current(void)
 	       g_lxp_rt.diag.native_epoch == g_lxp_rt.diag.lifecycle_epoch;
 }
 
+static int add_guest_rows(void)
+{
+	int overflow = 0;
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
+		if (!p->alive)
+			continue;
+		int running = lxp_slot_runnable_load(s) && p->wait.kind == LXP_WAIT_NONE;
+		char state = p->stopped ? 'T' : running ? 'R' : 'S';
+		if (lxp_stats_add(p->pid, p->group->ppid, p->group->pgid, p->comm, state,
+				  lxp_proc_cpu_us(p->pid), lxp_proc_nice_get(p), 0) != LXP_OK) {
+			overflow = 1;
+			continue;
+		}
+		size_t vsz, rss, hwm;
+		lxp_proc_mem(p->mm, &vsz, &rss, &hwm);
+		lxp_stats_set_mem(p->pid, vsz, rss, hwm);
+	}
+	return overflow;
+}
+
+void lxp_diag_refresh_guests(void)
+{
+	int guests = 0;
+	for (int s = 0; s < LXP_NSLOT; s++)
+		if (g_lxp_rt.slots[s].proc.alive)
+			guests++;
+
+	/* A full refresh prunes CPU records against the intact previous snapshot. */
+	if (lxp_stats_begin_guests(guests) != LXP_OK) {
+		lxp_diag_refresh();
+		return;
+	}
+	(void)add_guest_rows();
+}
+
 /* Rebuild the ps/top snapshot from the live process set + the host kernel threads.
  * Run-loop thread only (the host snapshot may lock its scheduler — unsafe from the svc
  * handler). The seam attaches an explicit slot ID to each guest thread; names
@@ -83,21 +119,7 @@ void lxp_diag_refresh(void)
 	}
 	/* 2. Build the snapshot: the live Linux procs, then the kernel threads [name]. */
 	lxp_stats_begin();
-	for (int s = 0; s < LXP_NSLOT; s++) {
-		lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
-		if (!p->alive)
-			continue;
-		int running = lxp_slot_runnable_load(s) && p->wait.kind == LXP_WAIT_NONE;
-		char state = p->stopped ? 'T' : running ? 'R' : 'S';
-		if (lxp_stats_add(p->pid, p->group->ppid, p->group->pgid, p->comm, state,
-				  lxp_proc_cpu_us(p->pid), lxp_proc_nice_get(p), 0) != LXP_OK) {
-			overflow = 1;
-			continue;
-		}
-		size_t vsz, rss, hwm;
-		lxp_proc_mem(p->mm, &vsz, &rss, &hwm);
-		lxp_stats_set_mem(p->pid, vsz, rss, hwm);
-	}
+	overflow |= add_guest_rows();
 	for (size_t i = 0; i < n; i++) {
 		const char *name = ti[i].name ? ti[i].name : "?";
 		if (lxp_stats_classify(name) != 0 || ti[i].lxp_slot != LXP_THREAD_SLOT_NONE)

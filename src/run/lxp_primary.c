@@ -42,11 +42,11 @@ struct lxp_primary_result lxp_handle_primary_event(int slot, int event, int *nex
 
 	case LXP_EV_FORK:
 		lxp_handle_fork(slot, next_pid);
-		return result;
+		break;
 
 	case LXP_EV_EXEC:
 		lxp_handle_exec(slot);
-		return result;
+		break;
 
 	case LXP_EV_EXIT: {
 		struct lxp_exit_result exited = lxp_handle_exit(slot);
@@ -54,7 +54,7 @@ struct lxp_primary_result lxp_handle_primary_event(int slot, int event, int *nex
 			result.flow = LXP_PRIMARY_STOP;
 			result.status = exited.status;
 		}
-		return result;
+		break;
 	}
 
 	case LXP_EV_SLEEP:
@@ -80,4 +80,7 @@ struct lxp_primary_result lxp_handle_primary_event(int slot, int event, int *nex
 		result.flow = LXP_PRIMARY_SCAN_BLOCKED;
 		return result;
 	}
+
+	lxp_diag_refresh_guests();
+	return result;
 }
