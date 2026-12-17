@@ -11,6 +11,57 @@
 #include "lxp/arch/cortex_m_mpu.h"
 #include "lxp/arch/cortex_m_scb.h"
 #include "../../ports/common/lxp_cortex_m_port.h"
+#include "../../ports/zephyr/lxp_zephyr_fault.h"
+
+static void test_zephyr_fault_origin(void **state)
+{
+	(void)state;
+	const uint32_t base = 1u << 11;
+	const unsigned candidates[] = {3, 4, 5, 6, 11};
+	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+		unsigned vector = candidates[i];
+		assert_int_equal(lxp_zephyr_guest_vector(1, base | vector, 0, false), vector);
+		/* Privileged guest startup and a nested fault inside a handler. */
+		assert_false(lxp_zephyr_guest_vector(2, base | vector, 0, false));
+		assert_false(lxp_zephyr_guest_vector(1, vector, 0, false));
+	}
+
+	const unsigned other[] = {0, 2, 7, 12, 14, 15, 16, 260};
+	for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+		assert_false(lxp_zephyr_guest_vector(1, base | other[i], 0, false));
+	assert_int_equal(lxp_zephyr_guest_vector(1, base | 7, 0, true), 7);
+	assert_false(lxp_zephyr_guest_vector(1, base | 3, 2, false));
+	assert_false(lxp_zephyr_guest_vector(1, base | 3, 0x80000000u, false));
+	assert_int_equal(lxp_zephyr_guest_vector(1, base | 3, 0x40000000u, false), 3);
+}
+
+static void test_zephyr_fault_frame(void **state)
+{
+	(void)state;
+	assert_true(lxp_zephyr_guest_frame(0xfffffffdu, 0x01000000u));
+	assert_true(lxp_zephyr_guest_frame(0xffffffedu, 0x01000000u));
+	assert_false(lxp_zephyr_guest_frame(0xfffffffdu, 11));	/* stacked SVCall */
+	assert_false(lxp_zephyr_guest_frame(0xfffffffdu, 256)); /* stacked IRQ */
+	assert_false(lxp_zephyr_guest_frame(0xfffffff9u, 0));	/* Thread/MSP */
+	assert_false(lxp_zephyr_guest_frame(0xfffffff5u, 0));	/* Handler */
+	assert_false(lxp_zephyr_guest_frame(0xffffffffu, 0));	/* reserved bit */
+	assert_false(lxp_zephyr_guest_frame(0xfdu, 0));
+	assert_false(lxp_zephyr_guest_frame(0, 0));
+}
+
+static void test_zephyr_native_syscall_frame(void **state)
+{
+	(void)state;
+	const uintptr_t top = 0x20001000u, ssf = top - 8u;
+	assert_true(lxp_zephyr_syscall_frame(2, top, ssf, 0));
+	assert_true(lxp_zephyr_syscall_frame(6, top, ssf, ssf)); /* FP active */
+	assert_false(lxp_zephyr_syscall_frame(0, top, ssf, 0));	 /* MSP */
+	assert_false(lxp_zephyr_syscall_frame(3, top, ssf, 0));	 /* unprivileged */
+	assert_false(lxp_zephyr_syscall_frame(2, top, 0, 0));
+	assert_false(lxp_zephyr_syscall_frame(2, top, ssf + 4, ssf + 4));
+	assert_false(lxp_zephyr_syscall_frame(2, top, ssf, ssf - 4));
+	assert_false(lxp_zephyr_syscall_frame(2, 8, 0, 0));
+}
 
 static uint32_t ccsidr(size_t line_size, size_t ways, size_t sets)
 {
@@ -367,6 +418,9 @@ static void test_pool_bytes_sum_the_classes(void **state)
 int test_cortex_m_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_zephyr_fault_origin),
+		cmocka_unit_test(test_zephyr_fault_frame),
+		cmocka_unit_test(test_zephyr_native_syscall_frame),
 		cmocka_unit_test(test_cache_shapes),
 		cmocka_unit_test(test_line_span_rounds_outward),
 		cmocka_unit_test(test_line_span_rejects_invalid_ranges),

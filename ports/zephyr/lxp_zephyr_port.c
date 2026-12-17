@@ -43,6 +43,8 @@
 #include "../common/lxp_cortex_m_context.h"
 #include "../common/lxp_cortex_m_port.h"
 
+#include "lxp_zephyr_fault.h"
+
 #define PORT_CONFIG g_lxp_zephyr_port_config
 #define prog_regions ((uint8_t (*)[LXP_PROG_REGION_SIZE])(void *)PORT_CONFIG.common.program_regions)
 
@@ -52,6 +54,10 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_USE_SWITCH),
 	     "the Zephyr Linux personality owns the initial Cortex-M exception frame");
 BUILD_ASSERT(IS_ENABLED(CONFIG_EXCEPTION_DUMP_HOOK_ONLY),
 	     "the Linux personality needs selective exception-dump routing");
+
+BUILD_ASSERT(IS_ENABLED(CONFIG_EXTRA_EXCEPTION_INFO) &&
+		     !IS_ENABLED(CONFIG_SIMPLIFIED_EXCEPTION_CODES),
+	     "guest fault containment needs EXC_RETURN and distinct ARM reasons");
 
 /* Per-process MPU domain. A privileged native entry performs Zephyr's thread
  * startup, then drops directly into the guest. Guest execution consequently
@@ -101,9 +107,8 @@ static int current_slot(void)
 	/*
 	 * The Linux handoff intentionally bypasses z_thread_entry(), so the
 	 * CONFIG_CURRENT_THREAD_USE_TLS cache read by k_current_get() is not
-	 * initialized for guest threads.  All callers execute in privileged
-	 * exception/fault context, where Zephyr's scheduler-owned _current is
-	 * the authoritative thread identity.
+	 * initialized for guest threads.  Use Zephyr's scheduler-owned _current
+	 * in exception handlers and privileged syscall code.
 	 */
 	k_tid_t t = _current;
 	for (int i = 0; i < LXP_NSLOT; i++)
@@ -238,18 +243,22 @@ static void zephyr_guest_quantum_worker(void *unused1, void *unused2, void *unus
 	}
 }
 
-/* Zephyr normally prints a long register/fault decode from fault context before
- * k_sys_fatal_error_handler() gets the chance to contain an unprivileged guest.
- * Route exception output through a hook: trusted runtime faults retain Zephyr's
- * complete synchronous dump, while a fault belonging to a Linux guest is
- * represented by the bounded coordinator-context guest-exit record instead.
- * Dropping the va_list avoids both formatting and a millisecond-scale UART
- * critical path. */
+/* The early dump hook has no reason or frame. Drop formatting only for a
+ * possible guest fault. The fatal handler verifies the remaining evidence. */
 static volatile uint32_t g_guest_fault_dump_lines;
+
+static int guest_fault_slot(uint32_t icsr)
+{
+	if (!lxp_trap_active() ||
+	    !lxp_zephyr_guest_vector(__get_CONTROL(), icsr, LXP_CORTEX_M_SCB_HFSR,
+				     IS_ENABLED(CONFIG_ARM_SECURE_FIRMWARE)))
+		return -1;
+	return current_slot();
+}
 
 static void lxp_exception_dump(const char *format, va_list args)
 {
-	if (lxp_trap_active() && current_slot() >= 0) {
+	if (guest_fault_slot(LXP_CORTEX_M_SCB_ICSR) >= 0) {
 		g_guest_fault_dump_lines++;
 		return;
 	}
@@ -917,62 +926,87 @@ static void zephyr_event_wait(unsigned ms)
 	k_sem_take(&g_lxp_ev, K_MSEC(ms));
 }
 
-/* Contain a program fault — the piece Zephyr lacked vs FreeRTOS/NuttX. A K_USER program that
- * touches memory outside its MPU domain (kernel SRAM, a sibling's region, a wild pointer) raises a
- * fatal MPU fault; Zephyr's default k_sys_fatal_error_handler HALTS the whole system, taking the
- * shell down with it. Override it: when the faulting thread is a Linux program, mark it killed
- * (128 + SIGSEGV = 139) and wake the coordinator, then RETURN — z_fatal_error then aborts only that
- * thread, and the coordinator's EV_EXIT pass reaps it to its parent, so the shell survives (exactly
- * like the FreeRTOS/NuttX MemManage containment handlers). current_slot() reads _current, which the
- * fault has not switched away from, so it still names the faulting program. A fault in privileged
- * runtime code (current_slot() < 0) is a genuine bug → fall through to the halt. */
 /* Host-SRAM, non-static post-mortem record. Fault context only copies registers;
  * formatting remains in the coordinator's bounded on_guest_exit callback. */
 volatile lxp_zephyr_fault_diag_t g_lxp_zephyr_fault_diag[LXP_NSLOT];
 static uint32_t g_guest_fault_dump_consumed;
 
+static bool guest_fault_reason(unsigned vector, unsigned reason)
+{
+	if (vector == LXP_SVCALL)
+		return reason == K_ERR_KERNEL_OOPS || reason == K_ERR_STACK_CHK_FAIL;
+	if (reason == K_ERR_STACK_CHK_FAIL)
+		return true;
+
+	/* HardFault can carry an escalated configurable fault or SVC. */
+	bool hard = vector == LXP_HARDFAULT;
+	if (reason == K_ERR_KERNEL_OOPS)
+		return hard;
+	if (reason >= K_ERR_ARM_MEM_GENERIC && reason <= K_ERR_ARM_MEM_FP_LAZY_STATE_PRESERVATION)
+		return hard || vector == LXP_MEMMANAGE;
+	if (reason >= K_ERR_ARM_BUS_GENERIC && reason <= K_ERR_ARM_BUS_FP_LAZY_STATE_PRESERVATION)
+		return hard || vector == LXP_BUSFAULT;
+	if (reason >= K_ERR_ARM_USAGE_GENERIC && reason <= K_ERR_ARM_USAGE_UNDEFINED_INSTRUCTION)
+		return hard || vector == LXP_USAGEFAULT;
+	return IS_ENABLED(CONFIG_ARM_SECURE_FIRMWARE) && (hard || vector == LXP_SECUREFAULT) &&
+	       reason >= K_ERR_ARM_SECURE_GENERIC && reason <= K_ERR_ARM_SECURE_LAZY_STATE_ERROR;
+}
+
+/* Zephyr has cleared CFSR. The reason identifies an unreliable stacked PC/LR. */
+static bool fault_has_registers(unsigned reason)
+{
+	return reason != K_ERR_ARM_MEM_STACKING && reason != K_ERR_ARM_MEM_UNSTACKING &&
+	       reason != K_ERR_ARM_MEM_FP_LAZY_STATE_PRESERVATION &&
+	       reason != K_ERR_ARM_BUS_STACKING && reason != K_ERR_ARM_BUS_UNSTACKING &&
+	       reason != K_ERR_ARM_BUS_FP_LAZY_STATE_PRESERVATION &&
+	       reason != K_ERR_ARM_USAGE_STACK_OVERFLOW &&
+	       reason != K_ERR_ARM_SECURE_LAZY_STATE_PRESERVATION &&
+	       reason != K_ERR_ARM_SECURE_LAZY_STATE_ERROR && reason != K_ERR_STACK_CHK_FAIL;
+}
+
+/* A guest can be current during privileged startup or inside an ISR. Return
+ * for Zephyr to abort just that thread only on a proven user-mode fault. */
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
-	if (lxp_trap_active()) {
-		int sidx = current_slot();
-		if (sidx >= 0) {
-			volatile lxp_zephyr_fault_diag_t *diag = &g_lxp_zephyr_fault_diag[sidx];
-			diag->count++;
-			diag->reason = reason;
-			diag->cfsr = LXP_CORTEX_M_SCB_CFSR & 0x03ffffffu;
-			diag->hfsr = LXP_CORTEX_M_SCB_HFSR;
-			diag->mmfar = LXP_CORTEX_M_SCB_MMFAR;
-			diag->bfar = LXP_CORTEX_M_SCB_BFAR;
-			diag->pc = esf ? esf->basic.pc : 0u;
-			diag->suppressed_dump_lines =
-				g_guest_fault_dump_lines - g_guest_fault_dump_consumed;
-			g_guest_fault_dump_consumed = g_guest_fault_dump_lines;
-
-			lxp_guest_fault_t fault = {
-				.detail = diag->cfsr ? diag->cfsr : reason,
-				/* Zephyr has cleared CFSR; the reason says which register the
-				 * fault wrote. */
-				.address = reason == K_ERR_ARM_MEM_DATA_ACCESS	      ? diag->mmfar
-					   : reason == K_ERR_ARM_BUS_PRECISE_DATA_BUS ? diag->bfar
-										      : 0u,
-			};
-			/* CFSR is already cleared here, so only the reason code can say the
-			 * frame was never stacked. */
-			if (esf && reason != K_ERR_ARM_MEM_STACKING &&
-			    reason != K_ERR_ARM_MEM_UNSTACKING &&
-			    reason != K_ERR_ARM_MEM_FP_LAZY_STATE_PRESERVATION &&
-			    reason != K_ERR_ARM_BUS_STACKING &&
-			    reason != K_ERR_ARM_BUS_UNSTACKING &&
-			    reason != K_ERR_ARM_BUS_FP_LAZY_STATE_PRESERVATION &&
-			    reason != K_ERR_STACK_CHK_FAIL) {
-				fault.pc = esf->basic.pc;
-				fault.lr = esf->basic.lr;
-			}
-			(void)lxp_slot_report_memory_fault(task_slot_ref(sidx), &fault);
-			return;
-		}
+	uint32_t icsr = LXP_CORTEX_M_SCB_ICSR;
+	int sidx = guest_fault_slot(icsr);
+	uint32_t suppressed = g_guest_fault_dump_lines - g_guest_fault_dump_consumed;
+	uint32_t exc_return = esf ? esf->extra_info.exc_return : 0;
+	bool registers = esf && fault_has_registers(reason);
+	if (sidx < 0 || !esf || !lxp_zephyr_guest_frame(exc_return, esf->basic.xpsr) ||
+	    !guest_fault_reason(icsr & SCB_ICSR_VECTACTIVE_Msk, reason)) {
+		if (suppressed)
+			printk("fatal reason=%u pc=%08x exc_return=%08x icsr=%08x cfsr=%08x "
+			       "hfsr=%08x suppressed=%u\n",
+			       reason, registers ? esf->basic.pc : 0u, exc_return, icsr,
+			       LXP_CORTEX_M_SCB_CFSR, LXP_CORTEX_M_SCB_HFSR, suppressed);
+		k_fatal_halt(reason);
+		return;
 	}
-	k_fatal_halt(reason);
+
+	volatile lxp_zephyr_fault_diag_t *diag = &g_lxp_zephyr_fault_diag[sidx];
+	diag->count++;
+	diag->reason = reason;
+	diag->cfsr = LXP_CORTEX_M_SCB_CFSR & 0x03ffffffu;
+	diag->hfsr = LXP_CORTEX_M_SCB_HFSR;
+	diag->mmfar = LXP_CORTEX_M_SCB_MMFAR;
+	diag->bfar = LXP_CORTEX_M_SCB_BFAR;
+	diag->pc = registers ? esf->basic.pc : 0u;
+	diag->suppressed_dump_lines = suppressed;
+	g_guest_fault_dump_consumed = g_guest_fault_dump_lines;
+
+	lxp_guest_fault_t fault = {
+		.detail = diag->cfsr ? diag->cfsr : reason,
+		/* Zephyr cleared CFSR. Use the reason to select the fault address. */
+		.address = reason == K_ERR_ARM_MEM_DATA_ACCESS	      ? diag->mmfar
+			   : reason == K_ERR_ARM_BUS_PRECISE_DATA_BUS ? diag->bfar
+								      : 0u,
+	};
+	if (registers) {
+		fault.pc = esf->basic.pc;
+		fault.lr = esf->basic.lr;
+	}
+	(void)lxp_slot_report_memory_fault(task_slot_ref(sidx), &fault);
 }
 
 static int zephyr_abort_slot(lxp_slot_ref_t slot)
@@ -990,6 +1024,36 @@ static int zephyr_abort_slot(lxp_slot_ref_t slot)
 	g_slots[sidx].policy_valid = 0;
 	g_slots[sidx].live_validated = 0;
 	return 0;
+}
+
+FUNC_NORETURN void __real_arch_syscall_oops(void *ssf);
+
+/* Native syscall validation runs in privileged Thread mode on PSP. Only
+ * this explicit rejection path can attribute its synthetic oops to a guest. */
+FUNC_NORETURN void __wrap_arch_syscall_oops(void *ssf)
+{
+	if (!k_can_yield())
+		__real_arch_syscall_oops(ssf);
+
+	unsigned int key = irq_lock();
+	k_tid_t thread = _current;
+	int sidx = lxp_trap_active() ? current_slot() : -1;
+	if (sidx < 0 ||
+	    !lxp_zephyr_syscall_frame(__get_CONTROL(), thread->arch.priv_stack_end, (uintptr_t)ssf,
+				      (uintptr_t)thread->syscall_frame)) {
+		irq_unlock(key);
+		__real_arch_syscall_oops(ssf);
+	}
+
+	/* Publish before the coordinator can wake and retire this slot. */
+	volatile lxp_zephyr_fault_diag_t *diag = &g_lxp_zephyr_fault_diag[sidx];
+	*diag = (lxp_zephyr_fault_diag_t){.count = diag->count + 1, .reason = K_ERR_KERNEL_OOPS};
+	lxp_guest_fault_t fault = {.detail = K_ERR_KERNEL_OOPS};
+	int rc = lxp_slot_report_memory_fault(task_slot_ref(sidx), &fault);
+	irq_unlock(key);
+	if (rc == LXP_OK)
+		k_thread_abort(thread);
+	k_fatal_halt(K_ERR_KERNEL_OOPS);
 }
 
 static int zephyr_park_slot(lxp_slot_ref_t slot)

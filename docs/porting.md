@@ -112,6 +112,9 @@ A guest's MemManage, BusFault or UsageFault must not take the system down.
    The address comes from MMFAR for a data access violation and from BFAR for a precise
    bus error.
 3. A fault from privileged code is a host bug: pass it to the RTOS's fatal path.
+   The [Zephyr port](../ports/zephyr/README.md) handles an explicit rejection of
+   a guest's native syscall separately, before Zephyr creates a synthetic frame.
+   It reports SIGSEGV without a fault address, PC or LR.
 
 The handler must not execute a VFP instruction before it has dealt with a pending lazy FP
 store: an invalid guest stack would make the store fault again.

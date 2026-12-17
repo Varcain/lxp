@@ -25,8 +25,14 @@ dependency.
 Zephyr does not expose a dedicated application-SVC registration point. The
 port therefore intentionally interposes `z_do_kernel_oops` with
 `-Wl,--wrap=z_do_kernel_oops`, recognizes only an unprivileged guest's
-`svc #0`, and forwards every other oops to the real Zephyr handler. This single
-link option is part of the port integration contract; it is not host policy.
+`svc #0`, and forwards every other oops to the real Zephyr handler.
+
+Also link with `-Wl,--wrap=arch_syscall_oops` to contain explicit native
+syscall rejections from a guest. The wrapper checks Zephyr 4.4 Cortex-M's
+two-word save area just below the privileged stack top. Recheck this layout
+in `svc.S` and `userspace.S` when upgrading Zephyr. Other privileged faults
+remain fatal. Enable `CONFIG_EXTRA_EXCEPTION_INFO` and disable
+`CONFIG_SIMPLIFIED_EXCEPTION_CODES` for guest fault classification.
 
 Guests share one native priority and rotate when their weighted LXP quantum
 expires. Each guest keeps the ms it has used of its quantum across parks and
