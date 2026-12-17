@@ -443,6 +443,69 @@ static void test_fault_report_publishes_pc_until_next_exit(void **state)
 	assert_int_equal(p->exit_lr, 0);
 }
 
+static void check_proc_text(const lxp_proc_t *reader, const char *path, const char *expected)
+{
+	char out[256];
+	long n = lxp_proc_gen(path, reader, out, sizeof(out) - 1);
+	assert_true(n > 0);
+	out[n] = '\0';
+	assert_non_null(strstr(out, expected));
+}
+
+static void test_proc_groups_before_refresh(void **state)
+{
+	(void)state;
+	lxp_stats_reset();
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *p = &g_lxp_rt.slots[1].proc;
+	p->group->ppid = 1;
+	p->group->pgid = 42;
+	check_proc_text(p, "/proc/self/stat", ") R 1 42 ");
+	check_proc_text(p, "/proc/1/stat", ") S 0 1 ");
+}
+
+static void test_refresh_records_process_group(void **state)
+{
+	(void)state;
+	lxp_stats_reset();
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *p = &g_lxp_rt.slots[1].proc;
+	p->group->ppid = 1;
+	p->group->pgid = 42;
+	lxp_diag_refresh();
+	lxp_stats_charge(2, 0);
+	lxp_stats_charge(2, 70000);
+	lxp_diag_refresh();
+	check_proc_text(&g_lxp_rt.slots[0].proc, "/proc/2/stat",
+			") R 1 42 0 0 0 0 0 0 0 0 7 0 0 0 20 0 ");
+}
+
+static void test_refresh_records_stopped_task(void **state)
+{
+	(void)state;
+	lxp_stats_reset();
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *reader = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *p = &g_lxp_rt.slots[1].proc;
+	p->stopped = 1;
+	lxp_diag_refresh();
+	check_proc_text(reader, "/proc/2/stat", ") T ");
+
+	lxp_slot_set_host_state(1, SLOT_PARKED);
+	g_lxp_rt.slots[1].runnable = 0;
+	p->wait.kind = LXP_WAIT_PIPE;
+	lxp_diag_refresh();
+	check_proc_text(reader, "/proc/2/stat", ") T ");
+	check_proc_text(reader, "/proc/2/status", "State:\tT (stopped)\n");
+
+	p->stopped = 0;
+	lxp_diag_refresh();
+	check_proc_text(reader, "/proc/2/stat", ") S ");
+	check_proc_text(reader, "/proc/2/status", "State:\tS (sleeping)\n");
+}
+
 /* ps reads another process's stat through the snapshot lxp_diag_refresh() builds, so
  * its memory must be recorded there; a stale entry reused for a kernel thread must
  * drop it, and a kernel thread's status has no memory lines. */
@@ -455,6 +518,7 @@ static void test_refresh_records_process_memory(void **state)
 	make_valid_running_slot(1, 1);
 	assert_int_equal(lxp_arena_init(&arena, pool, sizeof(pool)), LXP_OK);
 	assert_non_null(lxp_arena_alloc(&arena, 1000));
+	g_lxp_rt.slots[0].proc.group->pgid = 42;
 	g_lxp_rt.slots[1].proc.mm->arena = &arena;
 	g_lxp_rt.slots[1].proc.mm->is_dynamic = 1;
 	lxp_stats_reset();
@@ -469,7 +533,8 @@ static void test_refresh_records_process_memory(void **state)
 	assert_non_null(strstr(out, want));
 
 	lxp_stats_begin();
-	assert_int_equal(lxp_stats_add(LXP_KPID_BASE, 0, "kthread", 'S', 0, 0, 1), LXP_OK);
+	assert_int_equal(lxp_stats_add(LXP_KPID_BASE, 0, 0, "kthread", 'S', 0, 0, 1), LXP_OK);
+	assert_int_equal(lxp_pent_find(LXP_KPID_BASE)->pgid, 0);
 	assert_int_equal(lxp_pent_find(LXP_KPID_BASE)->vsz, 0);
 	snprintf(want, sizeof(want), "/proc/%d/status", LXP_KPID_BASE);
 	r = lxp_proc_gen(want, &g_lxp_rt.slots[0].proc, out, sizeof(out) - 1);
@@ -505,6 +570,9 @@ int test_coord_diag_run(void)
 		cmocka_unit_test_setup(test_notify_guest_exit_locates_fault_pc_in_rootfs,
 				       reset_state),
 		cmocka_unit_test_setup(test_fault_report_publishes_pc_until_next_exit, reset_state),
+		cmocka_unit_test_setup(test_proc_groups_before_refresh, reset_state),
+		cmocka_unit_test_setup(test_refresh_records_process_group, reset_state),
+		cmocka_unit_test_setup(test_refresh_records_stopped_task, reset_state),
 		cmocka_unit_test_setup(test_refresh_records_process_memory, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: diagnostics", tests, NULL, NULL);

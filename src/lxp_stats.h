@@ -31,8 +31,9 @@
 struct lxp_pentry {
 	int pid;
 	int ppid;
+	int pgid;
 	char comm[16];	 /* program name; rendered "[name]" when is_kernel */
-	char state;	 /* 'R' running, 'S' sleeping */
+	char state;	 /* 'R' running, 'S' sleeping, 'T' stopped */
 	uint64_t cpu_us; /* cumulative CPU time (µs) */
 	int nice;        /* Linux nice value; zero for host kernel threads */
 	int is_kernel;
@@ -47,8 +48,8 @@ void lxp_stats_reset(void); /* clear everything (at lxp_run start) */
 void lxp_stats_prune(void);
 void lxp_stats_begin(void); /* start a refresh: mark all entries not-live */
 /* Add/update one entry (matched by pid). */
-int lxp_stats_add(int pid, int ppid, const char *comm, char state, uint64_t cpu_us,
-		      int nice, int is_kernel);
+int lxp_stats_add(int pid, int ppid, int pgid, const char *comm, char state, uint64_t cpu_us,
+		  int nice, int is_kernel);
 /* Record a Linux pid's memory (bytes) in its entry added this refresh. */
 void lxp_stats_set_mem(int pid, size_t vsz, size_t rss, size_t hwm);
 /* Charge a slice of a Linux process's CPU: accumulate (thread_running_us - baseline)

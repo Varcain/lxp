@@ -88,9 +88,9 @@ void lxp_diag_refresh(void)
 		if (!p->alive)
 			continue;
 		int running = lxp_slot_runnable_load(s) && p->wait.kind == LXP_WAIT_NONE;
-		char state = running ? 'R' : 'S';
-		if (lxp_stats_add(p->pid, p->group->ppid, p->comm, state, lxp_proc_cpu_us(p->pid),
-				  lxp_proc_nice_get(p), 0) != LXP_OK) {
+		char state = p->stopped ? 'T' : running ? 'R' : 'S';
+		if (lxp_stats_add(p->pid, p->group->ppid, p->group->pgid, p->comm, state,
+				  lxp_proc_cpu_us(p->pid), lxp_proc_nice_get(p), 0) != LXP_OK) {
 			overflow = 1;
 			continue;
 		}
@@ -106,12 +106,12 @@ void lxp_diag_refresh(void)
 		uint64_t running_us = (ti[i].valid_fields & LXP_THREAD_INFO_VALID_RUNNING_TIME)
 					      ? ti[i].state_times.running_us
 					      : 0;
-		if (kpid < 0 || lxp_stats_add(kpid, 0, name, 'S', running_us, 0, 1) != LXP_OK)
+		if (kpid < 0 || lxp_stats_add(kpid, 0, 0, name, 'S', running_us, 0, 1) != LXP_OK)
 			overflow = 1;
 	}
 	if (overflow)
-		(void)lxp_stats_add(LXP_KPID_BASE + LXP_MAX_KTHREAD, 0, "threads-overflow", 'S', 0,
-				    0, 1);
+		(void)lxp_stats_add(LXP_KPID_BASE + LXP_MAX_KTHREAD, 0, 0, "threads-overflow", 'S',
+				    0, 0, 1);
 	lxp_stats_set_cpu(idle, busy);
 }
 

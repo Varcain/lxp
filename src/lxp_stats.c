@@ -106,8 +106,8 @@ void lxp_stats_begin(void)
 		g_pent[i].live = 0;
 }
 
-int lxp_stats_add(int pid, int ppid, const char *comm, char state, uint64_t cpu_us,
-		      int nice, int is_kernel)
+int lxp_stats_add(int pid, int ppid, int pgid, const char *comm, char state, uint64_t cpu_us,
+		  int nice, int is_kernel)
 {
 	int slot = -1, stale_slot = -1;
 	for (int i = 0; i < g_npent; i++) {
@@ -129,6 +129,7 @@ int lxp_stats_add(int pid, int ppid, const char *comm, char state, uint64_t cpu_
 	struct lxp_pentry *e = &g_pent[slot];
 	e->pid = pid;
 	e->ppid = ppid;
+	e->pgid = pgid;
 	size_t m = comm ? strlen(comm) : 0;
 	if (m >= sizeof(e->comm))
 		m = sizeof(e->comm) - 1;

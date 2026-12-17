@@ -167,7 +167,7 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 		 * kernel threads get an empty cmdline so ps/top bracket them as [name]. */
 		const struct lxp_pentry *e = lxp_pent_find(pid);
 		char comm[20];
-		int ppid, nice, is_kernel;
+		int ppid, pgid, nice, is_kernel;
 		char state;
 		uint64_t cpu_us;
 		size_t ci = 0;
@@ -175,6 +175,7 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			for (const char *s = e->comm; *s && ci < sizeof(comm) - 1; s++)
 				comm[ci++] = *s;
 			ppid = e->ppid;
+			pgid = e->pgid;
 			state = e->state;
 			cpu_us = e->cpu_us;
 			nice = e->nice;
@@ -186,6 +187,7 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			for (const char *s = c; *s && ci < sizeof(comm) - 1; s++)
 				comm[ci++] = *s;
 			ppid = (pid == 1) ? 0 : (pid == p->pid) ? p->group->ppid : 1;
+			pgid = pid == p->pid ? p->group->pgid : 1;
 			state = (pid == p->pid) ? 'R' : 'S';
 			cpu_us = lxp_proc_cpu_us(pid);
 			nice = pid == p->pid ? lxp_proc_nice_get(p) : 0;
@@ -212,8 +214,10 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			lxp_text_putc(&text, state);
 			lxp_text_puts(&text, " ");
 			lxp_text_u64(&text, (uint64_t)ppid);
-			/* fields 5..13 (pgrp..cmajflt), then field 14 utime, then 15..24. */
-			lxp_text_puts(&text, " 0 0 0 0 0 0 0 0 0 ");
+			lxp_text_putc(&text, ' ');
+			lxp_text_s64(&text, pgid);
+			/* fields 6..13 (session..cmajflt), then field 14 utime, then 15..24. */
+			lxp_text_puts(&text, " 0 0 0 0 0 0 0 0 ");
 			lxp_text_u64(&text, utime);
 			lxp_text_puts(&text, " 0 0 0 ");
 			lxp_text_s64(&text, 20 + nice);
@@ -239,7 +243,8 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			lxp_text_puts(&text, comm);
 			lxp_text_puts(&text, "\nState:\t");
 			lxp_text_putc(&text, state);
-			lxp_text_puts(&text, (state == 'R') ? " (running)\nPid:\t"
+			lxp_text_puts(&text, state == 'T'   ? " (stopped)\nPid:\t"
+					     : state == 'R' ? " (running)\nPid:\t"
 							    : " (sleeping)\nPid:\t");
 			lxp_text_u64(&text, (uint64_t)pid);
 			lxp_text_puts(&text, "\nPPid:\t");
