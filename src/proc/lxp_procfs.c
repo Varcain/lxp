@@ -118,15 +118,12 @@ int lxp_proc_pid_known(const lxp_proc_t *p, int pid)
 	return pid == 1 || pid == p->pid || lxp_pent_find(pid) != NULL;
 }
 
-const char *const g_lxp_proc_files[] = {"version",	  "uptime",	 "meminfo", "lxp_resources",
+const char *const g_lxp_proc_files[] = {"version",    "uptime",	  "meminfo",	 "lxp_resources",
 #if LXP_ENABLE_FS
-				    "lxp_fs",
+					"lxp_fs",
 #endif
-#if LXP_ENABLE_BLOCK
-				    "partitions",
-#endif
-				    "rt_scope",	  "cpuinfo",	 "mounts",  "stat",
-				    "loadavg",	  "filesystems", NULL};
+					"partitions", "rt_scope", "cpuinfo",	 "mounts",
+					"stat",	      "loadavg",  "filesystems", NULL};
 
 /* st_mode for a /proc node, or 0 if the path is not a synthetic /proc node. */
 uint32_t lxp_proc_mode(const char *abs, const lxp_proc_t *p)
@@ -307,7 +304,7 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 #if LXP_ENABLE_BLOCK
 		return lxp_block_proc_partitions(buf, cap);
 #else
-		return -1;
+		lxp_text_puts(&text, "major minor  #blocks  name\n\n");
 #endif
 	} else if (strcmp(abs, "/proc/lxp_resources") == 0) {
 		struct lxp_resource_stats resources;

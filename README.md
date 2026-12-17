@@ -133,9 +133,13 @@ cannot publish a completion after its slot identity has been reused.
 The block provider is independent of the filesystem provider. With
 `LXP_ENABLE_BLOCK=1`, it exposes a Linux block class at `/dev/mmcblk0`, bounded
 DOS/MBR primary-partition views at `/dev/mmcblk0p1`…`p4`, geometry and partition-reread
-ioctls, durable sync, true 64-bit positioned I/O, and `/proc/partitions`. The filesystem
-provider's mount lifecycle arbitrates raw writable leases; ports must not allow a mounted
-filesystem and a writable raw user to own the same medium concurrently.
+ioctls, durable sync, and true 64-bit positioned I/O. `/proc/partitions` lists the
+available block devices and partitions. With block support disabled, it contains
+only the table header.
+
+The filesystem provider's mount lifecycle arbitrates raw writable leases.
+Ports must not allow a mounted filesystem and a writable raw user to own
+the same medium concurrently.
 Filesystem and block providers receive separate readiness callbacks in their
 `run_begin()` operations. An asynchronous provider invokes the appropriate callback after
 a parked request may be collected and withdraws it before `run_end()` returns; neither
