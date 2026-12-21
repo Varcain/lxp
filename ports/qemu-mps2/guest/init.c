@@ -21,9 +21,12 @@ void _start(void)
 	if (pid < 0)
 		sys_exit(102);
 
-	/* parent (resumed the instant the child exec'd into its own image). */
+	/* Let read see EOF if the child exits without writing. */
+	if (sys_close(p[1]) != 0)
+		sys_exit(103);
+
 	char c = 0;
-	long n = sys_read(p[0], &c, 1); /* blocks until /child writes 'K' */
+	long n = sys_read(p[0], &c, 1);
 	int status = 0;
 	long w = sys_wait4(pid, &status, 0, 0);
 
