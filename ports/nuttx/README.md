@@ -1,41 +1,41 @@
 # NuttX Cortex-M port
 
-This directory owns the reusable NuttX mechanism required to run LXP guests:
-native task creation, SVCall and fault interposition, stopped-task parking and
-resume, scheduler-note runtime hooks, and PMSAv7 MPU profile installation.
+Enable `CONFIG_BUILD_FLAT` and disable `CONFIG_ARM_MPU` so LXP can program
+the MPU. Enable `CONFIG_DRIVERS_NOTE`, `CONFIG_SCHED_INSTRUMENTATION_SWITCH`
+and `CONFIG_SIG_SIGSTOP_ACTION`. Set a positive `CONFIG_RR_INTERVAL` for
+native round robin.
 
-The embedding product supplies one immutable `lxp_nuttx_port_config_t`. It
-contains physical storage placement, static MPU regions and memory attributes,
-trusted TCB bounds, native priority, time/thread/memory providers, version
-text, optional accounting callbacks, and the live memory-contract validator.
-The part every Cortex-M port shares is its `.common` member
-(`lxp_cortex_m_port_common_t`, `include/lxp/ports/cortex_m.h`), served by
-`ports/common/lxp_cortex_m_port.c`, which a build selecting this port compiles
-beside `lxp_nuttx_port.c`. No oveRTOS board or application symbols are
-referenced by the port.
+## Check NuttX internals on upgrade
 
-The port deliberately has five NuttX-internal dependencies because the public
-NuttX API cannot express the required operations: `arm_svcall`,
-`arm_hardfault`, `nxsched_suspend`/`nxsched_add_readytorun` with
-`g_stoppedtasks`, the scheduler note-driver interface, and the scheduling that
-guest turns rely on: the ready-to-run list order and its `flink`, `blink`,
-`task_state` and `sched_priority` fields, `nxsched_set_param` at the same
-priority moving a ready task behind its equal-priority peers, and native round
-robin rotating and re-arming the slice on the expiring tick before watchdog
-timers run. They are isolated in
-this file and guarded by the production build and hardware tests. A NuttX
-upgrade that changes these interfaces must be qualified here rather than
-worked around in the consuming application.
+- Check exception chaining to `arm_svcall` and `arm_hardfault`. NuttX
+  already saves the pre-exception SP in `REG_SP`. With `CONFIG_ARCH_FPU`,
+  it also saves the full floating-point state in the exception context.
+  Changing `REG_SP` alone does not move the hardware frame.
+- Verify that `nxsched_suspend`, `g_stoppedtasks` and
+  `nxsched_add_readytorun` still support parking and resuming a task.
+- Check the scheduler note driver. On a switch to a guest, the resume
+  hook restores its remaining weighted slice and installs its MPU
+  profile as needed.
+- Check ready-list order and the TCB fields `flink`, `blink`, `task_state`
+  and `sched_priority`. Calling `nxsched_set_param` with the same priority
+  must move a ready task behind its peers. Round robin must rotate and
+  rearm the slice on the expiring tick before watchdog timers run.
 
-Guests share one native priority under `SCHED_RR`. Each guest keeps the ticks
-it has used of its weighted quantum across parks and preemptions; the count
-pauses while host work runs and is loaded into the native slice at every switch
-to the guest, so native round robin rotates it when the quantum is used up. A
-guest resumed from park (a wakeup or a deferred syscall) takes the head of the
-guest queue from a guest of no greater weight: the port re-sets the same
-priority on each guest queued ahead of it (`nxsched_set_param`), which NuttX
-implements as a move behind equal-priority peers, so the guest preempted last
-runs next. Finding those guests reads the ready-to-run links at the guest
-priority. The limits are those of the FreeRTOS port: a guest that wakes and
-parks again within one tick is never charged, and a deferred syscall that
-completes at once counts as a wakeup.
+## Configure the host
+
+Follow “Reuse the Cortex-M setup” and “Check guest scheduling” in the
+[porting guide](../../docs/porting.md). Define one constant
+`g_lxp_nuttx_port_config` from `include/lxp/ports/nuttx.h`.
+
+- Supply `common.thread_list` for host threads. LXP appends guests.
+- Set a nonzero `guest_priority`, describe the static MPU regions and
+  set trusted TCB bounds covering the port's task array.
+- Reserve a native stack of at least 1 KiB per slot outside all guest
+  mappings. NuttX keeps trusted TLS data there. The guest runs on its
+  own stack.
+
+## Guest scheduling
+
+Native `SCHED_RR` rotates guests when their slices expire. When a waking
+guest takes the turn, the port calls `nxsched_set_param` on each guest
+ahead of it, moving them to the back in order.

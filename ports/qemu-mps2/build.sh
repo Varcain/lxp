@@ -11,9 +11,8 @@ command -v "$ARMCC" >/dev/null 2>&1 || {
 }
 LXP_ROOT="$HERE/../.."
 FRT="$HERE/vendor/FreeRTOS-Kernel"
-# ARM_CM4_MPU (ARMv7-M + PMSAv7 MPU) on the CM7: guests run unprivileged behind per-task
-# MPU regions. CM4_MPU (not CM3_MPU) because it exposes 11 configurable regions — a
-# dynamic M3 guest needs 4 (program + dyn_pool + two cpio windows); CM3_MPU allows only 3.
+# The patched ARM_CM4_MPU port leaves 12 of the AN500's 16 regions configurable.
+# Reserve five for the program, pool, two rootfs windows and optional copied text.
 PORT="$FRT/portable/GCC/ARM_CM4_MPU"
 MPU_WRAP="$FRT/portable/Common/mpu_wrappers.c" # V1 unprivileged API trampolines
 if [ ! -f "$PORT/port.c" ]; then echo "FreeRTOS missing — run: bash fetch-deps.sh"; exit 1; fi

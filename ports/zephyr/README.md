@@ -1,45 +1,38 @@
 # Zephyr Cortex-M port
 
-This directory contains LXP's production Zephyr port for Cortex-M targets. It
-owns the native mechanisms another Zephyr product would otherwise have to
-reproduce:
+Enable `CONFIG_USERSPACE`, `CONFIG_EXCEPTION_DUMP_HOOK_ONLY` and
+`CONFIG_EXTRA_EXCEPTION_INFO`. Disable `CONFIG_USE_SWITCH`,
+`CONFIG_SIMPLIFIED_EXCEPTION_CODES` and `CONFIG_TIMESLICING`.
 
-- persistent unprivileged `K_USER` guest threads and exact-frame park/resume;
-- per-address-space `k_mem_domain` construction with copied-text W^X policy;
-- guest `svc #0` capture through Zephyr's software-fault path;
-- contained unprivileged faults with bounded post-mortem diagnostics;
-- live PMSAv7 MPU-profile validation and copied-executable publication;
-- guest-only weighted rotation while Zephyr kernel time slicing stays off; and
-- coordinator wakeup and critical-section telemetry.
+Pass both flags to the linker through the compiler driver.
 
-The embedding system supplies one immutable `g_lxp_zephyr_port_config`
-declared by `include/lxp/ports/zephyr.h`. It provides external-memory placement,
-an optional non-static rootfs window, native priorities, the CPU-memory
-contract, and host callbacks for time, entropy, process attribution, memory
-statistics and validation. The part every Cortex-M port shares is its `.common`
-member (`lxp_cortex_m_port_common_t`, `include/lxp/ports/cortex_m.h`), served by
-`ports/common/lxp_cortex_m_port.c`, which a build selecting this port compiles
-beside `lxp_zephyr_port.c`. The port has no oveRTOS board or application
-dependency.
+- `-Wl,--wrap=z_do_kernel_oops` intercepts an unprivileged guest's
+  `svc #0` on Zephyr's software-fault path. Other oops calls go to Zephyr.
+- `-Wl,--wrap=arch_syscall_oops` lets LXP contain an explicit rejection
+  of a guest's native Zephyr syscall. Other privileged faults remain fatal.
 
-Zephyr does not expose a dedicated application-SVC registration point. The
-port therefore intentionally interposes `z_do_kernel_oops` with
-`-Wl,--wrap=z_do_kernel_oops`, recognizes only an unprivileged guest's
-`svc #0`, and forwards every other oops to the real Zephyr handler.
+On upgrade, compare Cortex-M `svc.S` and `userspace.S` with Zephyr 4.4.
+The rejection wrapper expects privileged Thread mode on PSP and a frame
+two words below the privileged stack top. If Zephyr has already recorded
+`syscall_frame`, it must match that address.
 
-Also link with `-Wl,--wrap=arch_syscall_oops` to contain explicit native
-syscall rejections from a guest. The wrapper checks Zephyr 4.4 Cortex-M's
-two-word save area just below the privileged stack top. Recheck this layout
-in `svc.S` and `userspace.S` when upgrading Zephyr. Other privileged faults
-remain fatal. Enable `CONFIG_EXTRA_EXCEPTION_INFO` and disable
-`CONFIG_SIMPLIFIED_EXCEPTION_CODES` for guest fault classification.
+## Configure the host
 
-Guests share one native priority and rotate when their weighted LXP quantum
-expires. Each guest keeps the ms it has used of its quantum across parks and
-preemptions, and the count pauses while host work runs. A guest resumed from
-park (a wakeup or a deferred syscall) moves to the head of the guest queue
-ahead of a guest of no greater weight, the others keeping their order, so the
-guest preempted last runs next; a guest whose quantum has just expired goes
-last, as its pending rotation still runs. The limits are those of the FreeRTOS
-port: a guest that wakes and parks within one 1 ms sample is never charged, and
-a deferred syscall that completes at once counts as a wakeup.
+Follow “Reuse the Cortex-M setup” and “Check guest scheduling” in the
+[porting guide](../../docs/porting.md). Define one constant
+`g_lxp_zephyr_port_config` from `include/lxp/ports/zephyr.h`.
+
+- Supply `common.thread_list` and `random_fill`.
+- Set a nonzero `guest_quantum_ms` and choose priorities so that
+  `quantum_priority < guest_priority < CONFIG_NUM_PREEMPT_PRIORITIES`.
+- Leave `rootfs_partition_enabled` off for a static XIP mapping.
+  Otherwise provide the base and size for the rootfs domain partition.
+
+## Guest scheduling
+
+A 1 ms timer samples the running guest. When its weighted quantum expires,
+a worker thread moves it to the back of the queue. Rotating `K_USER`
+threads in the timer interrupt could race the exception save.
+
+A pending rotation still moves an expired guest to the back even if
+another guest wakes first.
