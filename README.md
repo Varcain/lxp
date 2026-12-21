@@ -23,6 +23,7 @@ predictable random bytes. Use a trustworthy entropy source on hardware.
 
 ## Run your own program
 
+- [Run C with libc](docs/guest-c.md).
 - [Build a freestanding guest](ports/qemu-mps2/README.md) with `_start` (M1).
 - Check [guest limits](docs/guest-limits.md) and [syscall support](docs/syscall-compat.md).
 - Port to a board with the [RAM sizing guide](docs/porting.md),

@@ -26,13 +26,12 @@
 #ifndef LXP_MILESTONE
 #define LXP_MILESTONE 1
 #endif
-/* Only the dynamic busybox milestones (M3, M6) XIP the big cpio from PSRAM; the rest embed
- * the small fixture in flash. Name it once so a new milestone touches one line, not three. */
-#define LXP_ROOTFS_PSRAM (LXP_MILESTONE == 3 || LXP_MILESTONE == 6)
+/* M3, M6 and M=app execute the archive in place from PSRAM. */
+#define LXP_ROOTFS_PSRAM (LXP_MILESTONE == 3 || LXP_MILESTONE == 6 || LXP_MILESTONE == 11)
 #if !LXP_ROOTFS_PSRAM
 #include "rootfs_cpio.h" /* generated: rootfs_cpio[], rootfs_cpio_len */
 #else
-/* M3: the raw cpio is injected into PSRAM @ 0x60000000 by `-device loader`. The length
+/* The raw cpio is injected into PSRAM @ 0x60000000 by `-device loader`. The length
  * is an upper bound (the 12 MiB bottom-of-PSRAM window); the parser stops at TRAILER!!!. */
 #define LXP_PSRAM_ROOTFS ((const uint8_t *)0x60000000u)
 #define LXP_PSRAM_ROOTFS_MAX (12u * 1024u * 1024u)
@@ -165,7 +164,7 @@ static void coordinator_task(void *arg)
 {
 	(void)arg;
 #if !LXP_ROOTFS_PSRAM
-	/* Flash-embedded fixture (M1/M2/M4/M5); the busybox milestones XIP from PSRAM instead. */
+	/* Flash-embedded fixture. */
 	const uint8_t *cpio = (const uint8_t *)rootfs_cpio;
 	size_t cpio_len = rootfs_cpio_len;
 #else
@@ -202,7 +201,11 @@ static void coordinator_task(void *arg)
 	/* The initial program + argv, selected at build time per milestone:
 	 *   M1 = /hello           M2 = /init (execs /child)
 	 *   M3 = /bin/busybox echo lxp-m3-ok  (dynamic-FDPIC: ld.so + libc.so + busybox) */
-#if LXP_MILESTONE == 10
+#if LXP_MILESTONE == 11
+	const char *entry = "/bin/app";
+	const char *const argv[] = {"app", NULL};
+	int argc = 1;
+#elif LXP_MILESTONE == 10
 	/* M10 = wakeup latency beside a CPU-bound peer, and a syscall-heavy guest's
 	 * share against a pure spinner. */
 	const char *entry = "/wakelat";

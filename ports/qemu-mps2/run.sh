@@ -29,6 +29,14 @@ QEMU="${QEMU:-/usr/bin/qemu-system-arm}"
 QEMU_MPU="-global cortex-m7-arm-cpu.pmsav7-dregion=16"
 
 M="${M:-1}"
+capture=0
+if (( $# )); then
+    if [[ $# != 1 || $1 != --capture || $M != app ]]; then
+        echo "usage: bash run.sh [--capture] (--capture requires M=app)" >&2
+        exit 2
+    fi
+    capture=1
+fi
 case "$M" in
     1) MARK="lxp-m1-ok" ;;
     2) MARK="lxp-m2-ok" ;;
@@ -40,7 +48,24 @@ case "$M" in
     8) MARK="lxp-m8-ok" ;;
     9) MARK="lxp-m9-ok" ;;
     10) MARK="lxp-m10-ok" ;;
-    *) echo "unknown milestone M=$M (use 1..10)"; exit 2 ;;
+    app)
+        MARK="${EXPECT:-}"
+        if [[ $capture == 0 && ( -z "$MARK" || "$MARK" == *$'\n'* ) ]]; then
+            echo "M=app needs one nonempty line in EXPECT" >&2
+            exit 2
+        fi
+        if [ ! -f "${M3_CPIO:-}" ]; then
+            echo "M=app needs M3_CPIO pointing to an archive with /bin/app" >&2
+            exit 2
+        fi ;;
+    *) echo "unknown milestone M=$M (use 1..10 or app)"; exit 2 ;;
+esac
+
+REUSE_APP="${REUSE_APP-0}"
+case "$REUSE_APP" in
+    0) ;;
+    1) [ "$M" = app ] || { echo "REUSE_APP=1 requires M=app" >&2; exit 2; } ;;
+    *) echo "unknown REUSE_APP=$REUSE_APP (use 0 or 1)" >&2; exit 2 ;;
 esac
 
 REGEN_GUEST="${REGEN_GUEST:-0}"
@@ -59,8 +84,7 @@ mkdir -p build
 LOG="$HERE/build/m$M.log"
 rc=0
 
-# The dynamic busybox milestones (M3, M6) XIP the cpio from PSRAM; the rest embed it in flash.
-if [ "$M" != 3 ] && [ "$M" != 6 ]; then
+if [ "$M" != 3 ] && [ "$M" != 6 ] && [ "$M" != app ]; then
     # ---- flash-embedded fixture --------------------------------------------
     CPIO_IMAGE="guest/rootfs.cpio"
     if [ "$M" = 7 ]; then
@@ -121,22 +145,44 @@ if [ "$M" != 3 ] && [ "$M" != 6 ]; then
     timeout "${TIMEOUT:-$RUN_TIMEOUT}" "$QEMU" -M mps2-an500 -m 16 -nographic -no-reboot $QEMU_MPU \
         -semihosting-config enable=on -kernel firmware.elf > "$LOG" 2>&1 || rc=$?
 else
-    # ---- M3: dynamic-FDPIC busybox cpio XIP'd from PSRAM @0x60000000 ---------
-    # Default: the committed minimal fixture (rebuild with guest/mkrootfs_m3.sh). Point
-    # M3_CPIO at a full Buildroot output/images/rootfs.cpio to run the complete rootfs.
-    M3_CPIO="${M3_CPIO:-$HERE/guest/rootfs_m3.cpio}"
-    [ -f "$M3_CPIO" ] || { echo "missing M3 rootfs cpio: $M3_CPIO (build it: bash guest/mkrootfs_m3.sh)"; exit 1; }
-    echo "M3 rootfs: $M3_CPIO ($(stat -c %s "$M3_CPIO") bytes)"
+    # Dynamic FDPIC guests run from PSRAM.
+    if [ "$M" = app ]; then
+        MILESTONE=11
+        LOG="$HERE/build/app.log"
+        echo "app rootfs: $M3_CPIO"
+        BANNER="app QEMU run (/bin/app from PSRAM)"
+    else
+        MILESTONE="$M"
+        M3_CPIO="${M3_CPIO:-$HERE/guest/rootfs_m3.cpio}"
+        [ -f "$M3_CPIO" ] || { echo "missing M3 rootfs cpio: $M3_CPIO (build it: bash guest/mkrootfs_m3.sh)"; exit 1; }
+        echo "M3 rootfs: $M3_CPIO ($(stat -c %s "$M3_CPIO") bytes)"
+        BANNER="M$M QEMU run (dynamic-FDPIC busybox from PSRAM)"
+    fi
 
-    MILESTONE="$M" bash build.sh > build.log 2>&1 || { echo "BUILD FAILED"; grep -iE 'error|undefined|will not fit' build.log | head; exit 1; }
+    KERNEL=firmware.elf
+    if [ "$REUSE_APP" = 1 ]; then
+        KERNEL=build/app.elf
+        if [ ! -f "$KERNEL" ]; then
+            echo "missing $KERNEL (run M=app without REUSE_APP first)" >&2
+            exit 1
+        fi
+    else
+        MILESTONE="$MILESTONE" bash build.sh > build.log 2>&1 || { echo "BUILD FAILED"; grep -iE 'error|undefined|will not fit' build.log | head; exit 1; }
+        if [ "$M" = app ]; then
+            cp firmware.elf build/app.elf
+        fi
+    fi
 
-    echo "=== M$M QEMU run (dynamic-FDPIC busybox from PSRAM) ==="
+    echo "=== $BANNER ==="
     timeout "${TIMEOUT:-30}" "$QEMU" -M mps2-an500 -m 16 -nographic -no-reboot $QEMU_MPU \
-        -semihosting-config enable=on -kernel firmware.elf \
+        -semihosting-config enable=on -kernel "$KERNEL" \
         -device "loader,file=$M3_CPIO,addr=0x60000000,force-raw=on" > "$LOG" 2>&1 || rc=$?
 fi
 
 cat "$LOG"
+if (( capture && rc == 0 )); then
+    exit 0
+fi
 echo "=== verdict ==="
 if [ "$rc" -ne 0 ]; then
     echo "FAIL: QEMU run exited with status $rc"
@@ -145,6 +191,6 @@ fi
 if [ "$M" = 10 ]; then
     grep -Exq "$MARK late=[0-9]+ spin=[0-9]+ call=[0-9]+ trips=[0-9]+ share=[0-9]+/[0-9]+" "$LOG"
 else
-    grep -Fxq "$MARK" "$LOG"
+    grep -Fxq -- "$MARK" "$LOG"
 fi || { echo "FAIL: missing $MARK result line"; exit 1; }
 echo "PASS: $MARK"

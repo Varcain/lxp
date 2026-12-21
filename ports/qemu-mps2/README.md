@@ -37,6 +37,9 @@ with `cpio` and an FDPIC GCC whose full path you supply in `FDCC`.
 | 9 | `/schedtest` checks weighted CPU shares under native preemption | Flash |
 | 10 | `/wakelat` checks pipe wake latency and scheduling fairness | Flash |
 
+See [Run a C program with libc](../../docs/guest-c.md) for the FDPIC compiler
+and a standalone program with `main` and `printf`.
+
 ## Edit M1 or M2
 
 Install `cpio` and set `FDCC` to the full path of your guest compiler.
@@ -85,9 +88,11 @@ after the write. Rebuild M2 and expect `PASS: lxp-m2-ok`. Then read
 - Flash uses `guest/rootfs.cpio`. **Save any local archive changes first.**
   `REGEN_GUEST=1 bash run.sh` rebuilds all eight flash guests with `FDCC`
   and `cpio`, overwrites this tracked archive and runs M1.
-- PSRAM uses `guest/rootfs_m3.cpio` at `0x60000000`. For M3 or M6, set
-  `M3_CPIO` to try another uncompressed `newc` archive. Allow at most
-  12 MiB, 512 entries and 24 KiB of name storage.
+- PSRAM starts at `0x60000000`. Set `M3_CPIO` to supply the required archive
+  for `M=app` or override `guest/rootfs_m3.cpio` for M3 and M6. Both demos
+  still launch `/bin/busybox` with the arguments in `boot.c`. Use an
+  uncompressed `newc` archive with at most 12 MiB, 512 entries and
+  24 KiB of name storage.
 
 See [guest sources, licenses and rebuild instructions](guest/SOURCES.md).
 
@@ -99,7 +104,7 @@ overwrites `build.log`. QEMU must exit with status zero. The marker must
 fill a line by itself in M1 through M9. M10 appends metrics on that line.
 
 - If the run times out (status 124), try `TIMEOUT=120`. QEMU gets
-  10 seconds by default, 30 for M3 and M6, or 90 for M9 and M10.
+  10 seconds by default, 30 for M3, M6 and `M=app`, or 90 for M9 and M10.
 - `lxp-m9-share-ok` means the workers passed the CPU share check.
   The coordinator in `boot.c` also requires a zero guest exit status and
   at least 1,000 native wakeups before it prints `lxp-m9-ok`.

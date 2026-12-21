@@ -116,8 +116,8 @@ Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 248 | exit_group | implemented |  |
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
-| 263 | clock_gettime | implemented | 32-bit time_t; REALTIME, REALTIME_COARSE and TAI read the wall clock, the monotonic, boottime and CPU-time ids uptime, other ids EINVAL |
-| 264 | clock_getres | implemented | 32-bit time_t; 1 ns for the clock_gettime ids, other ids EINVAL |
+| 263 | clock_gettime | implemented | Uses 32-bit time_t. REALTIME, REALTIME_COARSE and TAI read the wall clock, initially 2026-06-23 00:00:00 UTC plus uptime. Monotonic, boottime and CPU-time IDs read uptime. Other IDs return EINVAL. |
+| 264 | clock_getres | implemented | 32-bit time_t. Reports 1 ns for the clock_gettime IDs. The actual step depends on the port. Other IDs return EINVAL. |
 | 265 | clock_nanosleep | implemented | parks via the run loop |
 | 266 | statfs64 | implemented | provider-backed mounted-volume capacity; synthetic local namespaces |
 | 267 | fstatfs64 | implemented | provider-backed mounted-volume capacity; validates descriptor |

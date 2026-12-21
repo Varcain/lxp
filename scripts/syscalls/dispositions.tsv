@@ -85,10 +85,10 @@ sched_get_priority_min	implemented	Linux ranges: 1 for FIFO/RR, 0 otherwise
 gettid	implemented	single-threaded: tid == pid
 gettimeofday	implemented
 settimeofday	implemented	sets CLOCK_REALTIME; the timezone is ignored
-clock_gettime	implemented	32-bit time_t; REALTIME, REALTIME_COARSE and TAI read the wall clock, the monotonic, boottime and CPU-time ids uptime, other ids EINVAL
+clock_gettime	implemented	Uses 32-bit time_t. REALTIME, REALTIME_COARSE and TAI read the wall clock, initially 2026-06-23 00:00:00 UTC plus uptime. Monotonic, boottime and CPU-time IDs read uptime. Other IDs return EINVAL.
 clock_settime	implemented	CLOCK_REALTIME only (no RTC: the setting lasts while the host runs)
 clock_gettime64	implemented	64-bit time_t; clock ids as clock_gettime
-clock_getres	implemented	32-bit time_t; 1 ns for the clock_gettime ids, other ids EINVAL
+clock_getres	implemented	32-bit time_t. Reports 1 ns for the clock_gettime IDs. The actual step depends on the port. Other IDs return EINVAL.
 clock_getres_time64	implemented	64-bit time_t; as clock_getres
 clock_settime64	implemented	CLOCK_REALTIME only
 nanosleep	implemented	parks via the run loop
