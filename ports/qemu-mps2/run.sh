@@ -12,8 +12,8 @@
 # Static-fixture milestones embed a small cpio in flash (pinned guest/rootfs.cpio; CI needs only
 # arm-none-eabi-gcc + qemu). M3 XIPs a big dynamic-FDPIC busybox cpio from PSRAM
 # @0x60000000 via `-device loader`; M3_CPIO points at it (default: the pinned
-# guest/rootfs_m3.cpio). Set REGEN_GUEST=1 to rebuild the pinned fixture from guest/*.c.
-# M7, M8 and REGEN_GUEST=1 compile guests and need FDCC=/path/to/an FDPIC gcc.
+# guest/rootfs_m3.cpio). Use REGEN_GUEST=demo for a temporary M1 or M2 archive.
+# REGEN_GUEST=1 rebuilds the pinned flash fixture. Both modes and M7/M8 need FDCC.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
@@ -43,6 +43,18 @@ case "$M" in
     *) echo "unknown milestone M=$M (use 1..10)"; exit 2 ;;
 esac
 
+REGEN_GUEST="${REGEN_GUEST:-0}"
+case "$REGEN_GUEST" in
+    0|1) ;;
+    demo)
+        case "$M" in
+            1) GUESTS="hello" ;;
+            2) GUESTS="init child" ;;
+            *) echo "REGEN_GUEST=demo supports only M=1 and M=2" >&2; exit 2 ;;
+        esac ;;
+    *) echo "unknown REGEN_GUEST=$REGEN_GUEST (use 0, demo or 1)" >&2; exit 2 ;;
+esac
+
 mkdir -p build
 LOG="$HERE/build/m$M.log"
 rc=0
@@ -50,7 +62,6 @@ rc=0
 # The dynamic busybox milestones (M3, M6) XIP the cpio from PSRAM; the rest embed it in flash.
 if [ "$M" != 3 ] && [ "$M" != 6 ]; then
     # ---- flash-embedded fixture --------------------------------------------
-    GUESTS="hello init child syscheck spin futex schedtest wakelat"
     CPIO_IMAGE="guest/rootfs.cpio"
     if [ "$M" = 7 ]; then
         [ -x "$FDCC" ] || { echo "M7 needs an FDPIC gcc: set FDCC=/path/to/arm-buildroot-uclinuxfdpiceabi-gcc"; exit 1; }
@@ -72,16 +83,23 @@ if [ "$M" != 3 ] && [ "$M" != 6 ]; then
             -mcpu=cortex-m7 -mthumb -o "$M8_ROOT/vforkx" guest/vforkx.c
         ( cd "$M8_ROOT" && printf '%s\n' vforkx | cpio -o -H newc 2>/dev/null > ../m8-rootfs.cpio )
         CPIO_IMAGE="$HERE/build/m8-rootfs.cpio"
-    elif [ "${REGEN_GUEST:-0}" = 1 ]; then
-        [ -x "$FDCC" ] || { echo "REGEN_GUEST=1 needs an FDPIC gcc: set FDCC=/path/to/arm-buildroot-uclinuxfdpiceabi-gcc"; exit 1; }
+    elif [ "$REGEN_GUEST" != 0 ]; then
+        [ -x "$FDCC" ] || { echo "REGEN_GUEST=$REGEN_GUEST needs an FDPIC gcc: set FDCC=/path/to/arm-buildroot-uclinuxfdpiceabi-gcc" >&2; exit 1; }
+        if [ "$REGEN_GUEST" = demo ]; then
+            WORK="$HERE/build"
+            CPIO_IMAGE="build/rootfs.cpio"
+        else
+            WORK="$HERE/guest"
+            GUESTS="hello init child syscheck spin futex schedtest wakelat"
+        fi
         ( cd guest
-          rm -rf root && mkdir root
+          rm -rf "$WORK/root" && mkdir "$WORK/root"
           for g in $GUESTS; do
-              "$FDCC" -mfdpic -static -nostdlib -Os -ffreestanding -e _start -I. -o "$g.elf" "$g.c"
-              cp "$g.elf" "root/$g"
+              "$FDCC" -mfdpic -static -nostdlib -Os -ffreestanding -e _start -I. -o "$WORK/$g.elf" "$g.c"
+              cp "$WORK/$g.elf" "$WORK/root/$g"
           done
-          cd root && printf '%s\n' $GUESTS | cpio -o -H newc 2>/dev/null > ../rootfs.cpio )
-        echo "regenerated pinned fixture guest/rootfs.cpio ($GUESTS)"
+          cd "$WORK/root" && printf '%s\n' $GUESTS | cpio -o -H newc 2>/dev/null > ../rootfs.cpio )
+        echo "built $CPIO_IMAGE ($GUESTS)"
     fi
     [ -f "$CPIO_IMAGE" ] || { echo "missing pinned fixture $CPIO_IMAGE (run REGEN_GUEST=1)"; exit 1; }
 
