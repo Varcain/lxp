@@ -227,15 +227,15 @@ static void coordinator_task(void *arg)
 	const char *const argv[] = {"fpcheck", NULL};
 	int argc = 1;
 #elif LXP_MILESTONE == 6
-	/* M6 = a real busybox /bin/sh script (dynamic FDPIC: ld.so + libc + busybox). Proves an
-	 * unmodified shell runs and that the port-supplied environment reaches it ($TERM/$HOME/
-	 * $PATH) — the payoff of the env plumbing. Uses only shell builtins so the check is
-	 * deterministic; prints lxp-m6-ok iff the environment came through. */
+	/* M6 checks the host environment and reads the slot count with BusyBox Hush. */
 	const char *entry = "/bin/busybox";
 	const char *const argv[] = {
 		"busybox", "sh", "-c",
 		"test \"$TERM\" = vt100 && test \"$HOME\" = /root && "
-		"case \"$PATH\" in */bin*) echo lxp-m6-ok ;; *) echo lxp-m6-FAIL ;; esac",
+		"case \"$PATH\" in */bin*) "
+		"read key value < /proc/lxp_resources && "
+		"test \"$key\" = slots_total && test \"$value\" -gt 0 && "
+		"echo lxp-m6-ok ;; *) echo lxp-m6-FAIL ;; esac",
 		NULL};
 	int argc = 4;
 #elif LXP_MILESTONE == 5
