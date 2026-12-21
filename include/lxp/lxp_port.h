@@ -5,13 +5,9 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * The OS / engine port for the Linux personality. A host (any RTOS or
- * bare-metal) implements this process-model substrate; the independent network
- * and display providers live in lxp_net_ops.h and lxp_display_ops.h.
- *
- * The module is single-instance (one run at a time). The ops are plain vtables
- * with no per-call context pointer: a port keeps whatever state it needs in its
- * own file-scope storage, exactly as an embedded host naturally would.
+ * Implement these callbacks for the host OS. LXP runs one instance at
+ * a time. The callbacks have no context argument, so the port can keep
+ * state in file-scope storage.
  */
 
 #ifndef LXP_PORT_H
@@ -127,37 +123,23 @@ static inline int lxp_range_overlaps(uintptr_t first_base, size_t first_size,
 	return first_base < second_base + second_size && second_base < first_base + first_size;
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
- * OS / engine port — the process-model substrate, grouped by role: the run
- * loop's own machinery, guest tasks, guest memory, and host services.
- * Optional entries are marked; NULL makes that feature quietly degrade.
- * ───────────────────────────────────────────────────────────────────────── */
-
-/** The run loop's machinery: per-run bring-up, the coordinator critical section
- *  and its wakeup. */
+/** Run setup, coordinator critical sections and wakeups. */
 typedef struct lxp_os_core_ops {
-	/* Optional per-run bring-up / teardown, invoked by lxp_run() around the run
-	 * loop. A host homes its engine-specific setup here — create the coordinator
-	 * semaphore, enable Bus/UsageFault, program the MPU, attach the svc IRQ — and its
-	 * restore in teardown. NULL => skipped. Once prepare() is entered, teardown()
-	 * runs exactly once even when prepare() returns an error, so prepare() may
-	 * acquire resources incrementally and rely on teardown() to roll back its
-	 * completed steps. prepare() returns LXP_OK or an lxp_err_t naming the cause,
-	 * which lxp_run() then returns. */
+	/** Optional per-run setup, such as installing the MPU configuration.
+	 * Return LXP_OK or an error for lxp_run() to pass to the caller. */
 	int (*prepare)(void);
+	/** Optional cleanup. Called once if prepare() was entered, even if it
+	 * failed. Undo only the steps that completed. */
 	void (*teardown)(void);
-	/* Coordinator critical section: mask the program svc exception. The token
-	 * belongs to this enter/exit pair and must not be retained by the core. */
+	/** Mask the guest SVC exception. Use the token only for the matching exit. */
 	lxp_critical_token_t (*crit_enter)(void);
 	void (*crit_exit)(lxp_critical_token_t token);
-	/* Run-loop wakeup: dispatch posts when a program parks; the coordinator
-	 * blocks in event_wait (ms timeout for sleeper deadlines / snapshot).
-	 * The event latches: a post made while the coordinator is not waiting
-	 * makes its next event_wait return at once.
-	 * Round ms up to whole ticks: ms > 0 must block (never a zero-tick poll),
-	 * or the coordinator spins. A wake up to one tick early is fine; the loop
-	 * re-reads the clock. */
+	/** Latch a wakeup when a guest parks. If the coordinator is not
+	 * waiting, its next event_wait() must return immediately. */
 	void (*event_post)(void);
+	/** Wait for a post or timeout. Round positive milliseconds up to
+	 * whole ticks to avoid polling. A wakeup up to one tick early is
+	 * fine because the coordinator checks the clock again. */
 	void (*event_wait)(unsigned ms);
 } lxp_os_core_ops_t;
 
@@ -206,7 +188,7 @@ typedef struct lxp_os_memory_ops {
 	/* Privileged cold storage for slot `sidx`'s transient execve argv/env
 	 * capture. Required by the coordinator; ports may place it in external RAM. */
 	lxp_exec_capture_t *(*exec_capture)(int sidx);
-	/* Staging buffer for fetching a remote exec image. NULL => no remote exec. */
+	/** Remote executable staging buffer. Required with @c LXP_ENABLE_NETFS_EXEC. */
 	uint8_t *(*exec_stage)(size_t *cap);
 	/* Map [addr,addr+size) RW into slot sidx's view with attrs (LXP_MAP_*).
 	 * Grant no byte outside that range; fail if the MPU cannot express it
@@ -263,14 +245,15 @@ typedef struct lxp_os_services {
 	 * e.g. "Zephyr 4.4.0 ove-1a2b3c4 lxp-5d6e7f8". The returned string must
 	 * remain valid for the run; lxp truncates it to Linux's 64-byte field. */
 	const char *(*system_version)(void);
-	/* Fill every byte in [buf, buf+len) from a host entropy source. The callback
-	 * runs on the privileged coordinator task, must have a finite host-defined
-	 * deadline, and returns LXP_OK only when the entire buffer is valid. A port
-	 * without trustworthy entropy leaves this NULL; the guest then fails closed
-	 * instead of receiving a predictable in-core fallback. */
+	/** Fill all @p len bytes with host entropy. This callback is required.
+	 * A NULL pointer makes lxp_run() return @c LXP_ERR_INVALID_PARAM.
+	 * Run within a finite host-defined deadline on the privileged coordinator
+	 * task. Return @c LXP_OK only for a complete fill. Return an error if
+	 * trustworthy entropy is unavailable. */
 	int (*random_fill)(void *buf, size_t len);
 } lxp_os_services_t;
 
+/** OS callbacks and memory contract supplied in @c lxp_providers_t.os. */
 typedef struct lxp_os_ops {
 	lxp_os_core_ops_t core;
 	lxp_os_task_ops_t task;

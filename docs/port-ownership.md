@@ -1,169 +1,159 @@
 # Port ownership
 
-LXP is a portable Linux personality with an OS-independent core and optional
-host ports. This document is the ownership contract for integrations. Its
-purpose is to prevent a consumer application from becoming the permanent home
-of generally useful LXP mechanisms, while keeping board and product policy out
-of LXP.
+| Where | What to implement |
+| --- | --- |
+| LXP | Linux system calls, process and device behavior, and reusable [RTOS port](porting.md) code for tasks, traps and MPU setup. |
+| Host | Board memory layout, HAL adapters, feature and size settings, rootfs selection, priorities and watchdog policy. |
+| Application | The workload, such as a benchmark that generates input and reports results. |
 
-## Repository boundary
+Keep RTOS headers and configuration out of `src/` and `include/`.
+Code in `ports/` can use its RTOS directly. Pass board resources through
+configuration and callbacks. Neither the core nor a port may depend on
+oveRTOS. Run `scripts/check-decoupled.sh` to check these boundaries.
 
-LXP owns:
+## Choose a launch API
 
-- Linux ABI, process, scheduler, loader, VFS, device, network, and coordinator
-  semantics;
-- the public provider contracts in `include/lxp/`;
-- reusable RTOS ports under `ports/<rtos>/`, including guest task lifecycle,
-  SVC/trap entry, MPU profile installation, cache publication needed by guest
-  executable memory, and RTOS-specific SVC accounting;
-- architecture helpers used by those ports, under `include/lxp/arch/` rather
-  than a consumer application;
-- reusable host composition under `include/lxp/lxp_host.h`: early rootfs-window
-  publication, zero-heap CPIO ingestion, immutable provider/rootfs/network
-  topology capture, and construction of complete per-run contracts;
-- the quiescent host observation in `include/lxp/lxp_observe.h`,
-  which copies run health, world-validation results, object-size accounting,
-  optional latency rows, and normalized native guest-stack usage without
-  exposing process-global registries or an RTOS-specific accessor;
-- generation-qualified asynchronous provider correlation under
-  `include/lxp/lxp_async_gate.h`, including cancellation/completion races;
-- Linux block-device reader/writer aggregation: providers acquire one native
-  lease for the first reader through the last reader, or one exclusive writer;
-- guest socket lifecycle, nonblocking publication, parked retry state, and the
-  coordinator wakeup selected by a run-scoped provider readiness callback;
-- run-scoped binding and clearing of the host-selected interface used by eth0
-  ioctls and `/proc/net`, plus copying and clearing the optional 9P mount on
-  every run so sequential hosts cannot inherit topology;
-- console wait semantics and the run-scoped readiness subscription that turns
-  a host RX notification into a coordinator wakeup without exposing a global
-  LXP kick symbol;
-- patches required to make a supported RTOS port implement LXP's task,
-  privilege, or MPU contract; and
-- standalone port tests and integration fixtures.
+On [FreeRTOS](../ports/freertos/README.md), call either API from a privileged
+coordinator task. Zero-initialize configuration structures. Supply the OS
+port in `lxp_providers_t.os` and provider tables for enabled features.
 
-A consuming host owns:
+### Start from a newc CPIO archive
 
-- implementations of LXP's provider tables using the host's stable HAL;
-- board addresses, linker regions, devicetree, clocks, pins, DMA buffers, QSPI
-  and rootfs placement;
-- native filesystem, block, display, touch, entropy, console, and network
-  adapters where the implementation is expressed in the host HAL rather than
-  an RTOS kernel primitive;
-- translating the host build configuration into `LXP_ENABLE_*` and sizing
-  definitions; and
-- product policy: the init path, rootfs choice, enabled providers, priorities,
-  interface addressing, netfs endpoint, watchdog behavior, diagnostic
-  presentation/thresholds, and demo workloads.
+Pass the [QEMU M1](../ports/qemu-mps2/README.md) archive
+`ports/qemu-mps2/guest/rootfs.cpio`, its byte length and a console writer.
+With networking, host-backed filesystems and block devices disabled,
+expect `/hello` to print `lxp-m1-ok` and exit with status 0.
 
-An application owns only application behavior. Benchmark signal generation,
-fault demonstrations, workload selection, and reporting may remain in an app.
-Rootfs discovery, provider composition, task/MPU mechanics, syscall trapping,
-and generic process lifecycle do not become application-owned merely because
-one app was their first consumer.
+```c
+#include "lxp/lxp_host.h"
 
-The consumer still chooses the rootfs image, fixed table/name storage capacity,
-enabled providers, native interface configuration, optional netfs endpoint,
-init path, and launch callbacks. The host facade sequences native interface
-bring-up and translates those choices into an immutable LXP host; it does not
-turn product policy into LXP defaults.
+int run_hello(const void *image, size_t size, lxp_write_fn write)
+{
+    static lxp_file_t files[8];
+    static char names[256];
+    const lxp_host_config_t config = {
+        .providers.os = &g_lxp_host_engine,
+        .rootfs_image = image,
+        .rootfs_image_size = size,
+        .rootfs_storage = files,
+        .rootfs_capacity = sizeof(files) / sizeof(files[0]),
+        .rootfs_name_storage = names,
+        .rootfs_name_capacity = sizeof(names),
+    };
+    lxp_host_t host;
+    int rc = lxp_host_init_cpio(&host, &config);
+    if (rc != LXP_OK)
+        return rc;
 
-Native-media arbitration does not move into LXP. It must also cover RTOS-native
-filesystem and raw-block callers, so the host storage layer owns physical-card
-generation leases, DMA-safe staging, worker priority, and budget admission.
+    const lxp_launch_config_t launch = {.console.write = write};
+    const char *argv[] = {"hello", NULL};
+    return lxp_host_run(&host, &launch, "/hello", 1, argv);
+}
+```
 
-Native socket storage and stack notification policy likewise remain host-owned.
-The host owns native interface allocation, bring-up, address readiness, rollback,
-and teardown. LXP receives only an opaque interface handle in its immutable host
-contract and binds it for one run; no application or provider mutates a process-
-global LXP interface selector. The optional netfs topology follows the same
-contract: the host supplies product-selected strings/addressing, LXP copies them,
-and teardown clears the active mount before the provider is withdrawn.
-The network provider may subscribe to an RTOS or driver readiness source only
-while it owns native sockets. If it advertises readiness events, it translates
-that source into the callback supplied to `run_begin()`; it does not call a
-global LXP wake function. LXP owns what the callback means: post the current
-coordinator event and retry generation-qualified parked socket operations.
-Every opened or accepted provider socket must successfully enter nonblocking
-mode before LXP publishes it, because a blocking call would stall the privileged
-coordinator rather than only the calling guest.
+The writer gets a null context, fd 1 or 2, a buffer and a byte count.
+Bound its runtime and return the bytes written or a negative Linux errno.
+Without `console.read`, stdin returns EOF.
 
-Observability follows the same boundary. LXP owns the meaning, capacity, and
-lifetime of coordinator diagnostics and latency counters. A caller takes one
-`lxp_host_observation_t` only while the host is quiescent; an active run returns
-`LXP_ERR_BUSY` rather than a cross-registry partial view. A port may publish an
-aggregate guest-task stack high-water mark through the optional
-`lxp_os_ops_t::task.guest_stack_usage` callback. LXP normalizes that result into the
-host observation, so consumers do not include an RTOS port header. The host or
-application still decides when to sample, how to render the copy, whether to
-enforce a threshold, and how a watchdog reacts to the separate live heartbeat.
+For a different archive, size `files` in entries and `names` in bytes
+for all absolute paths including their terminating nulls.
+Initialization calls the port's optional `rootfs_window` hook before
+reading the archive, then parses it without heap allocation. If it returns
+`LXP_ERR_INVALID_PARAM`, check the configuration, archive and both capacities.
 
-Console input follows the same callback-lifetime rule. The host owns the UART,
-RX FIFO, newline transport policy, and any non-consuming lookahead required by
-its HAL. If it can publish RX readiness, the per-launch subscription retains
-LXP's callback and immutable context only until the matching unsubscribe
-returns. LXP owns what readiness means: wake the current coordinator and retry
-the generation-qualified console wait. Hosts without an event source leave the
-subscription unset and retain the bounded polling fallback.
+For repeated launches, initialize the opaque host once outside
+the function and pass it to each `lxp_host_run()` without copying it. Keep
+the image, both buffers, provider tables and any native interface alive
+for the host's lifetime. LXP copies the optional 9P settings.
 
-Display and input follow the same split. LXP owns Linux framebuffer and evdev
-semantics, dirty-rectangle coalescing, presentation cadence, touch-event state,
-DMA2D descriptor validation, and the run-scoped device-open/tick lifecycle. The
-host owns the physical framebuffer, cache publication required by scanout,
-panel update, DMA2D registers/completion/coherency, and touch-controller bus
-instance. Hardware initialization is reached through the provider contract,
-not a demo application: an unavailable DMA2D initializer means `/dev/dma2d` is
-not registered, and every successfully initialized touch provider is released
-before its run-scoped provider table is withdrawn.
+### Start from a parsed image
 
-## Dependency direction
+Call `lxp_run()` directly with `lxp_run_config_t` from
+`include/lxp/lxp_run.h`. Pass the file table, entry count, trusted
+contiguous image and image size. LXP checks that each file's data lies
+inside the image. Keep the table, names, image and providers alive until
+the call returns.
 
-The core (`src/` and `include/lxp/`) may use only LXP interfaces and the C
-implementation. It must not include oveRTOS, FreeRTOS, NuttX, or Zephyr headers
-or select behavior using their configuration macros. `scripts/check-decoupled.sh`
-enforces this source-level rule.
+See `ports/qemu-mps2/boot.c` for a coordinator that calls
+`lxp_cpio_to_rootfs()` and `lxp_run()` with a semihosting console.
 
-Code under `ports/` may depend on the RTOS and architecture named by that port.
-It may depend on LXP public and port-private interfaces, but not on an oveRTOS
-application, board description, or oveRTOS HAL. Board resources reach a port
-through explicit configuration or callbacks supplied by the consumer.
+Both APIs share one runtime and active provider tables. Finish each run
+before starting another, even on a different host. Keep launch callbacks
+and their contexts valid through return. The result is PID 1's exit
+status, zero on system halt, or a negative LXP error.
 
-The host adapter depends inward on LXP's public provider contracts and outward
-on the host HAL. LXP never calls oveRTOS APIs directly. This keeps a port usable
-by another product built on the same RTOS and makes the POSIX and QEMU ports
-meaningful independent integration tests.
+## Connect providers
 
-## Production-port migration ledger
+Provider headers below are in `include/lxp/`.
 
-The oveRTOS STM32 production integration predates this contract. The FreeRTOS
-task/trap/MPU seam and its required kernel patch now live in
-`ports/freertos/`; `ports/qemu-mps2` builds the same implementation as its
-standalone integration fixture. NuttX task/trap/scheduler-note/MPU mechanics
-live in `ports/nuttx/` behind an immutable host configuration. Zephyr K_USER
-thread, software-fault, memory-domain, park/resume, guest-rotation and fault
-containment mechanics likewise live in `ports/zephyr/`; its consumer supplies
-only storage placement, priorities, memory policy and host-service callbacks.
-There are no remaining consumer-owned production RTOS seams. What the Cortex-M
-ports share (the common configuration prefix and the operations that only read
-it) lives once in `ports/common/`.
+### Readiness and teardown
 
-Move one engine at a time. A move is complete only when:
+Network, filesystem and block providers receive a callback and context
+in `run_begin()`. Use them to wake the coordinator when work may be ready.
+Keep I/O callbacks bounded so other guests can make progress.
+LXP retries the waiting guest's operation. If setup fails, leave prior
+state unchanged. LXP calls `run_end()` only for providers that started
+successfully, even if the program failed to load. Stop all callbacks
+before `run_end()` returns.
 
-1. the mechanism is built from `ports/<rtos>/` in a standalone LXP-owned test
-   or fixture;
-2. its public inputs contain no oveRTOS board or application type;
-3. oveRTOS supplies only board facts, provider implementations, and policy;
-4. host tests, all three production builds, and the selected hardware test are
-   unchanged or their intentional delta is documented; and
-5. the old consumer copy and its migration exception are removed in the same
-   integration commit.
+### Filesystems and raw media
 
-Temporary forwarding wrappers are allowed only when they have one owner and a
-recorded removal iteration. Parallel implementations of the same seam are not.
+- `lxp_fs_ops.h` covers writable files. With no medium, let `run_begin()`
+  succeed and return `LXP_ERR_NOT_REGISTERED` from individual operations.
+- With `LXP_ENABLE_BLOCK`, `lxp_block_ops.h` backs `/dev/mmcblk0` and
+  its MBR partitions (`p1`–`p4`). Check `/proc/partitions` for available views.
+  LXP shares one lease from first to last guest reader or takes an exclusive
+  writer lease. The host arbitrates with native callers, tracks card changes
+  and supplies DMA-safe buffers. Deny all raw writes, including native ones,
+  while a filesystem is mounted on the medium.
+- For asynchronous I/O, return `LXP_ERR_WOULD_BLOCK` and signal readiness
+  when LXP can collect the result. See `lxp_async_gate.h` for matching
+  completions to requests across cancellation and slot reuse.
 
-## Review test
+### Networking
 
-For any disputed function, ask whether another product using the same RTOS
-would need substantially the same mechanism to run LXP. If yes, it belongs in
-the LXP port. If it names oveRTOS facilities, STM32 board resources, or a demo
-workload, it belongs in the host or application. Mixed functions must be split
-at that boundary rather than assigned wholesale to either repository.
+Bring up the native interface, wait for an address and handle rollback
+and shutdown in the host. LXP binds the optional interface for `eth0`
+queries and `/proc/net` and clears it and the optional 9P mount at teardown.
+
+Every opened or accepted socket must enter nonblocking mode before LXP
+exposes it to a guest. A blocking call stalls the coordinator. In
+`lxp_net_ops_t` (`lxp_net_ops.h`), set `capabilities` to
+`LXP_NET_CAP_SOCKET_READY_EVENT` if the native stack can signal readiness.
+Subscribe only while the provider owns native sockets. Zero selects polling.
+
+### Console
+
+The host manages the UART, receive queue, echo and output processing.
+Pass CR through unchanged. When a read returns one byte and `ICRNL` is
+enabled, LXP converts CR to LF.
+
+For input events, supply `read`, nonblocking `poll`, `subscribe` and `unsubscribe`
+in `lxp_console_t` (`lxp_program.h`). A failed subscription aborts launch
+with `LXP_ERR_NOT_SUPPORTED`. Only a successful subscription gets an
+`unsubscribe()`. Stop callbacks before it returns. Omit both subscription
+hooks for bounded polling.
+
+For binary input, use a raw UART without echo or translation, one reader
+and an empty queue. Console descriptors share settings. Wait to send until
+the guest saves them and clears `ICRNL` and `ISIG` with `tcsetattr()`.
+Otherwise `ISIG` can consume signal bytes between reads. Handle short reads
+until the frame is complete, EOF or error. Restore settings on every exit.
+
+### Display and touch
+
+Use `lxp_display_ops.h` for framebuffer memory, cache maintenance, panel
+updates, DMA2D execution and touch hardware. LXP groups dirty rectangles,
+schedules presentation and translates touch events. It validates DMA2D
+requests and skips `/dev/dma2d` if initialization fails. LXP deinitializes
+each successfully initialized touch provider before withdrawing its table.
+
+## Monitor a run
+
+During a run, sample `lxp_run_health()` from `lxp_run.h`. While `active`,
+compare successive `coord_iters` values for inequality to allow for wrap.
+The counter tracks coordinator progress. A guest can still be stuck.
+
+After `lxp_host_run()` returns, call `lxp_host_observe()` from
+`lxp_observe.h` for diagnostics, object sizes and optional latency and
+guest stack measurements. An active run returns `LXP_ERR_BUSY`.
