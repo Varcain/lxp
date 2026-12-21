@@ -67,6 +67,8 @@ flowchart TD
     R -->|"Byte ready"| B["Copy byte to buf<br/>Resume with r0 = 1"]
 ```
 
+[Trace the pipe read in the source](docs/architecture.md).
+
 ## Which guest runs next?
 
 In the QEMU scheduler demo (`M=9`), the parent sleeps while two workers
