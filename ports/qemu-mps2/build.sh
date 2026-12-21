@@ -60,5 +60,7 @@ if [ "$err" -ne 0 ]; then echo "COMPILE FAILED"; exit 1; fi
 $ARMCC $FLAGS -nostartfiles --specs=nano.specs --specs=nosys.specs \
     -T "$HERE/board/mps2_an500.ld" -Wl,--gc-sections -Wl,-Map=build/firmware.map \
     build/*.o -o firmware.elf -lc -lgcc
-echo "LINK rc=$?"
+rc=$?
+echo "LINK rc=$rc"
+[ "$rc" -eq 0 ] || exit "$rc"
 ls -la firmware.elf 2>/dev/null

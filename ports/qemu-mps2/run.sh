@@ -45,6 +45,7 @@ esac
 
 mkdir -p build
 LOG="$HERE/build/m$M.log"
+rc=0
 
 # The dynamic busybox milestones (M3, M6) XIP the cpio from PSRAM; the rest embed it in flash.
 if [ "$M" != 3 ] && [ "$M" != 6 ]; then
@@ -100,7 +101,7 @@ if [ "$M" != 3 ] && [ "$M" != 6 ]; then
     [ "$M" = 10 ] && RUN_TIMEOUT=90
     echo "=== M$M QEMU run ==="
     timeout "${TIMEOUT:-$RUN_TIMEOUT}" "$QEMU" -M mps2-an500 -m 16 -nographic -no-reboot $QEMU_MPU \
-        -semihosting-config enable=on -kernel firmware.elf > "$LOG" 2>&1 || true
+        -semihosting-config enable=on -kernel firmware.elf > "$LOG" 2>&1 || rc=$?
 else
     # ---- M3: dynamic-FDPIC busybox cpio XIP'd from PSRAM @0x60000000 ---------
     # Default: the committed minimal fixture (rebuild with guest/mkrootfs_m3.sh). Point
@@ -114,9 +115,18 @@ else
     echo "=== M$M QEMU run (dynamic-FDPIC busybox from PSRAM) ==="
     timeout "${TIMEOUT:-30}" "$QEMU" -M mps2-an500 -m 16 -nographic -no-reboot $QEMU_MPU \
         -semihosting-config enable=on -kernel firmware.elf \
-        -device "loader,file=$M3_CPIO,addr=0x60000000,force-raw=on" > "$LOG" 2>&1 || true
+        -device "loader,file=$M3_CPIO,addr=0x60000000,force-raw=on" > "$LOG" 2>&1 || rc=$?
 fi
 
 cat "$LOG"
 echo "=== verdict ==="
-grep -q "$MARK" "$LOG" && echo "PASS: $MARK" || { echo "FAIL"; exit 1; }
+if [ "$rc" -ne 0 ]; then
+    echo "FAIL: QEMU run exited with status $rc"
+    exit "$rc"
+fi
+if [ "$M" = 10 ]; then
+    grep -Exq "$MARK late=[0-9]+ spin=[0-9]+ call=[0-9]+ trips=[0-9]+ share=[0-9]+/[0-9]+" "$LOG"
+else
+    grep -Fxq "$MARK" "$LOG"
+fi || { echo "FAIL: missing $MARK result line"; exit 1; }
+echo "PASS: $MARK"
