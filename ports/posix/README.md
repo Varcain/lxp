@@ -1,40 +1,38 @@
-# POSIX reference port
+# Test sockets on a POSIX host
 
-`lxp_port_posix.c` implements LXP's network provider (`lxp_net_ops_t`) over the host's BSD
-sockets, plus a synthetic network interface for the `SIOC*` ioctls. It is what a standalone
-build compiles with `-DLXP_PORT_POSIX=ON`, and what the host unit tests and fuzzers link to
-exercise the socket layer and the 9P client against real sockets.
+The POSIX provider uses host IPv4 sockets for TCP and UDP. It supplies
+no OS hooks for running ARM guests. To run BusyBox, use the
+[QEMU example](../qemu-mps2/README.md).
 
-It is not an RTOS port. It supplies no `lxp_os_ops_t` and runs no ARM guest: the process
-model runs on target, and `ports/qemu-mps2` is the reference for that. The clock and cache
-hooks the host tests need come from `tests/stub_lnx_run.c`.
+## Build the provider
 
-## What it provides
-
-| Entry point | Declared in | Provides |
-|---|---|---|
-| `lxp_posix_net_ops()` | `include/lxp/ports/posix.h` | The immutable `lxp_net_ops_t`: TCP and UDP sockets, blocking with timeouts, non-blocking mode, `poll`, `shutdown`, name queries. |
-| `lxp_posix_netif()` | `include/lxp/ports/posix.h` | A synthetic `eth0` for `ifconfig`-style ioctls: loopback 127.0.0.1/8 and up, with a fixed MAC; the setters change it in memory. |
-
-Socket handles come from a fixed pool of `LXP_NSOCK` entries, plus one for the 9P client when
-netfs is built, emptied at `run_begin` and `run_end`. Host `errno` values are translated to
-`lxp_err_t` in one function, `to_lxp_err()`; the core turns them into guest errnos through its
-own table.
-
-## Using it
+From the repository root, build `liblxp.a` with networking enabled.
 
 ```sh
-cmake -S . -B build -DLXP_PORT_POSIX=ON -DLXP_ENABLE_NET=ON
-cmake --build build
+cmake -S . -B build-posix -DLXP_PORT_POSIX=ON -DLXP_ENABLE_NET=ON
+cmake --build build-posix
 ```
 
-Link `lxp::lxp` and pass `lxp_posix_net_ops()` as the `net` member of the `lxp_providers_t`
-handed to `lxp_run()`, with `lxp_posix_netif()` as the run configuration's `netif`. An embedding
-on a real RTOS supplies its own network provider instead; this one is the reference for the
-contract in `include/lxp/lxp_net_ops.h`.
+If you include LXP with CMake's `add_subdirectory()`, link `lxp::lxp`.
+Include `<lxp/ports/posix.h>` and set these fields before `lxp_run()`.
 
-## Tests that use it
+```c
+providers.net = lxp_posix_net_ops();
+run_config.netif = lxp_posix_netif();  /* optional */
+```
 
-- `lxp_test_stub` (`tests/`): the socket, netfs and syscall suites.
-- `lxp_coord_test` (`tests/`): coordinator suites that cross lifecycle work with socket waits.
-- The fuzz harnesses (`fuzz/`), for the 9P and syscall parsers.
+The optional `eth0` starts up at `127.0.0.1/8` with a fixed MAC.
+Interface ioctls change only its in-memory settings. Leave `netif`
+null to use sockets without interface reporting.
+
+## Limits
+
+- Only one run can use the provider at a time. The pool holds
+  `LXP_NSOCK` sockets plus one if netfs is enabled. `run_begin` and
+  `run_end` close any remaining sockets and clear the pool.
+- The provider ignores readiness callbacks. Use nonblocking mode and
+  `poll` for bounded waits. `poll` rounds down to whole milliseconds.
+  `connect`, `accept`, `recv` and `recvfrom` ignore their timeout arguments.
+
+See `include/lxp/lxp_net_ops.h` for the provider contract and
+`to_lxp_err()` in `lxp_port_posix.c` for host error translation.
