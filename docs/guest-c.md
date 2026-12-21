@@ -19,6 +19,7 @@ make overtos_fdpic_defconfig && make OVERTOS_LVBENCH_SITE="$PWD" toolchain
 
 In `ports/qemu-mps2`, set `FDCC` below. This packages your program with
 the M3 loader and libc. `M=app` runs `/bin/app` with only `argv[0]` (`app`).
+To include an input file, see [Replay sensor samples](replay.md).
 
 ```sh
 (
