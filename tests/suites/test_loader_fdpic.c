@@ -372,6 +372,53 @@ static size_t build_fdpic_relent(uint8_t *buf, uint32_t relent)
 	return RELENT_IMG_SZ;
 }
 
+static void test_fdpic_static_got(void **st)
+{
+	(void)st;
+	uint8_t img[RELENT_IMG_SZ + 120 + 10] = {0};
+	build_fdpic_relent(img, 8);
+	w32(img + 148 + 12, 8); /* one relocation followed by the GOT */
+	w32(img + 180, 0x102c); /* final RW word */
+	w32(img + 184, 23);	/* R_ARM_RELATIVE */
+	w32(img + 192, 4);	/* pointer into text */
+
+	/* GNU .rofixup ends with the GOT address, before the end of text. */
+	w32(img + 196 + 8, 0x1028);
+	w32(img + 32, RELENT_IMG_SZ);
+	w16(img + 46, 40);
+	w16(img + 48, 3);
+	w16(img + 50, 2);
+	uint8_t *fix = img + RELENT_IMG_SZ + 40;
+	w32(fix, 1);	 /* sh_name */
+	w32(fix + 4, 1); /* SHT_PROGBITS */
+	w32(fix + 8, 2); /* SHF_ALLOC */
+	w32(fix + 12, 8);
+	w32(fix + 16, 204);
+	w32(fix + 20, 4);
+	uint8_t *names = fix + 40;
+	w32(names + 4, 3); /* SHT_STRTAB */
+	w32(names + 16, RELENT_IMG_SZ + 120);
+	w32(names + 20, 10);
+	memcpy(names + 40, "\0.rofixup", 10);
+
+	lxp_lowbuf_t reg = lxp_lowbuf_map(1024);
+	assert_non_null(reg.base);
+	lxp_flat_t prog = {0};
+	assert_int_equal(lxp_loader_load_fdpic(&prog, img, sizeof(img), reg.base, 1024, 0, 0),
+			 LXP_OK);
+	assert_int_equal(prog.got, prog.data_base + 40);
+	uint32_t slot;
+	memcpy(&slot, (void *)(prog.data_base + 44), sizeof(slot));
+	assert_int_equal(slot, (uint32_t)(uintptr_t)(img + 196 + 4));
+
+	w32(img + 184, 164); /* R_ARM_FUNCDESC_VALUE needs two words */
+	assert_int_equal(lxp_loader_load_fdpic(&prog, img, sizeof(img), reg.base, 1024, 0, 0),
+			 LXP_OK);
+	memcpy(&slot, (void *)(prog.data_base + 44), sizeof(slot));
+	assert_int_equal(slot, 4);
+	munmap(reg.base, reg.cap + (size_t)sysconf(_SC_PAGESIZE));
+}
+
 /* Regression (src/lxp_loader.c reloc walk): DT_RELENT is the loop stride, so RELENT = 0
  * makes the walk never advance while its bound (o + rel_ent <= rel_sz) stays true — an
  * infinite loop parsing an untrusted binary. The loader must reject RELENT < 8 up front.
@@ -450,6 +497,7 @@ int test_loader_fdpic_run(void)
 		cmocka_unit_test(test_fdpic_reject_filesz_gt_memsz),
 		cmocka_unit_test(test_fdpic_reject_dynamic_outside_rw),
 		cmocka_unit_test(test_fdpic_copytext_pool_bounds_region),
+		cmocka_unit_test(test_fdpic_static_got),
 		cmocka_unit_test(test_fdpic_reject_relent_zero),
 		cmocka_unit_test(test_fdpic_reject_hard_float),
 		cmocka_unit_test(test_fdpic_soft_float_loads),

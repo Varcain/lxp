@@ -41,6 +41,7 @@
 
 #define SHT_PROGBITS 1
 #define SHT_SYMTAB 2
+#define SHT_STRTAB 3
 #define SHT_REL 9
 #define SHT_RELA 4
 #define SHT_NOBITS 8
@@ -747,6 +748,36 @@ static uint32_t fdpic_rt_n(const uint8_t *lm, int nseg, uint64_t vaddr, uint64_t
 	return 0;
 }
 
+/* GNU ARM FDPIC leaves the GOT address in the final word of .rofixup.
+ * Freestanding guests can omit both DT_PLTGOT and the startup code that reads it. */
+static uint32_t fdpic_rofixup_got(const uint8_t *img, size_t image_size)
+{
+	Elf32_Ehdr eh;
+	memcpy(&eh, img, sizeof(eh));
+	if (eh.e_shentsize != sizeof(Elf32_Shdr) || eh.e_shstrndx >= eh.e_shnum ||
+	    ld_oob(eh.e_shoff, (uint64_t)eh.e_shnum * eh.e_shentsize, image_size))
+		return 0;
+
+	Elf32_Shdr names;
+	rd_shdr32(&eh, img, eh.e_shstrndx, &names);
+	if (names.sh_type != SHT_STRTAB || ld_oob(names.sh_offset, names.sh_size, image_size))
+		return 0;
+
+	for (unsigned i = 1; i < eh.e_shnum; i++) {
+		Elf32_Shdr sh;
+		rd_shdr32(&eh, img, i, &sh);
+		if (sh.sh_type != SHT_PROGBITS || !(sh.sh_flags & SHF_ALLOC) ||
+		    ld_oob(sh.sh_name, sizeof(".rofixup"), names.sh_size) ||
+		    memcmp(img + names.sh_offset + sh.sh_name, ".rofixup", sizeof(".rofixup")))
+			continue;
+		if (sh.sh_size < 4 || sh.sh_size % 4 ||
+		    ld_oob(sh.sh_offset, sh.sh_size, image_size))
+			return 0;
+		return le32(img + sh.sh_offset + sh.sh_size - 4);
+	}
+	return 0;
+}
+
 /* Translate a link-time range to its file-backed bytes. Validation uses this
  * instead of constructing a loadmap or touching the destination region. */
 static const uint8_t *fdpic_file_range(const uint8_t *img, size_t image_size, uint32_t phoff,
@@ -1040,7 +1071,7 @@ int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size
 
 	/* Walk the dynamic table for the relocation table, the symbol table + the GOT. */
 	uint32_t rel_v = 0, rel_sz = 0, rel_ent = 8, pltgot_v = 0, sym_v = 0;
-	int is_dynamic = 0;
+	int is_dynamic = 0, has_pltgot = 0;
 	if (dyn_off) {
 		/* Bound the whole [dyn_off, dyn_off+dyn_sz) table to a single backed segment (as the
 		 * reloc table already is): fdpic_rt would map only the start and let the dyn_sz walk
@@ -1059,9 +1090,10 @@ int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size
 				rel_sz = val;
 			else if (tag == ELF_DT_RELENT)
 				rel_ent = val;
-			else if (tag == ELF_DT_PLTGOT)
+			else if (tag == ELF_DT_PLTGOT) {
 				pltgot_v = val;
-			else if (tag == ELF_DT_SYMTAB)
+				has_pltgot = 1;
+			} else if (tag == ELF_DT_SYMTAB)
 				sym_v = val;
 		}
 	}
@@ -1083,6 +1115,8 @@ int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size
 	 * functions (busybox applets, _init, libc helpers) have a FUNCDESC but no
 	 * FUNCDESC_VALUE. Addresses resolve through the loadmap (fdpic_rt): rel/symtab are read
 	 * from the in-place text, GOT slots written in the per-process RW region. */
+	if (!is_interp && !is_dynamic && !has_pltgot)
+		pltgot_v = fdpic_rofixup_got(img, image_size);
 	uint32_t got_base = fdpic_rt(lm, nload, pltgot_v);
 	const uint8_t *rel0 = (const uint8_t *)(uintptr_t)fdpic_rt_n(lm, nload, rel_v, rel_sz);
 	/* A descriptor pool just past the loadmap (per-process, in the region); at most one per
@@ -1106,9 +1140,11 @@ int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size
 		const uint8_t *r = rel0 + o;
 		uint32_t r_offset = le32(r), r_info = le32(r + 4);
 		uint32_t r_type = r_info & 0xffu, r_sym = r_info >> 8;
-		uint8_t *where = (uint8_t *)(uintptr_t)fdpic_rt_n(lm, nload, r_offset, 8u);
-		if (!where)
+		uint32_t width = r_type == ELF_R_ARM_FUNCDESC_VALUE ? 8u : 4u;
+		uintptr_t target = fdpic_rt_n(lm, nload, r_offset, width);
+		if (!target || ld_oob(target - (uintptr_t)base, width, rw_span))
 			continue;
+		uint8_t *where = (uint8_t *)target;
 		if (r_type == ELF_R_ARM_RELATIVE || r_type == ELF_R_ARM_ABS32) {
 			uint32_t w = fdpic_rt(lm, nload, le32(where)); /* rebase the target vaddr */
 			memcpy(where, &w, 4);
@@ -1190,7 +1226,7 @@ int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size
 		copy_text; /* the engine overlays the copied prefix RO+X for a RAM-text exec */
 	prog->is_dynamic = is_dynamic; /* exec with DT_NEEDED → caller loads + enters ld.so */
 	prog->interp = layout.interp_size ? (const char *)image + layout.interp_off : NULL;
-	prog->got = got_base;	       /* DT_PLTGOT base */
+	prog->got = got_base;
 	/* PT_DYNAMIC runtime addr — for an interpreter this is r9 at entry (uClibc-ng's FDPIC
 	 * dl_boot_ldso_dyn_pointer, which DL_BOOT_COMPUTE_DYN uses as the dynamic-table ptr). */
 	prog->dynamic = dyn_off ? (uintptr_t)fdpic_rt(lm, nload, dyn_off) : 0;

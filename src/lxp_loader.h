@@ -157,8 +157,8 @@ typedef struct lxp_flat {
 			      *   personality must then ALSO load the interpreter + enter it. */
 	const char *interp;   /**< FDPIC: the PT_INTERP path, NUL-terminated inside the image;
 			       *   NULL when the image names no interpreter. */
-	uintptr_t got;	      /**< FDPIC: the GOT base (DT_PLTGOT-relative); for the exec it is
-			      *   what ld.so installs as the program GOT. */
+	uintptr_t got;	      /**< FDPIC: runtime GOT base from DT_PLTGOT or, for a static
+			      *   executable, the final word of GNU .rofixup. */
 	uintptr_t dynamic;    /**< FDPIC: runtime address of PT_DYNAMIC (_DYNAMIC). For the
 			      *   INTERPRETER this is r9 at entry — uClibc-ng's FDPIC
 			      *   dl_boot_ldso_dyn_pointer, which DL_BOOT_COMPUTE_DYN uses as the
@@ -179,8 +179,8 @@ typedef struct lxp_flat {
  * per-process GOT (the "FDPIC register" r9). This loads the @c PT_LOAD segments, applies
  * the @c DT_REL dynamic relocations (incl. @c R_ARM_RELATIVE / @c R_ARM_FUNCDESC_VALUE),
  * and reports @c prog->got — the GOT base the launcher must place in r9 before @c entry.
- * Scope: static FDPIC (no @c PT_INTERP / dynamic loader). This format lets
- * multiple processes later share one read-only text copy.
+ * For static executables (no @c DT_NEEDED), the loader ignores @c PT_INTERP
+ * and uses GNU @c .rofixup to find the GOT if @c DT_PLTGOT is absent.
  *
  * @param[out] prog        Program control block to fill (@c is_fdpic set, @c got reported).
  * @param[in]  image       FDPIC ELF image (caller-owned; only read during the load).
