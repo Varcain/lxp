@@ -9,7 +9,10 @@ PROJECT_NUMBER         = 0.1.0
 PROJECT_BRIEF          = "A Linux personality for MMU-less microcontrollers"
 OUTPUT_DIRECTORY       = build/doxygen
 
-INPUT                  = README.md docs include
+INPUT                  = README.md docs include fuzz/README.md \
+                         ports/freertos/README.md ports/nuttx/README.md \
+                         ports/posix/README.md ports/zephyr/README.md \
+                         ports/qemu-mps2/README.md ports/qemu-mps2/guest/SOURCES.md
 RECURSIVE              = YES
 FILE_PATTERNS          = *.h *.md
 USE_MDFILE_AS_MAINPAGE = README.md

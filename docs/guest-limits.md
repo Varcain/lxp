@@ -1,0 +1,103 @@
+# Guest limits
+
+Build for ARM FDPIC so LXP can place program segments at available physical
+addresses. Processes can execute the same read-only code directly from the
+root filesystem. Each process image has its own writable data and global
+offset table (GOT). It also has an arena, a fixed area of RAM for
+anonymous mappings and private file copies.
+
+## What changes after fork?
+
+`fork` and `vfork` suspend the caller while the child borrows its memory
+until `exec` succeeds or the child exits. Normally LXP saves the parent's
+writable data, active stack and used arena, then restores them before the
+parent resumes.
+
+If another live task shares that memory, LXP skips the snapshot. Restoring
+it would undo the other task's work. The child's writes persist too.
+Keep the path to `exec` short and avoid changing shared state.
+
+`clone(CLONE_VM)` lets both tasks run on separate stacks in the same
+address space. The child remains a separate waitable process unless
+`CLONE_THREAD` puts it in the caller's thread group.
+
+## Why can a launch fail with free RAM?
+
+LXP preallocates `LXP_NSLOT` task slots and `LXP_NREG` program regions.
+Each region can have a separate pool of RAM for a dynamically linked
+program's arena. The first program gets the smallest pool.
+For later allocations the soft `RLIMIT_DATA` selects the smallest pool
+size that meets the limit, capped at the largest size even for an
+unlimited request. If that class is full, LXP returns `ENOMEM` even if
+another class has space.
+
+To change the snapshot pool size, set the limit before `fork`. The spare comes
+from the inherited class and must accommodate the parent's dynamic pool.
+The child reuses that region at `exec` even if it changes its limit.
+Without a snapshot, `exec` must reserve a free region under the current
+limit before releasing the old one. Even a lone process can hit `ENOMEM`.
+
+- `sysinfo` and `free` estimate available capacity when pool sizes differ.
+  For exact free and total counts, read `/proc/lxp_resources` or the
+  `Lxp*` fields in `/proc/meminfo`.
+- In `/proc/<pid>/stat` and `status`, VSZ includes the program region
+  and arena. A static program's arena sits inside the region and counts
+  once. RSS and VmHWM add current and peak arena usage respectively to
+  the portion outside the arena. Tasks sharing memory report the same
+  values.
+
+## Memory mappings and stacks
+
+- Arena mappings have 16-byte alignment. `mmap2` ignores address hints
+  including `MAP_FIXED` and returns `ENOMEM` when the arena fills.
+  A failed `brk` leaves the break unchanged.
+- Pass the original address and length to `munmap`. A partial unmap fails
+  with `EINVAL`. Direct read-only rootfs and device mappings refer to their
+  backing memory and unmapping them does nothing.
+- `mprotect` succeeds without changing page permissions. Size the fixed
+  stack for the deepest call chain plus signal handlers. Overflow can
+  corrupt the heap without a fault.
+
+## Signal handlers
+
+Handlers use the interrupted stack. LXP switches r9 to the handler's GOT
+and restores it on signal return. The host saves up to
+`LXP_SIGNAL_NEST_MAX` contexts per thread (default two). Exceeding that
+depth terminates the guest with `SIGSEGV`.
+
+After a handler leaves via `longjmp`, LXP discards its saved context on
+signal delivery at or above the interrupted stack pointer, or on signal
+return above it. Avoid switching stacks or taking a nested signal during
+a syscall at the handler's exact entry stack pointer. Both cases are
+unsupported, as is `sigaltstack`.
+
+## Short reads and writes
+
+Check the byte count and retry the remainder of a stream transfer.
+`include/lxp/lxp_config.h` sets two limits.
+
+| Operation | Default limit | Setting |
+| --- | --- | --- |
+| Byte streams | 4 KiB | `LXP_SYSCALL_QUANTUM_BYTES` |
+| Positioned I/O on devices, host files and `/proc` | 64 KiB | `LXP_SYSCALL_FILE_QUANTUM_BYTES` |
+
+For `read`, `write`, `pread64` and `pwrite64`, these limits do not apply
+to rootfs files, tmpfs files or block devices. Block devices can park
+the caller between chunks.
+
+`writev` uses the byte stream limit except on tmpfs. For devices,
+including block devices, it writes at most one nonempty segment per call.
+
+## Guest delays and host scheduling
+
+The coordinator handles one event at a time. A large fork snapshot or a
+slow host callback can delay other guests' system calls. Higher-priority
+host tasks can preempt the coordinator. Use `LXP_ENABLE_LATENCY=1` and the
+API in `include/lxp/lxp_observe.h` to track guest delays.
+Measure wakeup latency in the host task separately.
+
+Bound callback times and supply trustworthy random bytes through
+`random_fill` in `include/lxp/lxp_port.h`. LXP needs them at launch
+for `AT_RANDOM` and at runtime for `getrandom` and the random devices.
+See [port ownership](port-ownership.md) for network, filesystem and
+block provider requirements.
