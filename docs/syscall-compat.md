@@ -135,8 +135,8 @@ Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 291 | recv | implemented | NET-gated. UDP MSG_PEEK and full-length MSG_TRUNC with sock_recv_dgram (otherwise EOPNOTSUPP for these flags). No stream or raw flag support for these probes |
 | 292 | recvfrom | implemented | NET-gated. Same UDP flags as recv |
 | 293 | shutdown | implemented | NET-gated |
-| 294 | setsockopt | implemented | NET-gated. Accepts integer SO_REUSEADDR, SO_BROADCAST (datagram) and TCP_NODELAY (stream) as compatibility no-ops. Other options return ENOPROTOOPT. |
-| 295 | getsockopt | implemented | NET-gated. SOL_SOCKET SO_TYPE and SO_ERROR. SO_SNDBUF and SO_RCVBUF report zero for compatibility. Returns the number of bytes copied in optlen. Other options return ENOPROTOOPT. |
+| 294 | setsockopt | implemented | NET-gated. SOL_SOCKET SO_SNDBUF and SO_RCVBUF on streams and datagrams take positive byte counts. Native tuning may round or clamp. Fixed providers reject requests above capacity with EINVAL. Accepts integer SO_REUSEADDR, SO_BROADCAST (datagram) and TCP_NODELAY (stream) as compatibility no-ops. Other options return ENOPROTOOPT. |
+| 295 | getsockopt | implemented | NET-gated. SOL_SOCKET SO_TYPE and SO_ERROR. SO_SNDBUF and SO_RCVBUF report effective bytes on streams and datagrams where supported. Fixed budgets may reflect shared pools or one ordinary UDP payload. Returns the number of bytes copied in optlen. Other options return ENOPROTOOPT. |
 | 296 | sendmsg | implemented | NET-gated; iovec gather, no ancillary data |
 | 297 | recvmsg | implemented | NET-gated. First nonempty iovec up to the syscall quantum, no ancillary data. Same UDP flags as recv, output MSG_TRUNC on short buffers with sock_recv_dgram |
 | 322 | openat | implemented |  |

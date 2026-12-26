@@ -205,6 +205,91 @@ static void test_net_getsockopt_lengths(void **state)
 	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
 }
 
+static int guest_buffer(lxp_proc_t *p, long fd, int name)
+{
+	int size = 0;
+	uint32_t len = 8;
+	assert_int_equal(lxp_syscall(p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, name, (long)&size,
+				     (long)&len, 0),
+			 0);
+	assert_int_equal(len, sizeof(size));
+	assert_true(size > 0);
+	return size;
+}
+
+static void test_net_buffers(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	for (int udp = 0; udp <= 1; udp++) {
+		int type = udp ? LXP_SOCK_DGRAM : LXP_SOCK_STREAM;
+		long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, type, 0, 0, 0, 0);
+		long peer = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, type, 0, 0, 0, 0);
+		int ref = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0);
+		assert_true(fd >= 3 && peer >= 3 && ref >= 0);
+		for (int tx = 0; tx <= 1; tx++) {
+			int name = tx ? LXP_SO_SNDBUF : LXP_SO_RCVBUF;
+			int native = tx ? SO_SNDBUF : SO_RCVBUF;
+			int other = tx ? LXP_SO_RCVBUF : LXP_SO_SNDBUF;
+			int before = guest_buffer(&p, fd, name);
+			int unchanged = guest_buffer(&p, fd, other);
+			int val = tx ? 4096 : 8192;
+			socklen_t len = sizeof(val);
+			assert_int_equal(setsockopt(ref, SOL_SOCKET, native, &val, len), 0);
+			assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, fd, LXP_SOL_SOCKET,
+						     name, (long)&val, len, 0),
+					 0);
+			assert_int_equal(getsockopt(ref, SOL_SOCKET, native, &val, &len), 0);
+			assert_int_equal(guest_buffer(&p, fd, name), val);
+			assert_int_equal(guest_buffer(&p, fd, other), unchanged);
+			assert_int_equal(guest_buffer(&p, peer, name), before);
+		}
+		close(ref);
+		lxp_syscall(&p, LXP_NR_close, peer, 0, 0, 0, 0, 0);
+		lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	}
+}
+
+static void test_net_buffer_errors(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_STREAM, 0, 0, 0, 0);
+	assert_true(fd >= 3);
+	int val = 1;
+	long v = (long)&val;
+	for (int len = 3; len >= -1; len--)
+		assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, fd, LXP_SOL_SOCKET,
+					     LXP_SO_SNDBUF, v, len, 0),
+				 -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, fd, LXP_SOL_SOCKET, LXP_SO_SNDBUF, 0, 4,
+				     0),
+			 -LXP_EFAULT);
+	for (val = -1; val <= 0; val++)
+		assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, fd, LXP_SOL_SOCKET,
+					     LXP_SO_SNDBUF, v, 4, 0),
+				 -LXP_EINVAL);
+
+	const lxp_net_ops_t *ops = g_lxp_net_ops;
+	lxp_net_ops_t legacy = *ops;
+	legacy.sock_buffer = NULL;
+	publish_net(&legacy);
+	uint32_t len = 8;
+	long get = lxp_syscall(&p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, LXP_SO_SNDBUF, v,
+			       (long)&len, 0);
+	long set = lxp_syscall(&p, LXP_NR_setsockopt, fd, LXP_SOL_SOCKET, LXP_SO_SNDBUF, v, 4, 0);
+	publish_net(ops);
+	assert_int_equal(get, -LXP_ENOPROTOOPT);
+	assert_int_equal(set, -LXP_ENOPROTOOPT);
+	assert_int_equal(val, 1);
+	assert_int_equal(len, 8);
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
 static void test_net_setsockopt(void **state)
 {
 	(void)state;
@@ -767,6 +852,7 @@ static void test_net_server_accept(void **state)
 	assert_int_equal(sock_type(&p, ls), LXP_SOCK_STREAM);
 	assert_int_equal(sock_type(&p, cfd), LXP_SOCK_STREAM);
 
+	guest_buffer(&p, cfd, LXP_SO_RCVBUF);
 	/* host -> guest over the accepted fd */
 	assert_int_equal((int)send(hc, "ping", 4, 0), 4);
 	char gbuf[16] = {0};
@@ -1065,6 +1151,8 @@ int test_linux_net_run(void)
 		cmocka_unit_test(test_net_so_type),
 		cmocka_unit_test(test_net_getsockopt_lengths),
 		cmocka_unit_test(test_net_setsockopt),
+		cmocka_unit_test(test_net_buffers),
+		cmocka_unit_test(test_net_buffer_errors),
 		cmocka_unit_test(test_net_accept_rejects_blocking_provider),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

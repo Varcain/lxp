@@ -352,6 +352,20 @@ static int p_getpeername(lxp_socket_t s, lxp_sockaddr_t *a)
 	from_sin(&sin, a);
 	return LXP_OK;
 }
+static int p_buffer(lxp_socket_t s, lxp_sock_type_t type, int tx, int *bytes)
+{
+	struct lxp_socket *socket = pool_lookup(s);
+	if (!socket || !bytes || *bytes < 0)
+		return LXP_ERR_INVALID_PARAM;
+	if (type != LXP_SOCK_STREAM && type != LXP_SOCK_DGRAM)
+		return LXP_ERR_NOT_SUPPORTED;
+	int name = tx ? SO_SNDBUF : SO_RCVBUF;
+	socklen_t len = sizeof(*bytes);
+	int r = *bytes ? setsockopt(socket->fd, SOL_SOCKET, name, bytes, len)
+		       : getsockopt(socket->fd, SOL_SOCKET, name, bytes, &len);
+	return r == 0 ? LXP_OK : to_lxp_err(errno);
+}
+
 static int p_get_error(lxp_socket_t s)
 {
 	struct lxp_socket *socket = pool_lookup(s);
@@ -455,6 +469,7 @@ static const lxp_net_ops_t g_posix_net_ops = {
 	.sock_getsockname = p_getsockname,
 	.sock_getpeername = p_getpeername,
 	.sock_get_error = p_get_error,
+	.sock_buffer = p_buffer,
 	.netif_get_addr = nif_get_addr,
 	.netif_get_hwaddr = nif_get_hwaddr,
 	.netif_get_flags = nif_get_flags,

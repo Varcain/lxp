@@ -119,6 +119,11 @@ typedef struct lxp_net_ops {
 	 * truncated. An empty datagram succeeds with *full = 0. src is optional. */
 	int (*sock_recv_dgram)(lxp_socket_t s, void *b, size_t n, size_t *full, lxp_sockaddr_t *src,
 			       int peek);
+
+	/* Optional stream/datagram buffer size in bytes. Zero queries the effective
+	 * size. Positive requests use native tuning or, for fixed/shared budgets,
+	 * succeed unchanged if they fit and return INVALID_PARAM otherwise. */
+	int (*sock_buffer)(lxp_socket_t s, lxp_sock_type_t type, int tx, int *bytes);
 } lxp_net_ops_t;
 
 #ifdef __cplusplus

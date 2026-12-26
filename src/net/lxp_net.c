@@ -523,6 +523,18 @@ long lxp_sock_getpeername(lxp_proc_t *p, int oi, void *uaddr, void *uaddrlen)
 	return copy_sockaddr_out(p, uaddr, uaddrlen, &oa);
 }
 
+static long sock_buffer(struct sock_open *o, int name, int *bytes)
+{
+	if (!g_lxp_net_ops->sock_buffer || o->type == LXP_SOCK_RAW)
+		return -LXP_ENOPROTOOPT;
+	int r = g_lxp_net_ops->sock_buffer(o->sock, o->type, name == LXP_SO_SNDBUF, bytes);
+	if (r == LXP_ERR_NOT_SUPPORTED)
+		return -LXP_ENOPROTOOPT;
+	if (r == LXP_ERR_EOF || (r == LXP_OK && *bytes <= 0))
+		return -LXP_EIO;
+	return lxp_net_errno_from_err(r);
+}
+
 long lxp_sock_getsockopt(lxp_proc_t *p, int oi, int level, int optname, void *uval, void *ulen)
 {
 	struct sock_open *o = open_slot(oi);
@@ -549,8 +561,11 @@ long lxp_sock_getsockopt(lxp_proc_t *p, int oi, int level, int optname, void *uv
 		int se = g_lxp_net_ops->sock_get_error(o->sock);
 		val = (int32_t)(o->connecting ? -connect_errno(se) : -lxp_net_errno_from_err(se));
 	} else {
-		/* Keep iperf3's default buffer queries working until sizes are available. */
-		val = 0;
+		int bytes = 0;
+		long r = sock_buffer(o, optname, &bytes);
+		if (r)
+			return r;
+		val = bytes;
 	}
 	if (n && lxp_copy_to_guest(p, (uintptr_t)uval, &val, n) != 0)
 		return -LXP_EFAULT;
@@ -565,16 +580,27 @@ long lxp_sock_setsockopt(lxp_proc_t *p, int oi, int level, int optname, const vo
 		return -LXP_EBADF;
 	if (len > INT32_MAX)
 		return -LXP_EINVAL;
-	/* Compatibility only. The provider has no setter for these options. */
+	int buffer = level == LXP_SOL_SOCKET &&
+		     (optname == LXP_SO_SNDBUF || optname == LXP_SO_RCVBUF);
+	/* These additional setters are compatibility no-ops. */
 	int supported = (level == LXP_SOL_SOCKET && optname == LXP_SO_REUSEADDR) ||
 			(level == LXP_SOL_SOCKET && optname == LXP_SO_BROADCAST &&
 			 o->type == LXP_SOCK_DGRAM) ||
 			(level == LXP_IPPROTO_TCP && optname == LXP_TCP_NODELAY &&
 			 o->type == LXP_SOCK_STREAM);
-	if (!supported)
+	if (!supported && !buffer)
 		return -LXP_ENOPROTOOPT;
 	if (len < sizeof(int32_t))
 		return -LXP_EINVAL;
+	if (buffer) {
+		int32_t val;
+		if (!uval || lxp_copy_from_guest(p, &val, (uintptr_t)uval, sizeof(val)) != 0)
+			return -LXP_EFAULT;
+		if (val <= 0)
+			return -LXP_EINVAL;
+		int bytes = val;
+		return sock_buffer(o, optname, &bytes);
+	}
 	if (!uval || !lxp_guest_access_ok(p, uval, sizeof(int32_t), 0))
 		return -LXP_EFAULT;
 	return 0;
