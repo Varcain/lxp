@@ -164,11 +164,88 @@ static void test_net_so_type(void **state)
 	assert_int_equal(sock_type(&p, dg), LXP_SOCK_DGRAM);
 
 	int v = -1;
-	uint32_t len = sizeof(v);
-	assert_int_equal(lxp_syscall(&p, LXP_NR_getsockopt, st, LXP_IPPROTO_TCP, LXP_SO_TYPE,
-				     (long)(uintptr_t)&v, (long)(uintptr_t)&len, 0),
+	uint32_t len = 8;
+	for (int i = 0; i < 2; i++) {
+		int level = i ? LXP_SOL_SOCKET : LXP_IPPROTO_TCP;
+		int name = i ? 999 : LXP_SO_TYPE;
+		assert_int_equal(lxp_syscall(&p, LXP_NR_getsockopt, st, level, name, (long)&v,
+					     (long)&len, 0),
+				 -LXP_ENOPROTOOPT);
+		assert_int_equal(v, -1);
+		assert_int_equal(len, 8);
+	}
+
+	lxp_syscall(&p, LXP_NR_close, dg, 0, 0, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, st, 0, 0, 0, 0, 0);
+}
+
+static void test_net_getsockopt_lengths(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_STREAM, 0, 0, 0, 0);
+	assert_true(fd >= 3);
+
+	int type = LXP_SOCK_STREAM;
+	for (uint32_t cap = 0; cap <= 8; cap++) {
+		uint32_t len = cap;
+		uint32_t copied = cap < sizeof(type) ? cap : sizeof(type);
+		unsigned char buf[8], expected[8];
+		memset(buf, 0xa5, sizeof(buf));
+		memset(expected, 0xa5, sizeof(expected));
+		memcpy(expected, &type, copied);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, LXP_SO_TYPE,
+					     cap ? (long)buf : 0, (long)&len, 0),
+				 0);
+		assert_int_equal(len, copied);
+		assert_memory_equal(buf, expected, sizeof(buf));
+	}
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+static void test_net_setsockopt(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long st = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_STREAM, 0, 0, 0, 0);
+	long dg = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_DGRAM, 0, 0, 0, 0);
+	assert_true(st >= 3 && dg >= 3);
+
+	int one = 1;
+	long v = (long)&one;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_SOL_SOCKET, 999, v, 4, 0),
+			 -LXP_ENOPROTOOPT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_SOL_SOCKET, LXP_SO_TYPE, v, 4,
+				     0),
+			 -LXP_ENOPROTOOPT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_IPPROTO_TCP, LXP_TCP_NODELAY, v,
+				     4, 0),
 			 0);
-	assert_int_equal(v, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, dg, LXP_IPPROTO_TCP, LXP_TCP_NODELAY, v,
+				     4, 0),
+			 -LXP_ENOPROTOOPT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, dg, LXP_SOL_SOCKET, LXP_SO_BROADCAST, v,
+				     4, 0),
+			 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_SOL_SOCKET, LXP_SO_BROADCAST, v,
+				     4, 0),
+			 -LXP_ENOPROTOOPT);
+	for (int len = -1; len < 4; len++)
+		assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_SOL_SOCKET,
+					     LXP_SO_REUSEADDR, v, len, 0),
+				 -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_SOL_SOCKET, LXP_SO_REUSEADDR, 0,
+				     4, 0),
+			 -LXP_EFAULT);
+	p.mm->region_hi = (uintptr_t)&one + sizeof(one);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setsockopt, st, LXP_SOL_SOCKET, LXP_SO_REUSEADDR, v,
+				     8, 0),
+			 0);
+	assert_int_equal(one, 1);
 
 	lxp_syscall(&p, LXP_NR_close, dg, 0, 0, 0, 0, 0);
 	lxp_syscall(&p, LXP_NR_close, st, 0, 0, 0, 0, 0);
@@ -258,6 +335,7 @@ static void test_net_open_rejects_blocking_provider(void **state)
  * answers the SYN as a reset. Linux reports ECONNREFUSED, so the guest must see that. */
 static int g_probe_connect_result;
 static int g_probe_error;
+static unsigned g_error_reads;
 
 static int probe_connect(lxp_socket_t socket, const lxp_sockaddr_t *addr, uint64_t timeout_ns)
 {
@@ -280,6 +358,7 @@ static int probe_poll(lxp_socket_t socket, unsigned events, unsigned *revents,
 static int probe_get_error(lxp_socket_t socket)
 {
 	(void)socket;
+	g_error_reads++;
 	return g_probe_error;
 }
 
@@ -318,11 +397,26 @@ static void test_net_connect_reset_is_refused(void **state)
 				     0),
 			 -LXP_EINPROGRESS);
 	int err = 0;
-	uint32_t len = sizeof(err);
+	uint32_t len = UINT32_MAX;
+	g_error_reads = 0;
+	long negative = lxp_syscall(&p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, LXP_SO_ERROR,
+				    (long)&err, (long)&len, 0);
+	publish_net(g_probe_net_ops);
+	assert_int_equal(negative, -LXP_EINVAL);
+	assert_int_equal(len, UINT32_MAX);
+	assert_int_equal(err, 0);
+	assert_int_equal(g_error_reads, 0);
+	publish_net(&probe);
+	len = sizeof(err);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, LXP_SO_ERROR, -1,
+				     (long)&len, 0),
+			 -LXP_EFAULT);
+	assert_int_equal(g_error_reads, 0);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_getsockopt, fd, LXP_SOL_SOCKET, LXP_SO_ERROR,
 				     (long)(uintptr_t)&err, (long)(uintptr_t)&len, 0),
 			 0);
 	assert_int_equal(err, LXP_ECONNREFUSED);
+	assert_int_equal(g_error_reads, 1);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_connect, fd, (long)(uintptr_t)&a, sizeof(a), 0, 0,
 				     0),
 			 -LXP_ECONNREFUSED);
@@ -969,6 +1063,8 @@ int test_linux_net_run(void)
 		cmocka_unit_test(test_net_raw_socket),
 		cmocka_unit_test(test_net_server_accept),
 		cmocka_unit_test(test_net_so_type),
+		cmocka_unit_test(test_net_getsockopt_lengths),
+		cmocka_unit_test(test_net_setsockopt),
 		cmocka_unit_test(test_net_accept_rejects_blocking_provider),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

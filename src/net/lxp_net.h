@@ -58,8 +58,13 @@ extern "C" {
 #define LXP_IPPROTO_TCP 6
 #define LXP_IPPROTO_UDP 17
 #define LXP_SOL_SOCKET 1
+#define LXP_SO_REUSEADDR 2
 #define LXP_SO_TYPE 3
 #define LXP_SO_ERROR 4
+#define LXP_SO_BROADCAST 6
+#define LXP_SO_SNDBUF 7
+#define LXP_SO_RCVBUF 8
+#define LXP_TCP_NODELAY 1
 #define LXP_MSG_PEEK 0x02
 #define LXP_MSG_TRUNC 0x20
 #define LXP_MSG_DONTWAIT 0x40 /**< Per-call non-blocking hint for send/recv. */

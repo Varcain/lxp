@@ -528,23 +528,33 @@ long lxp_sock_getsockopt(lxp_proc_t *p, int oi, int level, int optname, void *uv
 	struct sock_open *o = open_slot(oi);
 	if (!o)
 		return -LXP_EBADF;
+	if (level != LXP_SOL_SOCKET || (optname != LXP_SO_TYPE && optname != LXP_SO_ERROR &&
+					optname != LXP_SO_SNDBUF && optname != LXP_SO_RCVBUF))
+		return -LXP_ENOPROTOOPT;
 	uint32_t cap;
-	if (!uval || !ulen || lxp_guest_get_u32(p, (uintptr_t)ulen, &cap) != 0)
+	if (!ulen || lxp_guest_get_u32(p, (uintptr_t)ulen, &cap) != 0)
 		return -LXP_EFAULT;
-	int val = 0;
-	if (level == LXP_SOL_SOCKET && optname == LXP_SO_TYPE) {
-		val = o->type; /* the socket(2) type without SOCK_NONBLOCK / SOCK_CLOEXEC */
-	} else if (level == LXP_SOL_SOCKET && optname == LXP_SO_ERROR) {
+	if (cap > INT32_MAX)
+		return -LXP_EINVAL;
+
+	/* Check both outputs first. Reading SO_ERROR can clear it in the provider. */
+	int32_t val;
+	uint32_t n = cap < sizeof(val) ? cap : sizeof(val);
+	if (!lxp_guest_access_ok(p, ulen, sizeof(cap), 1) ||
+	    (n && (!uval || !lxp_guest_access_ok(p, uval, n, 1))))
+		return -LXP_EFAULT;
+	if (optname == LXP_SO_TYPE) {
+		val = o->type;
+	} else if (optname == LXP_SO_ERROR) {
 		int se = g_lxp_net_ops->sock_get_error(o->sock);
-		/* A non-blocking connect learns its result here. */
-		val = (int)(o->connecting ? -connect_errno(se)
-					  : -lxp_net_errno_from_err(se)); /* positive errno, or 0 */
+		val = (int32_t)(o->connecting ? -connect_errno(se) : -lxp_net_errno_from_err(se));
+	} else {
+		/* Keep iperf3's default buffer queries working until sizes are available. */
+		val = 0;
 	}
-	/* Other accepted options report their emulated zero value. */
-	uint32_t n = cap < sizeof(int) ? cap : (uint32_t)sizeof(int);
-	if (lxp_copy_to_guest(p, (uintptr_t)uval, &val, n) != 0)
+	if (n && lxp_copy_to_guest(p, (uintptr_t)uval, &val, n) != 0)
 		return -LXP_EFAULT;
-	return lxp_guest_put_u32(p, (uintptr_t)ulen, (uint32_t)sizeof(int));
+	return lxp_guest_put_u32(p, (uintptr_t)ulen, n);
 }
 
 long lxp_sock_setsockopt(lxp_proc_t *p, int oi, int level, int optname, const void *uval,
@@ -553,13 +563,20 @@ long lxp_sock_setsockopt(lxp_proc_t *p, int oi, int level, int optname, const vo
 	struct sock_open *o = open_slot(oi);
 	if (!o)
 		return -LXP_EBADF;
-	(void)level;
-	(void)optname;
-	if (len && (!uval || !lxp_guest_access_ok(p, uval, len, 0)))
+	if (len > INT32_MAX)
+		return -LXP_EINVAL;
+	/* Compatibility only. The provider has no setter for these options. */
+	int supported = (level == LXP_SOL_SOCKET && optname == LXP_SO_REUSEADDR) ||
+			(level == LXP_SOL_SOCKET && optname == LXP_SO_BROADCAST &&
+			 o->type == LXP_SOCK_DGRAM) ||
+			(level == LXP_IPPROTO_TCP && optname == LXP_TCP_NODELAY &&
+			 o->type == LXP_SOCK_STREAM);
+	if (!supported)
+		return -LXP_ENOPROTOOPT;
+	if (len < sizeof(int32_t))
+		return -LXP_EINVAL;
+	if (!uval || !lxp_guest_access_ok(p, uval, sizeof(int32_t), 0))
 		return -LXP_EFAULT;
-	/* Accept-and-ignore: the socket is driven non-blocking with coordinator
-	 * park/retry, so SO_RCVTIMEO / SO_REUSEADDR / TCP_NODELAY are emulated
-	 * no-ops here. */
 	return 0;
 }
 
