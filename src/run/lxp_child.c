@@ -132,6 +132,9 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	}
 	if (child_event_notifies(parent, event))
 		lxp_signal_latch(parent, event->notify);
+	/* After exec, a child may no longer match a parked __WCLONE wait. */
+	if (event->kind == LXP_CHILD_EXITED)
+		child_waiters_echild(ppid);
 	return 0;
 }
 

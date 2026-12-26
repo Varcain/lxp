@@ -1278,9 +1278,13 @@ static void test_reap_specific_pid_not_woken(void **state)
 {
 	(void)state;
 	int status = -1;
-	lxp_deferred_slot_reassign(0);
-	g_lxp_rt.slots[0].proc.alive = 1;
-	g_lxp_rt.slots[0].proc.pid = 1;
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *child = &g_lxp_rt.slots[1].proc;
+	child->pid = 9;
+	child->group->tgid = 9;
+	child->group->ppid = 1;
+	child->group->exit_signal = LXP_SIGCHLD;
 	g_lxp_rt.slots[0].proc.group->live_children = 2;
 	set_child_wait(&g_lxp_rt.slots[0].proc, 9, 0, &status);
 
@@ -1745,6 +1749,36 @@ static void test_blocked_wait_ignores_clone_child_exit(void **state)
 	assert_int_equal(status, 2 << 8);
 }
 
+/* After child 20 execs, clone child 21 still serves an any-clone wait but not
+ * the other thread's wait for 20. */
+static void test_clone_waiters_after_child_exec(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int thread = clone_thread_like(0, LXP_CLONE_THREAD, 11);
+	int child = clone_thread_like(0, 0, 20);
+	int sibling = clone_thread_like(0, 0, 21);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *peer = &g_lxp_rt.slots[thread].proc;
+	int resumes = g_mock.resume_calls;
+	set_child_wait(parent, -1, LXP_WCLONE, NULL);
+	set_child_wait(peer, 20, LXP_WCLONE, NULL);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(thread), LXP_OK);
+
+	g_lxp_rt.slots[child].proc.group->exit_signal = LXP_SIGCHLD;
+	exit_slot(child, 1);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_CHILD);
+	assert_int_equal(peer->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_calls, resumes + 1);
+	assert_int_equal(g_mock.resume_sidx, thread);
+	assert_int_equal(g_mock.resume_r0, -LXP_ECHILD);
+	assert_int_equal(wait_nohang(peer, 20, 0), 20);
+	exit_slot(sibling, 2);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, 21);
+}
+
 /* A parent ignoring SIGCHLD leaves no zombies, so it forks past the child budget (BusyBox
  * httpd); a clone child, with another exit signal, still leaves its record unless the
  * parent exec'd since, which makes it signal SIGCHLD. */
@@ -2198,6 +2232,9 @@ static void test_exec_resets_exit_signal(void **state)
 	child->group->ppid = parent->group->tgid;
 	child->group->exit_signal = 33;
 	parent->group->live_children = 1;
+	assert_int_equal(lxp_syscall(parent, LXP_NR_wait4, -1, 0, LXP_WCLONE, 0, 0, 0), 0);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_CHILD);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
 	uint8_t image[128];
 	size_t image_size = build_coord_fdpic(image);
 
@@ -2209,14 +2246,21 @@ static void test_exec_resets_exit_signal(void **state)
 	g_lxp_lifecycle_failpoint = LXP_FAIL_EXEC_COMMITTED;
 	assert_true(lxp_exec_txn_commit(&tx) < 0);
 	assert_int_equal(tx.saved_group->exit_signal, LXP_SIGCHLD);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_CHILD);
 	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
 
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, -LXP_ECHILD);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(parent->group->live_children, 0);
 	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
 	assert_false(parent->pending_sigs & lxp_sig_bit(33));
 	assert_int_equal(parent->group->child_count, 1);
 	assert_int_equal(parent->group->child_status[0], 127 << 8);
-	int pid = parent->group->child_pid[0];
-	assert_int_equal(wait_nohang(parent, -1, 0), pid); /* no longer a clone child */
+	assert_int_equal(wait_nohang(parent, -1, LXP_WCLONE), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(parent, -1, 0), 2);
+	assert_int_equal(wait_nohang(parent, -1, 0), -LXP_ECHILD);
 }
 
 /* exec keeps ignored signals ignored (SIGHUP for nohup, SIGCHLD too) and resets
@@ -3287,6 +3331,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_wait_selects_clone_children, reset_state),
 		cmocka_unit_test_setup(test_wait_reaps_clone_zombie_only_with_wclone, reset_state),
 		cmocka_unit_test_setup(test_blocked_wait_ignores_clone_child_exit, reset_state),
+		cmocka_unit_test_setup(test_clone_waiters_after_child_exec, reset_state),
 		cmocka_unit_test_setup(test_ignored_sigchld_leaves_no_zombies, reset_state),
 		cmocka_unit_test_setup(test_ignored_sigchld_wait_ends_in_echild, reset_state),
 		cmocka_unit_test_setup(test_nocldwait_leaves_no_zombie_but_signals, reset_state),
