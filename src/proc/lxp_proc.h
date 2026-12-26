@@ -116,7 +116,7 @@ typedef struct lxp_fs_context {
 	char cwd[LXP_PATH_MAX];
 } lxp_fs_context_t;
 
-/** Refcounted signal dispositions shared by CLONE_SIGHAND. Signal masks and
+/** Refcounted signal dispositions shared by CLONE_SIGHAND. Blocked masks and
  * pending signals remain task-local in @ref lxp_proc. */
 typedef struct lxp_sighand {
 	uint16_t refs;
@@ -125,6 +125,7 @@ typedef struct lxp_sighand {
 	/** SIGCHLD has SA_NOCLDSTOP: a child's stop or continue sends no SIGCHLD. */
 	uint8_t nocldstop;
 	uintptr_t handler[LXP_NSIG];
+	uint64_t mask[LXP_NSIG]; /**< Additional signals blocked during each handler. */
 	uintptr_t restorer;
 	/** Signals whose handler has SA_RESTART, as lxp_sig_bit() masks. */
 	uint64_t restart;

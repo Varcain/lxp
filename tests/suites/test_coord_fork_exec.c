@@ -2042,7 +2042,7 @@ static void test_nocldstop_silences_stop_and_continue(void **state)
 	for (int i = 0; i < 2; i++) {
 		act[0] = handler[i];
 		act[1] = flags[i];
-		act[2] = 0;
+		act[2] = act[3] = act[4] = 0;
 		assert_int_equal(lxp_syscall(shell, LXP_NR_rt_sigaction, LXP_SIGCHLD,
 					     (long)(uintptr_t)act, 0, 8, 0, 0),
 				 0);
@@ -2311,6 +2311,8 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *old = &g_lxp_rt.slots[0].proc;
 	old->sighand->handler[sighup] = LXP_SIG_IGN;
+	old->sighand->mask[sighup] = lxp_sig_bit(64);
+	old->sighand->mask[LXP_SIGINT] = lxp_sig_bit(LXP_SIGUSR2);
 	old->sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
 	old->sighand->handler[LXP_SIGINT] = 0x1001;
 	old->sighand->restorer = 0x2001;
@@ -2341,6 +2343,8 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	assert_int_equal(proc->native_cpu_us, 0);
 	assert_int_equal(proc->mm->cpu_us, 300);
 	assert_int_equal(lxp_sig_handler_get(proc, sighup), LXP_SIG_IGN);
+	assert_int_equal(proc->sighand->mask[sighup], 0);
+	assert_int_equal(proc->sighand->mask[LXP_SIGINT], 0);
 	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGCHLD), LXP_SIG_IGN);
 	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGINT), LXP_SIG_DFL);
 	assert_int_equal(lxp_sig_restorer_get(proc), 0);

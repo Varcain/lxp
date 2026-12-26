@@ -290,14 +290,14 @@ static void test_lnx_init_stubs(void **state)
 	assert_int_equal(lxp_syscall(&p, LXP_NR_prctl, 0, 0, 0, 0, 0, 0), 0);
 	/* rt_sigaction records the per-signal disposition (sa_handler@0, sa_restorer@8)
 	 * for the engine seam to deliver; the old disposition is reported via oact. */
-	uint32_t act[4] = {0x1234, 0, 0x5678, 0}, oact[4] = {0xff, 0, 0xff, 0};
+	uint32_t act[5] = {0x1234, 0, 0x5678, 0}, oact[5] = {0xff, 0, 0xff, 0};
 	assert_int_equal(lxp_syscall(&p, LXP_NR_rt_sigaction, LXP_SIGINT, (long)(uintptr_t)act,
-				     (long)(uintptr_t)oact, 0, 0, 0),
+				     (long)(uintptr_t)oact, 8, 0, 0),
 			 0);
 	assert_int_equal((uint32_t)p.sighand->handler[LXP_SIGINT], 0x1234);
 	assert_int_equal((uint32_t)p.sighand->restorer, 0x5678);
 	assert_int_equal(oact[0], LXP_SIG_DFL); /* was unset (default) */
-	assert_int_equal(lxp_syscall(&p, LXP_NR_rt_sigaction, 99, (long)(uintptr_t)act, 0, 0, 0, 0),
+	assert_int_equal(lxp_syscall(&p, LXP_NR_rt_sigaction, 99, (long)(uintptr_t)act, 0, 8, 0, 0),
 			 -LXP_EINVAL);
 	/* getcwd writes "/" and returns its length incl. NUL; -ERANGE if too small. */
 	char cwd[8] = {0};
@@ -923,6 +923,8 @@ static void test_clone_resource_sharing_flags(void **state)
 	assert_ptr_equal(shared.sighand, parent.sighand);
 	strcpy(shared.fs_context->cwd, "/shared");
 	shared.sighand->handler[sig] = 0x5678;
+	shared.sighand->mask[sig] = lxp_sig_bit(64);
+	assert_int_equal(parent.sighand->mask[sig], lxp_sig_bit(64));
 	assert_string_equal(parent.fs_context->cwd, "/shared");
 	assert_int_equal(parent.sighand->handler[sig], 0x5678);
 	assert_int_equal(lxp_fd_close(&shared, 0), 0);
@@ -941,6 +943,9 @@ static void test_clone_resource_sharing_flags(void **state)
 	assert_ptr_not_equal(copied.sighand, parent.sighand);
 	strcpy(copied.fs_context->cwd, "/private");
 	copied.sighand->handler[sig] = 0x9abc;
+	assert_int_equal(copied.sighand->mask[sig], lxp_sig_bit(64));
+	copied.sighand->mask[sig] = 0;
+	assert_int_equal(parent.sighand->mask[sig], lxp_sig_bit(64));
 	assert_string_equal(parent.fs_context->cwd, "/shared");
 	assert_int_equal(parent.sighand->handler[sig], 0x5678);
 	assert_int_equal(lxp_fd_close(&copied, 1), 0);

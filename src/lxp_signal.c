@@ -70,9 +70,8 @@ struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig, uint32_t sp)
 	} else {
 		sv->saved_mask = proc->sig_blocked;
 	}
-	/* POSIX blocks the delivered signal while its handler runs. Other
-	 * unblocked signals remain eligible and therefore may occupy the next frame. */
-	proc->sig_blocked |= lxp_sig_bit(sig);
+	/* Extend the active mask, which may be a temporary wait mask. */
+	proc->sig_blocked |= proc->sighand->mask[sig] | lxp_sig_bit(sig);
 	return sv;
 }
 

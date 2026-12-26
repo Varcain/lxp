@@ -1676,64 +1676,88 @@ static void test_conf_signal(void **state)
 	CONF_BEGIN(fx, p, NULL, 0);
 
 	/* rt_sigaction records a handler + restorer and reports the old ones back. */
-	uint32_t *act = lxp_conf_alloc(fx, 3 * sizeof(uint32_t));
+	uint32_t *act = lxp_conf_alloc(fx, 5 * sizeof(uint32_t));
 	act[0] = 0xdeadbeef; /* sa_handler */
 	act[2] = 0xcafef00d; /* sa_restorer */
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, (long)(uintptr_t)act, 0, 0, 0, 0),
+	act[3] = lxp_sig_bit(LXP_SIGUSR2) | lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP);
+	act[4] = 0x80000000u;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, (long)(uintptr_t)act, 0, 8, 0, 0),
 			 0);
 	assert_int_equal(p.sighand->handler[LXP_SIGINT], 0xdeadbeef);
 	assert_int_equal(p.sighand->restorer, 0xcafef00d);
-	uint32_t *oact = lxp_conf_alloc(fx, 3 * sizeof(uint32_t));
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, 0, (long)(uintptr_t)oact, 0, 0, 0),
+	uint32_t *oact = lxp_conf_alloc(fx, 5 * sizeof(uint32_t));
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, 0, (long)(uintptr_t)oact, 8, 0, 0),
 			 0);
 	assert_int_equal(oact[0], 0xdeadbeef);
+	assert_int_equal(oact[3], lxp_sig_bit(LXP_SIGUSR2));
+	assert_int_equal(oact[4], 0x80000000u);
+
+	/* Reject a short action in either direction without changing either side. */
+	long tail = (long)(p.mm->region_hi - 16);
+	uint32_t *short_act = (uint32_t *)(uintptr_t)tail;
+	short_act[0] = 0xaaaa;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, tail, 0, 8, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, 0, 0, 4, 0, 0), -LXP_EINVAL);
+
 	/* One struct as both the new and the old action (legal): the new one is read
 	 * before the old one is written back into it. */
 	act[0] = 0x12345678;
 	act[2] = 0x9abcdef0;
+	act[3] = act[4] = 0;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, (long)(uintptr_t)act, tail, 8, 0,
+			    0),
+			 -LXP_EFAULT);
+	assert_int_equal(short_act[0], 0xaaaa);
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, (long)(uintptr_t)act,
-			    (long)(uintptr_t)act, 0, 0, 0),
+			    (long)(uintptr_t)act, 8, 0, 0),
 			 0);
 	assert_int_equal(p.sighand->handler[LXP_SIGINT], 0x12345678);
 	assert_int_equal(p.sighand->restorer, 0x9abcdef0);
 	assert_int_equal(act[0], 0xdeadbeef);
 	assert_int_equal(act[2], 0xcafef00d);
+	assert_int_equal(act[3], lxp_sig_bit(LXP_SIGUSR2));
+	assert_int_equal(act[4], 0x80000000u);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGINT, 0, (long)(uintptr_t)oact, 8, 0, 0),
+			 0);
+	assert_int_equal(oact[3], 0);
+	assert_int_equal(oact[4], 0);
 	/* sa_flags: SA_RESTART is kept per signal and reported back, with SA_RESTORER while a
 	 * restorer is registered. */
 	act[0] = 0x1234;
 	act[1] = LXP_SA_RESTART | LXP_SA_RESTORER;
 	act[2] = 0x5678;
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act, 0, 0, 0, 0),
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act, 0, 8, 0, 0),
 			 0);
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 0, 0, 0),
-			 0);
+	assert_int_equal(
+		SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 8, 0, 0), 0);
 	assert_int_equal(oact[1], LXP_SA_RESTART | LXP_SA_RESTORER);
 	act[1] = LXP_SA_RESTORER;
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act,
-			    (long)(uintptr_t)oact, 0, 0, 0),
+			    (long)(uintptr_t)oact, 8, 0, 0),
 			 0);
 	assert_int_equal(oact[1], LXP_SA_RESTART | LXP_SA_RESTORER);
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 0, 0, 0),
-			 0);
+	assert_int_equal(
+		SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 8, 0, 0), 0);
 	assert_int_equal(oact[1], LXP_SA_RESTORER);
 	/* SIGCHLD keeps SA_NOCLDWAIT and SA_NOCLDSTOP too; another signal neither reports nor clears it. */
 	act[1] = LXP_SA_NOCLDWAIT | LXP_SA_NOCLDSTOP;
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act, 0, 0, 0, 0),
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act, 0, 8, 0, 0),
 			 0);
 	act[1] = 0;
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, (long)(uintptr_t)act,
-			    (long)(uintptr_t)oact, 0, 0, 0),
+			    (long)(uintptr_t)oact, 8, 0, 0),
 			 0);
 	assert_false(oact[1] & (LXP_SA_NOCLDWAIT | LXP_SA_NOCLDSTOP));
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, (long)(uintptr_t)act,
-			    (long)(uintptr_t)oact, 0, 0, 0),
+			    (long)(uintptr_t)oact, 8, 0, 0),
 			 0);
 	assert_int_equal(oact[1], LXP_SA_NOCLDWAIT | LXP_SA_NOCLDSTOP | LXP_SA_RESTORER);
 	assert_int_equal(
-		SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 0, 0, 0), 0);
+		SC(&p, LXP_NR_rt_sigaction, LXP_SIGCHLD, 0, (long)(uintptr_t)oact, 8, 0, 0), 0);
 	assert_int_equal(oact[1], LXP_SA_RESTORER);
 	/* an out-of-range signal is -EINVAL. */
-	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_NSIG, (long)(uintptr_t)act, 0, 0, 0, 0),
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_NSIG, (long)(uintptr_t)act, 0, 8, 0, 0),
 			 -LXP_EINVAL);
 
 	assert_int_equal(SC(&p, LXP_NR_rt_sigprocmask, 0, 0, 0, 0, 0, 0), 0);

@@ -81,7 +81,7 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 168 | poll | implemented |  |
 | 172 | prctl | benign-stub | accepted (inert) |
 | 173 | rt_sigreturn | run-loop-handled | restores the pre-signal frame |
-| 174 | rt_sigaction | implemented | records the per-signal disposition, SA_RESTART and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP |
+| 174 | rt_sigaction | implemented | records the per-signal disposition, sa_mask, SA_RESTART and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP |
 | 175 | rt_sigprocmask | implemented | maintains the per-proc blocked mask; honored at delivery |
 | 179 | rt_sigsuspend | implemented | LinuxThreads suspend(): parks, returns -EINTR |
 | 180 | pread64 | implemented |  |

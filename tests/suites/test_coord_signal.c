@@ -1613,7 +1613,45 @@ static lxp_proc_t *catching_task(int sig)
 	return proc;
 }
 
+static void test_action_mask_during_nested_delivery(void **state)
+{
+	(void)state;
+	lxp_proc_t *p = catching_task(LXP_SIGUSR2);
+	p->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	p->mm->region_hi = p->mm->region_lo + sizeof(g_mock_regions[0]);
+	uint32_t *act = (uint32_t *)(void *)g_mock_regions[0];
+	act[0] = 0x1234;
+	act[1] = 0;
+	act[2] = 0x5678;
+	act[3] = lxp_sig_bit(LXP_SIGUSR2);
+	act[4] = 0x80000000u;
+	assert_int_equal(
+		lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGUSR1, (uintptr_t)act, 0, 8, 0, 0), 0);
+	p->sighand->handler[LXP_SIGINT] = 0x2345;
+	p->sig_blocked = lxp_sig_bit(LXP_SIGALRM);
+	uint64_t outer = p->sig_blocked | lxp_sig_bit(LXP_SIGUSR1) | lxp_sig_bit(LXP_SIGUSR2) |
+			 lxp_sig_bit(64);
+	struct lxp_frame f = {0};
+	f.r[13] = 0x20001000;
+	lxp_deliver_signal(&f, p, LXP_SIGUSR1, 0);
+	assert_int_equal(p->sig_blocked, outer);
+	f.r[13] -= 256;
+	lxp_deliver_signal(&f, p, LXP_SIGUSR2, 0);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal(p->pending_sigs, lxp_sig_bit(LXP_SIGUSR2));
+	lxp_deliver_signal(&f, p, LXP_SIGINT, 0);
+	assert_int_equal(p->sig_blocked, outer | lxp_sig_bit(LXP_SIGINT));
+	lxp_sig_restore(&f, p);
+	assert_int_equal(p->sig_blocked, outer);
+	assert_int_equal(lxp_pending_deliverable(p), 0);
+	f.r[13] += 256;
+	lxp_sig_restore(&f, p);
+	assert_int_equal(p->sig_blocked, lxp_sig_bit(LXP_SIGALRM));
+	assert_int_equal(lxp_pending_deliverable(p), LXP_SIGUSR2);
+}
+
 struct poll_args {
+	uint32_t act[5];
 	uint64_t mask;
 	uint32_t pair[2];
 	int64_t timeout[2];
@@ -1675,7 +1713,13 @@ static void test_poll_mask_exposes_pending_signal(void **state)
 			a->fd = (lxp_pollfd){fd, LXP_POLLIN, 0};
 			a->readfds = 1u << fd;
 			a->mask = lxp_sig_bit(64) | lxp_sig_bit(LXP_SIGUSR1);
-			p->sighand->restart = lxp_sig_bit(RESTART_SIG);
+			a->act[0] = 0x1234;
+			a->act[1] = LXP_SA_RESTART;
+			a->act[2] = 0x5678;
+			a->act[3] = lxp_sig_bit(LXP_SIGUSR2);
+			assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, RESTART_SIG,
+						     (uintptr_t)a->act, 0, 8, 0, 0),
+					 0);
 			uint64_t old = lxp_sig_bit(RESTART_SIG) | lxp_sig_bit(LXP_SIGCHLD);
 			p->sig_blocked = old;
 			if (!later)
@@ -1693,8 +1737,9 @@ static void test_poll_mask_exposes_pending_signal(void **state)
 				for (int i = 0; i < 2 && !g_mock.resume_calls; i++)
 					(void)lxp_scan_blocked(UINT64_MAX);
 				assert_int_equal(g_mock.resume_r0, RESTART_SIG);
-				assert_int_equal(p->sig_blocked,
-						 a->mask | lxp_sig_bit(RESTART_SIG));
+				assert_int_equal(p->sig_blocked, a->mask |
+									 lxp_sig_bit(RESTART_SIG) |
+									 lxp_sig_bit(LXP_SIGUSR2));
 				struct lxp_frame f = {0};
 				lxp_sig_restore(&f, p);
 				assert_int_equal((int32_t)f.r[0], -LXP_EINTR);
@@ -1975,7 +2020,8 @@ static void test_sigaction_refuses_sigkill_and_sigstop(void **state)
 	p->mm->region_lo = (uintptr_t)g_mock_regions[0];
 	p->mm->region_hi = (uintptr_t)g_mock_regions[0] + sizeof(g_mock_regions[0]);
 	uint32_t *act = (uint32_t *)(void *)g_mock_regions[0];
-	uint32_t *oact = act + 4;
+	uint32_t *oact = act + 5;
+	act[3] = act[4] = 0;
 	p->sighand->restorer = 0x9999u;
 
 	const int sigs[] = {LXP_SIGKILL, LXP_SIGSTOP, LXP_SIGKILL};
@@ -1986,27 +2032,27 @@ static void test_sigaction_refuses_sigkill_and_sigstop(void **state)
 		act[2] = 0x5678u;
 		oact[0] = 0xffu;
 		assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, sigs[i], (long)(uintptr_t)act,
-					     (long)(uintptr_t)oact, 0, 0, 0),
+					     (long)(uintptr_t)oact, 8, 0, 0),
 				 -LXP_EINVAL);
 		assert_int_equal(p->sighand->handler[sigs[i]], LXP_SIG_DFL);
 		assert_int_equal(p->sighand->restorer, 0x9999u);
 		assert_false(p->sighand->restart & lxp_sig_bit(sigs[i]));
 		assert_int_equal(oact[0], 0xffu); /* not written on failure */
 		assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, sigs[i], 0,
-					     (long)(uintptr_t)oact, 0, 0, 0),
+					     (long)(uintptr_t)oact, 8, 0, 0),
 				 0);
 		assert_int_equal(oact[0], LXP_SIG_DFL);
 	}
 
 	/* As on Linux: a bad act faults first, and the refusal precedes a bad oact. */
-	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGKILL, 0x10, 0, 0, 0, 0),
+	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGKILL, 0x10, 0, 8, 0, 0),
 			 -LXP_EFAULT);
 	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGKILL, (long)(uintptr_t)act,
-				     0x10, 0, 0, 0),
+				     0x10, 8, 0, 0),
 			 -LXP_EINVAL);
 	act[0] = 0x1234u; /* an ordinary signal still installs */
 	assert_int_equal(lxp_syscall(p, LXP_NR_rt_sigaction, LXP_SIGTERM, (long)(uintptr_t)act, 0,
-				     0, 0, 0),
+				     8, 0, 0),
 			 0);
 	assert_int_equal(p->sighand->handler[LXP_SIGTERM], 0x1234u);
 }
@@ -2117,6 +2163,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_at_boundary, reset_state),
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_in_wait, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_action_mask_during_nested_delivery, reset_state),
 		cmocka_unit_test_setup(test_poll_mask_exposes_pending_signal, reset_state),
 		cmocka_unit_test_setup(test_poll_mask_restored_on_completion, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_waits_past_an_ignored_signal, reset_state),

@@ -14,32 +14,37 @@
 long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 {
 	/* Record the per-signal disposition; the engine seam delivers it.
-	 * struct sigaction: sa_handler@0, sa_flags@4, sa_restorer@8. */
+	 * struct sigaction: sa_handler@0, sa_flags@4, sa_restorer@8, sa_mask@12. */
 	int sig = (int)a[0];
-	if (sig < 1 || sig >= LXP_NSIG)
+	if (sig < 1 || sig >= LXP_NSIG || a[3] != 8)
 		return -LXP_EINVAL;
 	uintptr_t uact = (uintptr_t)a[1], uoact = (uintptr_t)a[2];
 	/* Read the new action before writing the old one: the guest may pass one struct
 	 * as both. */
-	uint32_t act[3];
+	uint32_t act[5];
 	if (uact && lxp_copy_from_guest(proc, act, uact, sizeof(act)) != 0)
 		return -LXP_EFAULT;
 	/* As on Linux, SIGKILL and SIGSTOP keep their default action; only reading it is allowed. */
 	if (uact && (sig == LXP_SIGKILL || sig == LXP_SIGSTOP))
 		return -LXP_EINVAL;
-	if (uoact && !lxp_guest_access_ok(proc, (void *)uoact, sizeof(act), 1))
-		return -LXP_EFAULT;
-	uint32_t oflags = (lxp_sig_restarts(proc, sig) ? LXP_SA_RESTART : 0u) |
-			  (lxp_sig_restorer_get(proc) ? LXP_SA_RESTORER : 0u) |
-			  (sig == LXP_SIGCHLD && lxp_sig_nocldwait(proc) ? LXP_SA_NOCLDWAIT : 0u) |
-			  (sig == LXP_SIGCHLD && lxp_sig_nocldstop(proc) ? LXP_SA_NOCLDSTOP : 0u);
-	if (uoact &&
-	    (lxp_guest_put_u32(proc, uoact, (uint32_t)lxp_sig_handler_get(proc, sig)) != 0 ||
-	     lxp_guest_put_u32(proc, uoact + 4, oflags) != 0 ||
-	     lxp_guest_put_u32(proc, uoact + 8, (uint32_t)lxp_sig_restorer_get(proc)) != 0))
-		return -LXP_EFAULT;
+	if (uoact) {
+		uint32_t oflags =
+			(lxp_sig_restarts(proc, sig) ? LXP_SA_RESTART : 0u) |
+			(lxp_sig_restorer_get(proc) ? LXP_SA_RESTORER : 0u) |
+			(sig == LXP_SIGCHLD && lxp_sig_nocldwait(proc) ? LXP_SA_NOCLDWAIT : 0u) |
+			(sig == LXP_SIGCHLD && lxp_sig_nocldstop(proc) ? LXP_SA_NOCLDSTOP : 0u);
+		uint64_t mask = proc->sighand->mask[sig];
+		const uint32_t old[5] = {(uint32_t)lxp_sig_handler_get(proc, sig), oflags,
+					 (uint32_t)lxp_sig_restorer_get(proc), (uint32_t)mask,
+					 (uint32_t)(mask >> 32)};
+		if (lxp_copy_to_guest(proc, uoact, old, sizeof(old)) != 0)
+			return -LXP_EFAULT;
+	}
 	if (uact) {
 		proc->sighand->handler[sig] = act[0];
+		uint64_t mask = act[3] | ((uint64_t)act[4] << 32);
+		proc->sighand->mask[sig] = mask &
+					   ~(lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP));
 		proc->sighand->restorer = act[2];
 		if (act[1] & LXP_SA_RESTART)
 			proc->sighand->restart |= lxp_sig_bit(sig);
