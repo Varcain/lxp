@@ -125,6 +125,8 @@ static void test_child_constructors_cover_clone_flag_matrix(void **state)
 
 	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
 	prepare_child_test_parent(parent);
+	parent->native_cpu_us = 500;
+	parent->mm->cpu_us = 800;
 	unsigned valid_cases = 0;
 	for (unsigned mask = 0; mask < (1u << 5); mask++) {
 		uint32_t flags = 0;
@@ -150,6 +152,8 @@ static void test_child_constructors_cover_clone_flag_matrix(void **state)
 				 : lxp_proc_init_process_child(&child, parent, flags, child_pid);
 		assert_int_equal(rc, 0);
 		assert_child_local_state(&child, child_pid);
+		assert_int_equal(child.native_cpu_us, 0);
+		assert_int_equal(child.mm->cpu_us, flags & LXP_CLONE_VM ? 800 : 0);
 		assert_int_equal(child.mm == parent->mm, (flags & LXP_CLONE_VM) != 0);
 		assert_int_equal(child.files == parent->files, (flags & LXP_CLONE_FILES) != 0);
 		assert_int_equal(child.fs_context == parent->fs_context,
@@ -1464,6 +1468,61 @@ static void test_clone_refreshes_full_snapshot(void **state)
 	check_clone_snapshot(1);
 }
 
+static struct lxp_thread_info cpu_rows[2];
+static int cpu_list_result;
+
+static int cpu_list(struct lxp_thread_info *out, size_t max, size_t *n)
+{
+	assert_true(max >= 2);
+	memcpy(out, cpu_rows, sizeof(cpu_rows));
+	*n = 2;
+	return cpu_list_result;
+}
+
+static void test_shared_cpu_usage(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int child = clone_thread_like(0, LXP_SIGCHLD, 20);
+	lxp_mm_t *mm = g_lxp_rt.slots[0].proc.mm;
+	static lxp_os_ops_t ops;
+	ops = g_mock_eng;
+	ops.services.thread_list = cpu_list;
+	lxp_os_publish(&ops);
+	cpu_rows[0] = (struct lxp_thread_info){.lxp_slot = 0, .state_times.running_us = 900};
+	cpu_rows[1] = (struct lxp_thread_info){.lxp_slot = child,
+					       .valid_fields = LXP_THREAD_INFO_VALID_RUNNING_TIME,
+					       .state_times.running_us = 200};
+	cpu_list_result = LXP_ERR_QUEUE_FULL;
+	g_mock.abort_fail_slot = child;
+	g_mock.abort_failures = 4;
+	lxp_coordinator_exit_slot(child, 0, 0, 0, 0);
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_int_equal(mm->cpu_us, 200);
+	cpu_rows[0].valid_fields = LXP_THREAD_INFO_VALID_RUNNING_TIME;
+	cpu_rows[0].state_times.running_us = 100;
+	cpu_list_result = LXP_OK;
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_int_equal(mm->cpu_us, 300);
+	cpu_rows[1].state_times.running_us = 0;
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_int_equal(mm->cpu_us, 300);
+	cpu_list_result = LXP_ERR_NOT_SUPPORTED;
+	cpu_rows[1].state_times.running_us = 999;
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_int_equal(mm->cpu_us, 300);
+	cpu_list_result = LXP_OK;
+	cpu_rows[1].state_times.running_us = 250;
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_int_equal(mm->cpu_us, 350);
+
+	assert_int_equal(clone_thread_like(0, LXP_SIGCHLD, 21), child);
+	cpu_rows[1].state_times.running_us = 30;
+	lxp_coordinator_exit_slot(child, 0, 0, 0, 0);
+	(void)lxp_handle_primary_event(child, LXP_EV_EXIT, NULL);
+	assert_int_equal(mm->cpu_us, 380);
+}
+
 static void test_exit_updates_snapshot_after_abort_succeeds(void **state)
 {
 	(void)state;
@@ -2177,6 +2236,8 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	old->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
 	old->pending_sigs = lxp_sig_bit(LXP_SIGUSR1);
 	old->continued = 1;
+	old->native_cpu_us = 100;
+	old->mm->cpu_us = 300;
 	uint8_t image[128];
 
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
@@ -2195,6 +2256,8 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	lxp_exec_txn_adopt_old_resources(&tx);
 
 	const lxp_proc_t *proc = &tx.image.proc;
+	assert_int_equal(proc->native_cpu_us, 0);
+	assert_int_equal(proc->mm->cpu_us, 300);
 	assert_int_equal(lxp_sig_handler_get(proc, sighup), LXP_SIG_IGN);
 	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGCHLD), LXP_SIG_IGN);
 	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGINT), LXP_SIG_DFL);
@@ -3268,6 +3331,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_exec_reports_a_full_class, reset_state),
 		cmocka_unit_test_setup(test_clone_updates_snapshot, reset_state),
 		cmocka_unit_test_setup(test_clone_refreshes_full_snapshot, reset_state),
+		cmocka_unit_test_setup(test_shared_cpu_usage, reset_state),
 		cmocka_unit_test_setup(test_exit_updates_snapshot_after_abort_succeeds,
 				       reset_state),
 		cmocka_unit_test_setup(test_refused_exec_keeps_the_caller_intact, reset_state),

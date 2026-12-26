@@ -138,6 +138,7 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_getresgid32] = {lxp_sys_getresid, 0},
 	[LXP_NR_prlimit64] = {lxp_sys_prlimit64, 0},
 	[LXP_NR_ugetrlimit] = {lxp_sys_ugetrlimit, 0},
+	[LXP_NR_getrusage] = {lxp_sys_getrusage, 0},
 	[LXP_NR_times] = {lxp_sys_times, 0},
 	[LXP_NR_setitimer] = {lxp_sys_setitimer, 0},
 	[LXP_NR_getpgrp] = {lxp_sys_getpgrp, LXP_SYS_FAST},

@@ -7,6 +7,7 @@
 
 #include "lxp_errno.h"
 #include "run/lxp_coordinator.h"
+#include "run/lxp_diag.h"
 
 enum lxp_handler_outcome {
 	LXP_OUTCOME_NO_CHANGE,
@@ -63,6 +64,8 @@ static int lxp_lifecycle_apply(const struct lxp_lifecycle_request *request)
 	case LXP_OUTCOME_EXIT:
 		if (!g_lxp_os_ops->task.abort_slot)
 			return -LXP_EINVAL;
+		if (old != SLOT_FREE && old != SLOT_DEAD && proc->alive && proc->mm)
+			lxp_sample_guest_cpu();
 		lxp_slot_set_host_state(sidx, SLOT_EXITING);
 		rc = lxp_errno_from_err(g_lxp_os_ops->task.abort_slot(lxp_slot_ref_at(sidx)));
 		if (rc == LXP_OK) {

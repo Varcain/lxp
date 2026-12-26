@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -36,7 +36,7 @@ Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 40 | rmdir | implemented |  |
 | 41 | dup | implemented |  |
 | 42 | pipe | implemented |  |
-| 43 | times | implemented | uptime ticks; per-proc breakdown zeroed |
+| 43 | times | implemented | returns uptime ticks. tms_utime uses getrusage guest CPU at 100 Hz. Remaining fields zero |
 | 45 | brk | implemented |  |
 | 52 | umount2 | implemented | Fixed /proc returns EBUSY. Open handles prevent unmounting provider-backed /data. |
 | 54 | ioctl | implemented |  |
@@ -47,6 +47,7 @@ Surface: 158 LXP_NR_* — 118 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 64 | getppid | implemented |  |
 | 65 | getpgrp | implemented | returns caller's process group |
 | 66 | setsid | benign-stub | Sets the group to the caller's task ID and returns that ID. Sessions are not tracked. |
+| 77 | getrusage | implemented | SELF only (others EINVAL), 72-byte ARM time32 layout. User CPU sums measured native runtime across CLONE_VM tasks including exited LinuxThreads workers. Private forks start at zero. Exec carries the shared total through separation. Missing samples can undercount. System time and other counters unavailable, reported as zero |
 | 78 | gettimeofday | implemented |  |
 | 79 | settimeofday | implemented | sets CLOCK_REALTIME; the timezone is ignored |
 | 83 | symlink | implemented |  |

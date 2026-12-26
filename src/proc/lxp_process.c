@@ -317,6 +317,7 @@ int lxp_proc_mm_fork(lxp_proc_t *child, const lxp_proc_t *parent, uint32_t clone
 		return -LXP_ENOMEM;
 	uint16_t refs = copy->refs;
 	*copy = *parent->mm;
+	copy->cpu_us = 0;
 	copy->refs = refs;
 	child->mm = copy;
 	return 0;

@@ -30,7 +30,7 @@ static int64_t uptime_ns(void)
 /* Read clock @p clockid: 0, or -EINVAL for an id LXP does not serve: the alarm clocks 8 and 9
  * (no RTC), unassigned ids and the negative CPU-clock encodings. REALTIME(0),
  * REALTIME_COARSE(5) and TAI(11, no leap offset) read the wall clock; MONOTONIC(1), the
- * CPU-time clocks (2, 3, as times() does), MONOTONIC_RAW(4), MONOTONIC_COARSE(6) and
+ * CPU-time clocks (2, 3), MONOTONIC_RAW(4), MONOTONIC_COARSE(6) and
  * BOOTTIME(7) read uptime. */
 static long now_sec_nsec(int clockid, uint64_t *sec, uint32_t *nsec)
 {
@@ -234,16 +234,27 @@ long lxp_sys_setitimer(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
-/* (struct tms*) — CPU-time accounting; dropbear mixes it into its RNG pool. Report
- * uptime ticks (100 Hz) + zero the per-proc breakdown (not tracked here). Must be >= 0
- * (glibc treats -1 as error). */
+/* ARM EABI has two time32 timevals and fourteen signed long counters. */
+long lxp_sys_getrusage(lxp_proc_t *proc, const long a[6])
+{
+	if (a[0] != 0) /* RUSAGE_SELF */
+		return -LXP_EINVAL;
+	uint64_t us = proc->mm->cpu_us;
+	const uint64_t max_us = (uint64_t)INT32_MAX * 1000000u + 999999u;
+	if (us > max_us)
+		us = max_us;
+	int32_t usage[18] = {(int32_t)(us / 1000000u), (int32_t)(us % 1000000u)};
+	return lxp_copy_to_guest(proc, (uintptr_t)a[1], usage, sizeof(usage));
+}
+
+/* Return uptime ticks. Only tms_utime measures guest CPU, also at 100 Hz. */
 long lxp_sys_times(lxp_proc_t *proc, const long a[6])
 {
 	uint64_t us = 0;
 	lxp_time_us(&us);
 	long ticks = (long)(us / 10000u); /* CLK_TCK = 100 */
 	if (a[0]) {
-		const long tms[4] = {ticks, 0, 0, 0}; /* utime, stime, cutime, cstime */
+		const uint32_t tms[4] = {(uint32_t)(proc->mm->cpu_us / 10000u), 0, 0, 0};
 		if (lxp_copy_to_guest(proc, (uintptr_t)a[0], tms, sizeof(tms)) != 0)
 			return -LXP_EFAULT;
 	}

@@ -125,6 +125,7 @@ long lxp_sys_nanosleep(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_clock_nanosleep(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_clock_nanosleep_time64(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_setitimer(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_getrusage(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_times(lxp_proc_t *proc, const long a[6]);
 
 /* ---- signals (src/sys/lxp_sys_signal.c) ---- */

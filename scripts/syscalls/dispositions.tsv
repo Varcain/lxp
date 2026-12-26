@@ -99,7 +99,8 @@ ppoll_time64	implemented
 pselect6_time64	implemented	one fd_set word (fds below 32); sigmask not applied
 uname	implemented	Linux identity plus current RTOS, RTOS version, oveRTOS revision, and lxp revision
 sysinfo	implemented	uptime plus live-process and free slot/region capacity
-times	implemented	uptime ticks; per-proc breakdown zeroed
+times	implemented	returns uptime ticks. tms_utime uses getrusage guest CPU at 100 Hz. Remaining fields zero
+getrusage	implemented	SELF only (others EINVAL), 72-byte ARM time32 layout. User CPU sums measured native runtime across CLONE_VM tasks including exited LinuxThreads workers. Private forks start at zero. Exec carries the shared total through separation. Missing samples can undercount. System time and other counters unavailable, reported as zero
 setitimer	implemented	ITIMER_REAL -> SIGALRM
 getrandom	implemented	host `random_fill`; bounded; fails closed when unavailable
 reboot	implemented	HALT/POWEROFF/RESTART latch the run

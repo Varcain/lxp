@@ -42,6 +42,7 @@ struct exec_txn {
 	int image_index;
 	uint64_t saved_mask;
 	uint64_t saved_pending;
+	uint64_t saved_cpu_us;
 	int saved_nice;
 	uint8_t saved_continued;
 	char comm[sizeof(((lxp_proc_t *)0)->comm)];

@@ -72,6 +72,43 @@ void lxp_diag_refresh_guests(void)
 	(void)add_guest_rows();
 }
 
+/* The provider may return a valid prefix even when its table filled. */
+static int native_snapshot(struct lxp_thread_info *ti, size_t *n)
+{
+	*n = 0;
+	int rc = lxp_thread_list(ti, LXP_MAX_KTHREAD, n);
+	if (rc != LXP_OK && rc != LXP_ERR_QUEUE_FULL)
+		*n = 0;
+	return rc;
+}
+
+void lxp_sample_guest_cpu(void)
+{
+	struct lxp_thread_info ti[LXP_MAX_KTHREAD];
+	size_t n;
+	(void)native_snapshot(ti, &n);
+	for (size_t i = 0; i < n && i < LXP_MAX_KTHREAD; i++) {
+		int slot = ti[i].lxp_slot;
+		if (slot < 0 || slot >= LXP_NSLOT ||
+		    !(ti[i].valid_fields & LXP_THREAD_INFO_VALID_RUNNING_TIME))
+			continue;
+		lxp_proc_t *p = &g_lxp_rt.slots[slot].proc;
+		uint8_t state = lxp_slot_host_state(slot);
+		if (!p->alive || !p->mm || state == SLOT_FREE || state == SLOT_DEAD)
+			continue;
+
+		/* Count the first interval too. Keep the high-water mark across
+		 * failed aborts and transient zero samples from the host. */
+		uint64_t us = ti[i].state_times.running_us;
+		if (us <= p->native_cpu_us)
+			continue;
+		uint64_t delta = us - p->native_cpu_us;
+		p->native_cpu_us = us;
+		uint64_t total = p->mm->cpu_us;
+		p->mm->cpu_us = delta > UINT64_MAX - total ? UINT64_MAX : total + delta;
+	}
+}
+
 /* Rebuild the ps/top snapshot from the live process set + the host kernel threads.
  * Run-loop thread only (the host snapshot may lock its scheduler — unsafe from the svc
  * handler). The seam attaches an explicit slot ID to each guest thread; names
@@ -84,11 +121,9 @@ void lxp_diag_refresh(void)
 	lxp_stats_prune();
 
 	struct lxp_thread_info ti[LXP_MAX_KTHREAD];
-	size_t n = 0;
-	int trc = lxp_thread_list(ti, LXP_MAX_KTHREAD, &n);
+	size_t n;
+	int trc = native_snapshot(ti, &n);
 	int overflow = trc == LXP_ERR_QUEUE_FULL;
-	if (trc != LXP_OK && trc != LXP_ERR_QUEUE_FULL)
-		n = 0; /* no host introspection: /proc shows only the Linux procs */
 	if (n > LXP_MAX_KTHREAD) {
 		n = LXP_MAX_KTHREAD;
 		overflow = 1;

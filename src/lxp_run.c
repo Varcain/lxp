@@ -825,6 +825,8 @@ void lxp_execute_deferred(int slot)
 	long a4 = (long)(int32_t)g_lxp_rt.slots[slot].resume.r4_11[0];
 	long a5 = (long)(int32_t)g_lxp_rt.slots[slot].resume.r4_11[1];
 	(void)lxp_intent_complete(proc, LXP_INTENT_DEFERRED_SYSCALL);
+	if ((nr == LXP_NR_getrusage && a0 == 0 && a1) || (nr == LXP_NR_times && a0))
+		lxp_sample_guest_cpu();
 	long r = lxp_syscall(proc, nr, a0, a1, a2, a3, a4, a5);
 	lxp_coordinator_report_enosys(nr, r);
 	lxp_deferred_state_store(slot, DEFER_IDLE);

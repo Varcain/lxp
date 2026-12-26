@@ -151,6 +151,8 @@ void lxp_diag_run_begin(void);
 void lxp_diag_forget_natives(void);
 /* A slot changed hands: a census taken before is stale. */
 void lxp_diag_lifecycle_changed(void);
+/* Sample guest CPU without rebuilding /proc (run-loop thread only). */
+void lxp_sample_guest_cpu(void);
 /* Rebuild the ps/top snapshot and the native-task census (run-loop thread only). */
 void lxp_diag_refresh(void);
 void lxp_diag_refresh_guests(void);

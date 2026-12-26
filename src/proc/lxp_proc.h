@@ -155,6 +155,7 @@ typedef struct lxp_mm {
 	size_t copied_text_size;
 	uintptr_t dev_map_lo[2], dev_map_hi[2];
 	unsigned dev_map_attrs[2];
+	uint64_t cpu_us; /**< Guest CPU for all tasks sharing this address space. */
 } lxp_mm_t;
 
 /** Process-wide identity, job-control and child-reaping state. Tasks created
@@ -302,6 +303,7 @@ typedef struct lxp_wait {
  * objects.
  */
 typedef struct lxp_proc {
+	uint64_t native_cpu_us;		   /**< Highest sample from this native task. */
 	struct lxp_guest_view *guest_view; /**< Active privileged dispatch view; never inherited. */
 	lxp_mm_t *mm;			   /**< Refcounted address space, arena and mappings. */
 	lxp_write_fn write_fn;		   /**< fd 1/2 sink; NULL → @c -LXP_EBADF. */

@@ -1448,6 +1448,56 @@ static void test_conf_sched_priority_range(void **state)
 	assert_int_equal(SC(&p, LXP_NR_sched_get_priority_min, -1, 0, 0, 0, 0, 0), -LXP_EINVAL);
 }
 
+static void test_conf_cpu_usage(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	p.mm->cpu_us = 1234567;
+	int32_t *words = lxp_conf_alloc(fx, 80);
+	memset(words, 0x55, 80);
+	long dest = (long)(uintptr_t)(words + 1);
+	assert_int_equal(SC(&p, 77, 0, dest, 0, 0, 0, 0), 0);
+	assert_int_equal(words[0], 0x55555555);
+	assert_int_equal(words[1], 1);
+	assert_int_equal(words[2], 234567);
+	for (int i = 3; i <= 18; i++)
+		assert_int_equal(words[i], 0);
+	assert_int_equal(words[19], 0x55555555);
+
+	memset(words, 0x55, 80);
+	assert_int_equal(SC(&p, 77, -1, dest, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, 77, 1, dest, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, 77, 0, 0, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, 77, 0, -16, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, 77, 0, (long)(uintptr_t)k_motd, 0, 0, 0, 0), -LXP_EFAULT);
+	uint8_t *short_buf = (uint8_t *)(p.mm->region_hi - 71);
+	memset(short_buf, 0x55, 71);
+	assert_int_equal(SC(&p, 77, 0, (long)(uintptr_t)short_buf, 0, 0, 0, 0), -LXP_EFAULT);
+	for (int i = 0; i < 71; i++)
+		assert_int_equal(short_buf[i], 0x55);
+	for (int i = 0; i < 20; i++)
+		assert_int_equal(words[i], 0x55555555);
+
+	uint64_t before, after;
+	lxp_time_us(&before);
+	long ticks = SC(&p, LXP_NR_times, dest, 0, 0, 0, 0, 0);
+	long no_buf = SC(&p, LXP_NR_times, 0, 0, 0, 0, 0, 0);
+	lxp_time_us(&after);
+	assert_true(ticks >= (long)(before / 10000) && ticks <= no_buf &&
+		    no_buf <= (long)(after / 10000));
+	assert_int_equal(words[1], 123);
+	assert_int_equal(words[2], 0);
+	assert_int_equal(words[3], 0);
+	assert_int_equal(words[4], 0);
+	assert_int_equal(words[5], 0x55555555);
+
+	p.mm->cpu_us = UINT64_MAX;
+	assert_int_equal(SC(&p, 77, 0, dest, 0, 0, 0, 0), 0);
+	assert_int_equal(words[1], INT32_MAX);
+	assert_int_equal(words[2], 999999);
+}
+
 /* =============================== process identity ==================================== */
 
 static void test_conf_identity(void **state)
@@ -1505,13 +1555,6 @@ static void test_conf_identity(void **state)
 	assert_int_equal(si_unavailable->freeram, 3u * 1024 * 1024);
 	assert_int_equal(si_unavailable->mem_unit, 1);
 	g_lxp_test_mem_stats_result = LXP_OK;
-
-	/* times: non-negative ticks; the per-proc breakdown is zeroed. */
-	long *tms = lxp_conf_alloc(fx, 4 * sizeof(long));
-	assert_true(SC(&p, LXP_NR_times, (long)(uintptr_t)tms, 0, 0, 0, 0, 0) >= 0);
-	assert_int_equal(tms[1], 0);
-	assert_int_equal(tms[2], 0);
-	assert_int_equal(tms[3], 0);
 
 	/* prlimit64 reports a finite RLIMIT and accepts a new one. */
 	uint64_t *lim = lxp_conf_alloc(fx, 2 * sizeof(uint64_t));
@@ -1928,6 +1971,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_sparse_hole_zeroed),
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
+		cmocka_unit_test(test_conf_cpu_usage),
 		cmocka_unit_test(test_conf_clock_ids),
 		cmocka_unit_test(test_conf_clock_getres),
 		cmocka_unit_test(test_conf_sched_priority_range),

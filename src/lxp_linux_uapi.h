@@ -101,6 +101,7 @@
 
 /* Time: clock_gettime / clock_getres / gettimeofday / nanosleep, the wall-clock setters
  * (+ time64 variants). */
+#define LXP_NR_getrusage 77
 #define LXP_NR_gettimeofday 78
 #define LXP_NR_settimeofday 79
 #define LXP_NR_nanosleep 162
