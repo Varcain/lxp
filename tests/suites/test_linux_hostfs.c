@@ -34,6 +34,10 @@ static char g_content[65536];
 static size_t g_content_len;
 static char g_open_path[LXP_FS_NAME_MAX];
 static unsigned g_open_flags;
+static unsigned g_open_calls;
+static int g_open_parks;
+static unsigned g_unmount_calls;
+static int g_unmount_parks;
 static unsigned g_close_count;
 static unsigned g_sync_count;
 static int g_seek_extends_file;
@@ -93,6 +97,11 @@ static int fake_mount(const lxp_fs_mount_spec_t *spec)
 }
 static int fake_unmount(void)
 {
+	g_unmount_calls++;
+	if (g_unmount_parks) {
+		g_unmount_parks--;
+		return LXP_ERR_WOULD_BLOCK;
+	}
 	return LXP_OK;
 }
 static int fake_is_mounted(void)
@@ -166,6 +175,11 @@ static int fake_dir_open(const char *path, lxp_fs_dir_t *out);
 static int fake_object_open(const char *path, unsigned flags, int require_dir,
 			    lxp_fs_open_result_t *out)
 {
+	g_open_calls++;
+	if (g_open_parks) {
+		g_open_parks--;
+		return LXP_ERR_WOULD_BLOCK;
+	}
 	memset(out, 0, sizeof(*out));
 	if (strcmp(path, "/") == 0 || strcmp(path, "/sub") == 0) {
 		if (require_dir == 0 && ((flags & LXP_FS_O_WRITE) != 0 ||
@@ -450,6 +464,10 @@ static void setup(lxp_proc_t *proc, lxp_arena_t *arena)
 	g_content_len = 5;
 	g_open_path[0] = '\0';
 	g_open_flags = 0;
+	g_open_calls = 0;
+	g_open_parks = 0;
+	g_unmount_calls = 0;
+	g_unmount_parks = 0;
 	g_close_count = 0;
 	g_sync_count = 0;
 	g_seek_extends_file = 0;
@@ -964,6 +982,229 @@ static long rerun_parked(lxp_proc_t *proc, long rc, int max_parks)
 	return rc;
 }
 
+static void fill_fds(lxp_proc_t *proc)
+{
+	for (int fd = 3; fd < LXP_MAX_FDS; fd++)
+		assert_int_equal(call(proc, LXP_NR_dup, 1, 0, 0), fd);
+	assert_int_equal(call(proc, LXP_NR_dup, 1, 0, 0), -LXP_EMFILE);
+}
+
+static void test_hostfs_open_full_table(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	fill_fds(&p);
+	long path = (long)(uintptr_t) "/data/hello.txt";
+	long create = LXP_O_WRONLY | LXP_O_CREAT;
+	long trunc = LXP_O_WRONLY | LXP_O_TRUNC;
+	assert_int_equal(call(&p, LXP_NR_open, path, create, 0644), -LXP_EMFILE);
+	assert_int_equal(call(&p, LXP_NR_openat, LXP_AT_FDCWD, path, trunc), -LXP_EMFILE);
+	assert_int_equal(g_open_calls, 0);
+	assert_int_equal(g_close_count, 0);
+
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	assert_int_equal(call(&p, LXP_NR_open, path, create, 0644), 0);
+	assert_int_equal(g_open_flags, LXP_FS_O_WRITE | LXP_FS_O_CREATE);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	assert_int_equal(call(&p, LXP_NR_openat, LXP_AT_FDCWD, path, trunc), 0);
+	assert_int_equal(g_open_flags, LXP_FS_O_WRITE | LXP_FS_O_TRUNC);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	assert_int_equal(g_close_count, 2);
+	lxp_proc_resources_put(&p);
+}
+
+static void test_hostfs_parked_open(void **state)
+{
+	(void)state;
+	lxp_proc_t p, peer;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	p.pid = 42;
+	fill_fds(&p);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	peer = p;
+	peer.pid = 43;
+	assert_int_equal(lxp_proc_resources_fork(&peer, &p, LXP_CLONE_FILES), 0);
+
+	long path = (long)(uintptr_t) "/data/hello.txt";
+	g_open_parks = 2;
+	long rc = call(&p, LXP_NR_openat, LXP_AT_FDCWD, path, LXP_O_WRONLY | LXP_O_TRUNC);
+	assert_int_equal(rc, -LXP_EAGAIN);
+	assert_int_equal(p.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(call(&peer, LXP_NR_dup, 1, 0, 0), -LXP_EMFILE);
+	assert_int_equal(call(&peer, LXP_NR_close, 0, 0, 0), -LXP_EBADF);
+	assert_int_equal(call(&peer, LXP_NR_dup2, 1, 0, 0), -LXP_EBUSY);
+	assert_int_equal(lxp_hostfs_sync_all(), 0);
+	assert_int_equal(g_sync_count, 0);
+	assert_int_equal(lxp_proc_files_unshare(&peer), 0);
+	assert_int_equal(call(&peer, LXP_NR_dup, 1, 0, 0), 0);
+	assert_int_equal(rerun_parked(&p, rc, 2), 0);
+	assert_int_equal(g_open_calls, 3);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	assert_int_equal(g_close_count, 1);
+	lxp_proc_resources_put(&peer);
+	lxp_proc_resources_put(&p);
+}
+
+static void test_hostfs_open_cleanup(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	fill_fds(&p);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	long missing = (long)(uintptr_t) "/data/missing";
+	for (int i = 0; i <= LXP_NHOSTFS_OPEN; i++) {
+		g_open_parks = 1;
+		assert_int_equal(call(&p, LXP_NR_open, missing, 0, 0), -LXP_EAGAIN);
+		assert_int_equal(call(&p, LXP_NR_dup, 1, 0, 0), -LXP_EMFILE);
+		lxp_hostfs_cancel(&p);
+		(void)lxp_wait_complete(&p, LXP_WAIT_HOSTFS);
+		assert_int_equal(call(&p, LXP_NR_open, missing, 0, 0), -LXP_ENOENT);
+	}
+	assert_int_equal(call(&p, LXP_NR_dup, 1, 0, 0), 0);
+	assert_int_equal(g_close_count, 0);
+	lxp_proc_resources_put(&p);
+}
+
+enum { MOUNT_RDONLY = 0x1, MOUNT_REMOUNT = 0x20 };
+
+static void test_hostfs_unmount_with_reserved_open(void **state)
+{
+	(void)state;
+	lxp_proc_t a, b;
+	lxp_arena_t arena;
+	setup(&a, &arena);
+	a.pid = 42;
+	b = a;
+	b.pid = 43;
+	assert_int_equal(lxp_proc_resources_fork(&b, &a, 0), 0);
+	fill_fds(&b);
+	assert_int_equal(call(&b, LXP_NR_close, 0, 0, 0), 0);
+
+	/* Initial unmount and read-only remount reject a reserved open without entering
+	 * the unmount provider. */
+	g_open_parks = 1;
+	long b_rc = call(&b, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+			 LXP_O_RDWR);
+	assert_int_equal(b_rc, -LXP_EAGAIN);
+	assert_int_equal(b.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(call(&a, LXP_NR_umount2, (long)(uintptr_t) "/data", 0, 0), -LXP_EBUSY);
+	assert_int_equal(g_unmount_calls, 0);
+	assert_int_equal(lxp_syscall(&a, LXP_NR_mount, 0, (long)(uintptr_t) "/data",
+				     (long)(uintptr_t) "vfat", MOUNT_REMOUNT | MOUNT_RDONLY, 0, 0),
+			 -LXP_EBUSY);
+	assert_int_equal(lxp_hostfs_is_read_only(), 0);
+	lxp_hostfs_cancel(&b);
+	(void)lxp_wait_complete(&b, LXP_WAIT_HOSTFS);
+	assert_int_equal(g_close_count, 0);
+
+	/* A later open reservation must not turn a parked unmount replay into EBUSY. */
+	assert_int_equal(lxp_syscall(&a, LXP_NR_mount, (long)(uintptr_t) "/dev/mmcblk0",
+				     (long)(uintptr_t) "/mnt", (long)(uintptr_t) "vfat",
+				     MOUNT_RDONLY, 0, 0),
+			 0);
+	assert_string_equal(lxp_hostfs_mount_path(), "/mnt");
+	assert_int_equal(lxp_hostfs_is_read_only(), 1);
+
+	g_unmount_parks = 1;
+	long a_rc = call(&a, LXP_NR_umount2, (long)(uintptr_t) "/mnt", 0, 0);
+	assert_int_equal(a_rc, -LXP_EAGAIN);
+	assert_int_equal(a.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(g_unmount_calls, 1);
+
+	g_open_parks = 1;
+	b_rc = call(&b, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/mnt/hello.txt",
+		    LXP_O_RDONLY);
+	assert_int_equal(b_rc, -LXP_EAGAIN);
+	assert_int_equal(b.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(call(&b, LXP_NR_dup, 1, 0, 0), -LXP_EMFILE);
+
+	assert_int_equal(rerun_parked(&a, a_rc, 1), 0);
+	assert_int_equal(g_unmount_calls, 2);
+	assert_string_equal(lxp_hostfs_mount_path(), "/data");
+	assert_string_equal(lxp_hostfs_mount_source(), "/dev/mmcblk0");
+	assert_int_equal(lxp_hostfs_is_read_only(), 0);
+
+	/* The blocked open replays cleanly, releases fd 0 and its slot without closing
+	 * a provider handle, and subsequent open/unmount work. */
+	assert_int_equal(rerun_parked(&b, b_rc, 1), -LXP_ENOENT);
+	assert_int_equal(g_close_count, 0);
+	assert_int_equal(call(&b, LXP_NR_dup, 1, 0, 0), 0);
+	assert_int_equal(call(&b, LXP_NR_close, 0, 0, 0), 0);
+	long reopened = call(&b, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+			     LXP_O_RDONLY);
+	assert_int_equal(reopened, 0);
+	assert_int_equal(call(&b, LXP_NR_close, reopened, 0, 0), 0);
+	assert_int_equal(g_close_count, 1);
+	assert_int_equal(call(&a, LXP_NR_umount2, (long)(uintptr_t) "/data", 0, 0), 0);
+
+	/* If the replay reroutes to an existing rootfs directory (the unmounted mountpoint
+	 * itself), release the hostfs reservation first so the fallback open gets fd 0. */
+	assert_int_equal(lxp_syscall(&a, LXP_NR_mount, (long)(uintptr_t) "/dev/mmcblk0",
+				     (long)(uintptr_t) "/mnt", (long)(uintptr_t) "vfat",
+				     MOUNT_RDONLY, 0, 0),
+			 0);
+	g_unmount_calls = 0;
+	g_unmount_parks = 1;
+	a_rc = call(&a, LXP_NR_umount2, (long)(uintptr_t) "/mnt", 0, 0);
+	assert_int_equal(a_rc, -LXP_EAGAIN);
+	assert_int_equal(a.wait.kind, LXP_WAIT_HOSTFS);
+	g_open_parks = 1;
+	b_rc = call(&b, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/mnt",
+		    LXP_O_RDONLY | LXP_O_DIRECTORY);
+	assert_int_equal(b_rc, -LXP_EAGAIN);
+	assert_int_equal(b.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(call(&b, LXP_NR_dup, 1, 0, 0), -LXP_EMFILE);
+	unsigned open_calls_before = g_open_calls;
+	unsigned close_count_before = g_close_count;
+	assert_int_equal(rerun_parked(&a, a_rc, 1), 0);
+	assert_string_equal(lxp_hostfs_mount_path(), "/data");
+	assert_string_equal(lxp_hostfs_mount_source(), "/dev/mmcblk0");
+	assert_int_equal(lxp_hostfs_is_read_only(), 0);
+	assert_int_equal(rerun_parked(&b, b_rc, 1), 0);
+	assert_int_equal(lxp_fd_kind(&b, 0), LXP_FD_FILE);
+	uint8_t st[104] = {0};
+	assert_int_equal(call(&b, LXP_NR_fstat64, 0, (long)(uintptr_t)st, 0), 0);
+	assert_int_equal(lxp_view_kstat64(st).mode & LXP_S_IFMT, LXP_S_IFDIR);
+	assert_int_equal(g_open_calls, open_calls_before);
+	assert_int_equal(g_close_count, close_count_before);
+	assert_int_equal(call(&b, LXP_NR_close, 0, 0, 0), 0);
+	assert_int_equal(g_close_count, close_count_before);
+	assert_int_equal(call(&b, LXP_NR_dup, 1, 0, 0), 0);
+	assert_int_equal(call(&b, LXP_NR_close, 0, 0, 0), 0);
+	assert_int_equal(call(&a, LXP_NR_umount2, (long)(uintptr_t) "/data", 0, 0), 0);
+
+	/* A live open handle still causes a parked unmount retry to return EBUSY. */
+	assert_int_equal(lxp_syscall(&a, LXP_NR_mount, (long)(uintptr_t) "/dev/mmcblk0",
+				     (long)(uintptr_t) "/mnt", (long)(uintptr_t) "vfat",
+				     MOUNT_RDONLY, 0, 0),
+			 0);
+	g_unmount_calls = 0;
+	g_unmount_parks = 1;
+	a_rc = call(&a, LXP_NR_umount2, (long)(uintptr_t) "/mnt", 0, 0);
+	assert_int_equal(a_rc, -LXP_EAGAIN);
+	assert_int_equal(a.wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(g_unmount_calls, 1);
+	long live = call(&b, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/mnt/hello.txt",
+			 LXP_O_RDONLY);
+	assert_int_equal(live, 0);
+	assert_int_equal(rerun_parked(&a, a_rc, 1), -LXP_EBUSY);
+	assert_int_equal(g_unmount_calls, 1);
+	assert_string_equal(lxp_hostfs_mount_path(), "/mnt");
+	assert_int_equal(lxp_hostfs_is_read_only(), 1);
+	assert_int_equal(call(&b, LXP_NR_close, live, 0, 0), 0);
+	assert_int_equal(g_close_count, 2);
+	assert_int_equal(call(&a, LXP_NR_umount2, (long)(uintptr_t) "/mnt", 0, 0), 0);
+	assert_string_equal(lxp_hostfs_mount_path(), "/data");
+	assert_int_equal(lxp_hostfs_is_read_only(), 0);
+	lxp_proc_resources_put(&b);
+	lxp_proc_resources_put(&a);
+}
+
 static long mmap_data(lxp_proc_t *proc, size_t len, long prot, long flags, long fd)
 {
 	return lxp_syscall(proc, LXP_NR_mmap2, 0, (long)len, prot, flags, fd, 0);
@@ -1254,6 +1495,10 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_metrics_proc),
 		cmocka_unit_test(test_hostfs_async_wait_is_generation_owned),
 		cmocka_unit_test(test_hostfs_fast_call_keeps_blocked_snapshot),
+		cmocka_unit_test(test_hostfs_open_full_table),
+		cmocka_unit_test(test_hostfs_parked_open),
+		cmocka_unit_test(test_hostfs_open_cleanup),
+		cmocka_unit_test(test_hostfs_unmount_with_reserved_open),
 		cmocka_unit_test(test_hostfs_mmap_fills_across_parks),
 		cmocka_unit_test(test_hostfs_mmap_interrupted_fill),
 		cmocka_unit_test(test_hostfs_mmap_shared_write_is_enodev),

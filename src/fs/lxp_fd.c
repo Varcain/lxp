@@ -26,7 +26,7 @@ static lxp_ofd_t g_ofd[LXP_MAX_OFD];
 static lxp_ofd_t *fd_lookup(lxp_proc_t *proc, int fd)
 {
 	if (!proc || !proc->files || fd < 0 || fd >= LXP_MAX_FDS || proc->files->fd[fd].ofd == 0 ||
-	    proc->files->fd[fd].ofd > LXP_MAX_OFD)
+	    proc->files->fd[fd].ofd > LXP_MAX_OFD || proc->files->fd[fd].pending)
 		return NULL;
 	lxp_ofd_t *ofd = &g_ofd[proc->files->fd[fd].ofd - 1u];
 	return ofd->refs ? ofd : NULL;
@@ -171,6 +171,8 @@ int lxp_fd_table_retain(lxp_proc_t *proc)
 		lxp_ofd_t *ofd = fd_lookup(proc, fd);
 		if (ofd)
 			ofd->refs++;
+		else if (proc->files->fd[fd].pending)
+			proc->files->fd[fd] = (lxp_fd_t){0};
 	}
 	return 0;
 }
@@ -190,6 +192,8 @@ int lxp_fd_dup_to(lxp_proc_t *proc, int oldfd, int newfd, int cloexec)
 		return -LXP_EBADF;
 	if (newfd < 0 || newfd >= LXP_MAX_FDS)
 		return -LXP_EBADF;
+	if (proc->files->fd[newfd].pending)
+		return -LXP_EBUSY;
 	if (oldfd == newfd)
 		return newfd;
 

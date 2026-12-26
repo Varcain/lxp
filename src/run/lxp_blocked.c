@@ -415,6 +415,13 @@ static void lxp_blocked_retry_hostfs(int slot, lxp_proc_t *proc, struct lxp_bloc
 			      (long)saved.data.hostfs.args[5]);
 	if (rc == -LXP_EAGAIN && proc->wait.kind == LXP_WAIT_HOSTFS)
 		return;
+	/* A replay that routed to another wait (such as netfs) transfers wait
+	 * ownership: keep the slot parked and mark progress so the next scan
+	 * picks up the new wait policy. */
+	if (proc->wait.kind != LXP_WAIT_NONE && proc->wait.kind != LXP_WAIT_HOSTFS) {
+		scan->progress = 1;
+		return;
+	}
 	/* An error before the provider (e.g. a sibling closed the fd) leaves its
 	 * request uncollected; release it. No-op once collected. */
 	lxp_hostfs_cancel(proc);

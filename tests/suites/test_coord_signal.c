@@ -14,10 +14,16 @@
 #include <cmocka.h>
 
 #include "dev/lxp_dev.h"
+#if LXP_ENABLE_FS
+#include "fs/lxp_hostfs.h"
+#endif
 #include "lxp/lxp_async_gate.h"
 #include "lxp_provider.h"
 #include "lxp_run_internal.h"
 #include "lxp_syscall.h"
+#if LXP_ENABLE_NETFS
+#include "netfs/lxp_netfs.h"
+#endif
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_mock_engine.h"
@@ -326,6 +332,221 @@ static void test_hostfs_wait_exit_releases_request(void **state)
 	(void)lxp_handle_exit(0);
 	assert_fs_gate_released();
 }
+
+#if LXP_ENABLE_NETFS
+static int g_netfs_sock_dummy;
+static uint8_t g_netfs_last_tx;
+
+static int mock_netfs_sock_open(lxp_af_t af, lxp_sock_type_t type, int proto, lxp_socket_t *out)
+{
+	(void)af;
+	(void)type;
+	(void)proto;
+	*out = (lxp_socket_t)&g_netfs_sock_dummy;
+	return LXP_OK;
+}
+
+static void mock_netfs_sock_close(lxp_socket_t s)
+{
+	(void)s;
+}
+
+static int mock_netfs_sock_connect(lxp_socket_t s, const lxp_sockaddr_t *a, uint64_t timeout_ns)
+{
+	(void)s;
+	(void)a;
+	(void)timeout_ns;
+	return LXP_OK;
+}
+
+static int mock_netfs_sock_set_nonblock(lxp_socket_t s, int nb)
+{
+	(void)s;
+	(void)nb;
+	return LXP_OK;
+}
+
+static int mock_netfs_sock_send(lxp_socket_t s, const void *d, size_t n, size_t *sent)
+{
+	(void)s;
+	if (n >= 5)
+		g_netfs_last_tx = ((const uint8_t *)d)[4];
+	*sent = n;
+	return LXP_OK;
+}
+
+static int mock_netfs_sock_recv(lxp_socket_t s, void *b, size_t n, size_t *got, uint64_t timeout_ns)
+{
+	static const uint8_t rversion[21] = {
+		21, 0, 0,   0,	 101, 0xff, 0xff, 0x00, 0x08, 0,   0,
+		8,  0, '9', 'P', '2', '0',  '0',  '0',	'.',  'L',
+	};
+	static const uint8_t rattach[20] = {
+		20, 0, 0, 0, 105, 1, 0, 0x80, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+	};
+	static const uint8_t rwalk[22] = {
+		22, 0, 0, 0, 111, 1, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0,
+	};
+	static const uint8_t rlgetattr[104] = {
+		[0] = 104, [4] = 25, [5] = 1, [20] = 2, [28] = 0xa4, [29] = 0x81,
+	};
+	static const uint8_t rlopen[24] = {
+		24, 0, 0, 0, 13, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	};
+	(void)s;
+	(void)timeout_ns;
+	const uint8_t *reply = NULL;
+	size_t len = 0;
+	switch (g_netfs_last_tx) {
+	case 100: /* Tversion */
+		reply = rversion;
+		len = sizeof(rversion);
+		break;
+	case 104: /* Tattach */
+		reply = rattach;
+		len = sizeof(rattach);
+		break;
+	case 110: /* Twalk */
+		reply = rwalk;
+		len = sizeof(rwalk);
+		break;
+	case 24: /* Tlgetattr */
+		reply = rlgetattr;
+		len = sizeof(rlgetattr);
+		break;
+	case 12: /* Tlopen */
+		reply = rlopen;
+		len = sizeof(rlopen);
+		break;
+	default:
+		return LXP_ERR_TIMEOUT;
+	}
+	g_netfs_last_tx = 0;
+	assert_true(len <= n);
+	memcpy(b, reply, len);
+	*got = len;
+	return LXP_OK;
+}
+
+static const lxp_net_ops_t g_mock_netfs_net_ops = {
+	.sock_open = mock_netfs_sock_open,
+	.sock_close = mock_netfs_sock_close,
+	.sock_connect = mock_netfs_sock_connect,
+	.sock_set_nonblock = mock_netfs_sock_set_nonblock,
+	.sock_send = mock_netfs_sock_send,
+	.sock_recv = mock_netfs_sock_recv,
+};
+
+static int fs_redirect_open(const char *path, unsigned flags, int require_dir,
+			    lxp_fs_open_result_t *out)
+{
+	(void)path;
+	(void)flags;
+	(void)require_dir;
+	(void)out;
+	(void)lxp_async_gate_enter(&g_fs_gate, 1u);
+	return LXP_ERR_WOULD_BLOCK;
+}
+
+static int fs_redirect_unmount(void)
+{
+	return LXP_OK;
+}
+
+static const lxp_fs_ops_t g_fs_redirect_ops = {
+	.request_owner = fs_gate_owner,
+	.request_cancel = fs_gate_cancel,
+	.unmount = fs_redirect_unmount,
+	.object_open = fs_redirect_open,
+};
+
+/* When a parked hostfs open replays into netfs after a path redirect, wait
+ * ownership transfers to netfs without resuming the guest with a false fd 0;
+ * netfs then delivers the real descriptor once its 9P open completes. */
+static void test_hostfs_open_replay_handoff_to_netfs(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	g_netfs_last_tx = 0;
+	lxp_async_gate_init(&g_fs_gate);
+	lxp_providers_publish(&g_mock_netfs_net_ops, NULL, &g_fs_redirect_ops, NULL);
+	const lxp_netfs_config_t netfs_cfg = {
+		.mountpoint = "/mnt/pi",
+		.server_ip = {127, 0, 0, 1},
+		.port = 564,
+	};
+	assert_int_equal(lxp_netfs_init(&netfs_cfg), LXP_OK);
+
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	proc->mm->region_hi = proc->mm->region_lo + sizeof(g_mock_regions[0]);
+	char *p_link = (char *)g_mock_regions[0];
+	char *p_host = p_link + 32;
+	char *p_net = p_link + 64;
+	strcpy(p_link, "/link");
+	strcpy(p_host, "/data/hello");
+	strcpy(p_net, "/mnt/pi/file");
+
+	assert_int_not_equal(lxp_fd_kind(proc, 0), LXP_FD_FREE);
+	assert_int_equal(lxp_fd_kind(proc, 3), LXP_FD_FREE);
+	assert_int_equal(lxp_syscall(proc, LXP_NR_symlink, (long)(uintptr_t)p_host,
+				     (long)(uintptr_t)p_link, 0, 0, 0, 0),
+			 0);
+
+	long rc = lxp_syscall(proc, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)p_link,
+			      LXP_O_RDONLY, 0, 0, 0);
+	assert_int_equal(rc, -LXP_EAGAIN);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_HOSTFS);
+	assert_int_equal(proc->wait.data.hostfs.open_fd, 4);
+	assert_int_equal(lxp_hostfs_unmount(NULL, "/data"), -LXP_EBUSY);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+
+	/* Redirect /link to netfs while slot 0 is parked, then complete the hostfs gate. */
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *peer = &g_lxp_rt.slots[1].proc;
+	peer->mm->region_lo = (uintptr_t)g_mock_regions[1];
+	peer->mm->region_hi = peer->mm->region_lo + sizeof(g_mock_regions[1]);
+	char *q_link = (char *)g_mock_regions[1];
+	char *q_net = q_link + 32;
+	strcpy(q_link, "/link");
+	strcpy(q_net, "/mnt/pi/file");
+	assert_int_equal(lxp_syscall(peer, LXP_NR_unlink, (long)(uintptr_t)q_link, 0, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(lxp_syscall(peer, LXP_NR_symlink, (long)(uintptr_t)q_net,
+				     (long)(uintptr_t)q_link, 0, 0, 0, 0),
+			 0);
+	assert_int_equal(lxp_async_gate_complete(&g_fs_gate), LXP_ASYNC_GATE_WAKE);
+
+	lxp_fs_completion_ready(&g_mock_eng);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+	assert_true(scan.progress);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_false(g_lxp_rt.slots[0].runnable);
+	assert_int_equal(g_lxp_rt.slots[0].host_state, SLOT_PARKED);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NETFS);
+	assert_int_equal(lxp_fd_kind(proc, 3), LXP_FD_FREE);
+	assert_int_equal(lxp_hostfs_unmount(NULL, "/data"), 0);
+	lxp_async_gate_select(&g_fs_gate, 99u);
+	assert_int_equal(lxp_async_gate_enter(&g_fs_gate, 1u), LXP_ASYNC_GATE_SUBMIT);
+
+	/* Netfs owns completion and resumes slot 0 exactly once with the real fd 3. */
+	for (uint64_t t = 2; t <= 10 && g_mock.resume_calls == 0; t++)
+		(void)lxp_scan_blocked(t);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, 3);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
+	assert_true(g_lxp_rt.slots[0].runnable);
+	assert_int_equal(lxp_fd_kind(proc, 3), LXP_FD_NET);
+
+	assert_int_equal(lxp_syscall(proc, LXP_NR_close, 3, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(peer, LXP_NR_unlink, (long)(uintptr_t)q_link, 0, 0, 0, 0, 0),
+			 0);
+	lxp_netfs_shutdown();
+	lxp_hostfs_runtime_reset();
+	lxp_providers_clear();
+}
+#endif
 #endif
 
 #if LXP_ENABLE_DEV
@@ -1617,6 +1838,9 @@ int test_coord_signal_run(void)
 #if LXP_ENABLE_FS
 		cmocka_unit_test_setup(test_hostfs_retry_error_releases_request, reset_state),
 		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
+#if LXP_ENABLE_NETFS
+		cmocka_unit_test_setup(test_hostfs_open_replay_handoff_to_netfs, reset_state),
+#endif
 #endif
 #if LXP_ENABLE_DEV
 		cmocka_unit_test_setup(test_device_wait_exit_cancels_request, reset_state),

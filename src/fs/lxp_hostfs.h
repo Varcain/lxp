@@ -39,8 +39,6 @@ int lxp_hostfs_match(const char *abspath);
 /** Strip /data while preserving a provider-rooted path ("/data/x" -> "/x"). */
 const char *lxp_hostfs_relative(const char *abspath);
 
-/** Open a file or directory and return a hostfs open-pool index. */
-long lxp_hostfs_open(lxp_proc_t *proc, const char *abspath, int linux_flags);
 int lxp_hostfs_is_dir(int index);
 /** Stable synthetic inode captured when an object is opened. */
 uint32_t lxp_hostfs_inode(int index);

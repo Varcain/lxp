@@ -74,7 +74,7 @@ typedef struct lxp_ofd {
 typedef struct lxp_fd {
 	uint16_t ofd;	 /**< Open-file-description pool index plus one; zero means free. */
 	uint8_t cloexec; /**< FD_CLOEXEC / O_CLOEXEC (descriptor-local). */
-	uint8_t _pad;
+	uint8_t pending; /**< Reserved by an open that has not returned a handle yet. */
 } lxp_fd_t;
 
 /* fd kinds (lxp_ofd_t.kind). Shared across the syscall dispatcher + the subsystem TUs
@@ -286,6 +286,7 @@ typedef struct lxp_wait {
 		struct {
 			intptr_t nr;
 			intptr_t args[6];
+			uint16_t open_fd; /**< Reserved descriptor plus one, or zero. */
 			uint64_t owner;
 			uintptr_t map; /**< mmap2: the arena block a parked fill copies into. */
 			size_t done;   /**< mmap2: bytes of it filled so far. */

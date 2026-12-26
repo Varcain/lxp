@@ -58,6 +58,13 @@ static long sys_openat(lxp_proc_t *p, int dirfd, const char *path, int flags)
 			return rr;
 		m = lxp_mount_of(p, abspath);
 	}
+#if LXP_ENABLE_FS
+	if (p->wait.kind == LXP_WAIT_HOSTFS && p->wait.data.hostfs.open_fd &&
+	    m != &lxp_hostfs_mount_ops) {
+		lxp_hostfs_cancel(p);
+		(void)lxp_wait_complete(p, LXP_WAIT_HOSTFS);
+	}
+#endif
 	return m->open(p, abspath, flags);
 }
 

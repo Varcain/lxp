@@ -36,6 +36,7 @@ typedef struct lxp_hostfs_open {
 	uint32_t inode;
 	uint32_t path_hash; /* of the directory path, to number its entries */
 	uint8_t used;
+	uint8_t reserved;
 	uint8_t is_dir;
 	uint8_t has_pending;
 } lxp_hostfs_open_t;
@@ -97,10 +98,26 @@ static long hostfs_result(lxp_proc_t *proc, int result)
 	return -LXP_EAGAIN;
 }
 
+/* Only the coordinator completes an open. On failure the slot is still unused,
+ * so closing the description cannot close a provider handle. */
+static lxp_hostfs_open_t *hostfs_finish_open(lxp_proc_t *proc, int fd, int success)
+{
+	if (proc->wait.kind == LXP_WAIT_HOSTFS)
+		proc->wait.data.hostfs.open_fd = 0;
+	proc->files->fd[fd].pending = 0;
+	lxp_hostfs_open_t *slot = &g_hostfs_open[lxp_fd_backing(proc, fd)];
+	slot->reserved = 0;
+	if (!success)
+		(void)lxp_fd_close(proc, fd);
+	return slot;
+}
+
 void lxp_hostfs_cancel(lxp_proc_t *proc)
 {
 	if (!proc || proc->wait.kind != LXP_WAIT_HOSTFS)
 		return;
+	if (proc->wait.data.hostfs.open_fd)
+		hostfs_finish_open(proc, proc->wait.data.hostfs.open_fd - 1, 0);
 	lxp_sys_mmap_release(proc);
 	if (g_lxp_fs_ops && g_lxp_fs_ops->request_cancel)
 		g_lxp_fs_ops->request_cancel(proc->wait.data.hostfs.owner);
@@ -160,7 +177,7 @@ static lxp_hostfs_open_t *hostfs_slot(int index)
 static int hostfs_slot_alloc(void)
 {
 	for (int i = 0; i < LXP_NHOSTFS_OPEN; i++)
-		if (!g_hostfs_open[i].used)
+		if (!g_hostfs_open[i].used && !g_hostfs_open[i].reserved)
 			return i;
 	return -1;
 }
@@ -190,7 +207,7 @@ static unsigned hostfs_open_flags(int flags)
 	return out;
 }
 
-long lxp_hostfs_open(lxp_proc_t *proc, const char *abspath, int linux_flags)
+static long hostfs_mount_open(lxp_proc_t *proc, const char *abspath, int linux_flags)
 {
 	const lxp_fs_ops_t *ops = g_lxp_fs_ops;
 	const char *path = lxp_hostfs_relative(abspath);
@@ -202,30 +219,48 @@ long lxp_hostfs_open(lxp_proc_t *proc, const char *abspath, int linux_flags)
 				   (linux_flags & (LXP_O_CREAT | LXP_O_TRUNC)) != 0))
 		return -LXP_EROFS;
 
-	int index = hostfs_slot_alloc();
-	if (index < 0)
-		return -LXP_EMFILE;
+	/* A shared table can change while the provider creates or truncates the file.
+	 * Reserve all three objects before submission and reuse them on every retry. */
+	int fd = proc->wait.kind == LXP_WAIT_HOSTFS ? proc->wait.data.hostfs.open_fd - 1 : -1;
+	if (fd < 0) {
+		int index = hostfs_slot_alloc();
+		if (index < 0)
+			return -LXP_EMFILE;
+		fd = lxp_fd_install(proc, LXP_FD_HOSTFS, index, linux_flags);
+		if (fd < 0)
+			return fd;
+		proc->files->fd[fd].pending = 1;
+		g_hostfs_open[index].reserved = 1;
+	}
 
 	lxp_fs_open_result_t opened;
 	hostfs_select(proc);
 	int rc = ops->object_open(path, hostfs_open_flags(linux_flags),
 				  (linux_flags & LXP_O_DIRECTORY) != 0, &opened);
-	if (rc != LXP_OK)
-		return hostfs_result(proc, rc);
-	if (opened.type == LXP_FS_TYPE_DIR) {
-		g_hostfs_open[index].handle.dir = opened.handle.dir;
-		g_hostfs_open[index].used = 1;
-		g_hostfs_open[index].is_dir = 1;
-		g_hostfs_open[index].inode = lxp_hostfs_path_inode(abspath);
-		g_hostfs_open[index].path_hash = lxp_path_hash(LXP_PATH_HASH_INIT, abspath);
-		return index;
+	if (rc != LXP_OK) {
+		long result = hostfs_result(proc, rc);
+		if (rc == LXP_ERR_WOULD_BLOCK && proc->wait.kind == LXP_WAIT_HOSTFS)
+			proc->wait.data.hostfs.open_fd = (uint16_t)(fd + 1);
+		else
+			hostfs_finish_open(proc, fd, 0);
+		return result;
 	}
-	if (opened.type != LXP_FS_TYPE_FILE)
+	if (opened.type != LXP_FS_TYPE_FILE && opened.type != LXP_FS_TYPE_DIR) {
+		hostfs_finish_open(proc, fd, 0);
 		return -LXP_EIO;
-	g_hostfs_open[index].handle.file = opened.handle.file;
-	g_hostfs_open[index].used = 1;
-	g_hostfs_open[index].inode = lxp_hostfs_path_inode(abspath);
-	return index;
+	}
+
+	lxp_hostfs_open_t *slot = hostfs_finish_open(proc, fd, 1);
+	slot->used = 1;
+	slot->inode = lxp_hostfs_path_inode(abspath);
+	if (opened.type == LXP_FS_TYPE_DIR) {
+		slot->handle.dir = opened.handle.dir;
+		slot->is_dir = 1;
+		slot->path_hash = lxp_path_hash(LXP_PATH_HASH_INIT, abspath);
+	} else {
+		slot->handle.file = opened.handle.file;
+	}
+	return fd;
 }
 
 int lxp_hostfs_is_dir(int index)
@@ -439,7 +474,8 @@ long lxp_hostfs_remount(lxp_proc_t *proc, int read_only)
 	 * set; callers can sync/close and retry. */
 	if (read_only != 0)
 		for (int i = 0; i < LXP_NHOSTFS_OPEN; i++)
-			if (g_hostfs_open[i].used && !g_hostfs_open[i].is_dir)
+			if (g_hostfs_open[i].reserved ||
+			    (g_hostfs_open[i].used && !g_hostfs_open[i].is_dir))
 				return -LXP_EBUSY;
 	(void)proc;
 	g_hostfs_read_only = read_only != 0;
@@ -452,8 +488,11 @@ long lxp_hostfs_unmount(lxp_proc_t *proc, const char *target)
 		return -LXP_ENODEV;
 	if (!target || strcmp(target, g_hostfs_mount_path) != 0)
 		return -LXP_EINVAL;
+	int retry = proc && proc->wait.kind == LXP_WAIT_HOSTFS;
+	/* Block an initial unmount while an open is reserved, but let a parked
+	 * unmount retry reach the serialized provider to collect its result. */
 	for (int i = 0; i < LXP_NHOSTFS_OPEN; i++)
-		if (g_hostfs_open[i].used)
+		if (g_hostfs_open[i].used || (!retry && g_hostfs_open[i].reserved))
 			return -LXP_EBUSY;
 	hostfs_select(proc);
 	long rc = hostfs_result(proc, g_lxp_fs_ops->unmount());
@@ -723,17 +762,6 @@ const lxp_file_ops_t lxp_hostfs_fops = {
 	.fsync = fop_fsync_hostfs,
 	.close = fop_close_hostfs,
 };
-
-static long hostfs_mount_open(lxp_proc_t *p, const char *path, int flags)
-{
-	long hi = lxp_hostfs_open(p, path, flags);
-	if (hi < 0)
-		return hi;
-	int fd = lxp_fd_install(p, LXP_FD_HOSTFS, (int)hi, flags);
-	if (fd < 0)
-		lxp_hostfs_close((int)hi);
-	return fd;
-}
 
 static long hostfs_mount_stat(lxp_proc_t *p, const char *path, int follow, struct lxp_stat *st)
 {
