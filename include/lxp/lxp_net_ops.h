@@ -124,6 +124,9 @@ typedef struct lxp_net_ops {
 	 * size. Positive requests use native tuning or, for fixed/shared budgets,
 	 * succeed unchanged if they fit and return INVALID_PARAM otherwise. */
 	int (*sock_buffer)(lxp_socket_t s, lxp_sock_type_t type, int tx, int *bytes);
+
+	/* Optional SO_REUSEADDR setter for streams and datagrams. enabled is 0 or 1. */
+	int (*sock_set_reuseaddr)(lxp_socket_t s, int enabled);
 } lxp_net_ops_t;
 
 #ifdef __cplusplus

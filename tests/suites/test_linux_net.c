@@ -290,6 +290,68 @@ static void test_net_buffer_errors(void **state)
 	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
 }
 
+static long set_reuse(lxp_proc_t *p, long fd, int val)
+{
+	return lxp_syscall(p, LXP_NR_setsockopt, fd, LXP_SOL_SOCKET, LXP_SO_REUSEADDR, (long)&val,
+			   sizeof(val), 0);
+}
+
+static int probe_reuse(lxp_socket_t s, int enabled)
+{
+	(void)s;
+	return enabled == 1 ? LXP_ERR_PERMISSION : LXP_ERR_EOF;
+}
+
+static void test_net_reuse_errors(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_STREAM, 0, 0, 0, 0);
+	assert_true(fd >= 3);
+	const lxp_net_ops_t *ops = g_lxp_net_ops;
+	lxp_net_ops_t probe = *ops;
+	probe.sock_set_reuseaddr = NULL;
+	publish_net(&probe);
+	long absent = set_reuse(&p, fd, 1);
+	probe.sock_set_reuseaddr = probe_reuse;
+	long on = set_reuse(&p, fd, -2);
+	long off = set_reuse(&p, fd, 0);
+	publish_net(ops);
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	assert_int_equal(absent, -LXP_ENOPROTOOPT);
+	assert_int_equal(on, -LXP_EACCES);
+	assert_int_equal(off, -LXP_EIO);
+}
+
+static void test_net_reuseaddr(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_DGRAM, 0, 0, 0, 0);
+	long peer = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_DGRAM, 0, 0, 0, 0);
+	assert_true(fd >= 3 && peer >= 3);
+	lxp_sockaddr_in dst;
+	guest_addr(&dst, 0);
+	unsigned len = sizeof(dst);
+	assert_int_equal(set_reuse(&p, fd, -1), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_bind, fd, (long)&dst, len, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getsockname, fd, (long)&dst, (long)&len, 0, 0, 0),
+			 0);
+	assert_int_equal(set_reuse(&p, peer, 1), 0);
+	assert_int_equal(set_reuse(&p, peer, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_bind, peer, (long)&dst, len, 0, 0, 0),
+			 -LXP_EADDRINUSE);
+	assert_int_equal(set_reuse(&p, peer, 1), 0);
+	long result = lxp_syscall(&p, LXP_NR_bind, peer, (long)&dst, len, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, peer, 0, 0, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+	assert_int_equal(result, 0);
+}
+
 static void test_net_setsockopt(void **state)
 {
 	(void)state;
@@ -1151,6 +1213,8 @@ int test_linux_net_run(void)
 		cmocka_unit_test(test_net_so_type),
 		cmocka_unit_test(test_net_getsockopt_lengths),
 		cmocka_unit_test(test_net_setsockopt),
+		cmocka_unit_test(test_net_reuse_errors),
+		cmocka_unit_test(test_net_reuseaddr),
 		cmocka_unit_test(test_net_buffers),
 		cmocka_unit_test(test_net_buffer_errors),
 		cmocka_unit_test(test_net_accept_rejects_blocking_provider),

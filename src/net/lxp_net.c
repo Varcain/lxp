@@ -582,20 +582,29 @@ long lxp_sock_setsockopt(lxp_proc_t *p, int oi, int level, int optname, const vo
 		return -LXP_EINVAL;
 	int buffer = level == LXP_SOL_SOCKET &&
 		     (optname == LXP_SO_SNDBUF || optname == LXP_SO_RCVBUF);
+	int reuse = level == LXP_SOL_SOCKET && optname == LXP_SO_REUSEADDR &&
+		    (o->type == LXP_SOCK_STREAM || o->type == LXP_SOCK_DGRAM);
 	/* These additional setters are compatibility no-ops. */
-	int supported = (level == LXP_SOL_SOCKET && optname == LXP_SO_REUSEADDR) ||
-			(level == LXP_SOL_SOCKET && optname == LXP_SO_BROADCAST &&
-			 o->type == LXP_SOCK_DGRAM) ||
-			(level == LXP_IPPROTO_TCP && optname == LXP_TCP_NODELAY &&
-			 o->type == LXP_SOCK_STREAM);
-	if (!supported && !buffer)
+	int compat = (level == LXP_SOL_SOCKET && optname == LXP_SO_BROADCAST &&
+		      o->type == LXP_SOCK_DGRAM) ||
+		     (level == LXP_IPPROTO_TCP && optname == LXP_TCP_NODELAY &&
+		      o->type == LXP_SOCK_STREAM);
+	if (!compat && !buffer && !reuse)
 		return -LXP_ENOPROTOOPT;
 	if (len < sizeof(int32_t))
 		return -LXP_EINVAL;
-	if (buffer) {
+	if (buffer || reuse) {
 		int32_t val;
 		if (!uval || lxp_copy_from_guest(p, &val, (uintptr_t)uval, sizeof(val)) != 0)
 			return -LXP_EFAULT;
+		if (reuse) {
+			if (!g_lxp_net_ops->sock_set_reuseaddr)
+				return -LXP_ENOPROTOOPT;
+			int r = g_lxp_net_ops->sock_set_reuseaddr(o->sock, val != 0);
+			if (r == LXP_ERR_NOT_SUPPORTED)
+				return -LXP_ENOPROTOOPT;
+			return r == LXP_ERR_EOF ? -LXP_EIO : lxp_net_errno_from_err(r);
+		}
 		if (val <= 0)
 			return -LXP_EINVAL;
 		int bytes = val;

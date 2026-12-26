@@ -352,6 +352,15 @@ static int p_getpeername(lxp_socket_t s, lxp_sockaddr_t *a)
 	from_sin(&sin, a);
 	return LXP_OK;
 }
+static int p_set_reuseaddr(lxp_socket_t s, int enabled)
+{
+	struct lxp_socket *socket = pool_lookup(s);
+	if (!socket)
+		return LXP_ERR_INVALID_PARAM;
+	int r = setsockopt(socket->fd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
+	return r == 0 ? LXP_OK : to_lxp_err(errno);
+}
+
 static int p_buffer(lxp_socket_t s, lxp_sock_type_t type, int tx, int *bytes)
 {
 	struct lxp_socket *socket = pool_lookup(s);
@@ -470,6 +479,7 @@ static const lxp_net_ops_t g_posix_net_ops = {
 	.sock_getpeername = p_getpeername,
 	.sock_get_error = p_get_error,
 	.sock_buffer = p_buffer,
+	.sock_set_reuseaddr = p_set_reuseaddr,
 	.netif_get_addr = nif_get_addr,
 	.netif_get_hwaddr = nif_get_hwaddr,
 	.netif_get_flags = nif_get_flags,
