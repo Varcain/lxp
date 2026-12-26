@@ -1202,11 +1202,8 @@ static void test_conf_fsmutate(void **state)
 			 -LXP_EROFS);
 }
 
-/* A sparse write must read back as zero in the hole. A tmpfs node keeps its backing block
- * (with its old contents) across a truncate-to-zero, so a subsequent write past the new EOF
- * must zero the [size, offset) gap — else it leaks the stale bytes (across files, once the
- * shared pool block is reused for a different node). Exercises both the write and pwrite
- * paths; without the fix the hole reads back the sentinel. */
+/* A reused pool block can contain stale data. Both write and pwrite must
+ * zero the gap between the truncated EOF and the new write offset. */
 static void test_conf_tmpfs_sparse_hole_zeroed(void **state)
 {
 	(void)state;
@@ -1226,7 +1223,7 @@ static void test_conf_tmpfs_sparse_hole_zeroed(void **state)
 	long fd = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path,
 		     LXP_O_RDWR | LXP_O_CREAT | LXP_O_TRUNC, 0644, 0, 0);
 	assert_true(fd >= 3);
-	/* fill 256 bytes with the sentinel, then truncate to 0 (the block + its bytes survive). */
+	/* Fill the block with a sentinel before returning it to the pool. */
 	assert_int_equal(SC(&p, LXP_NR_write, fd, (long)(uintptr_t)sentinel, 256, 0, 0, 0), 256);
 	assert_int_equal(SC(&p, LXP_NR_ftruncate64, fd, 0, 0, 0, 0, 0), 0);
 

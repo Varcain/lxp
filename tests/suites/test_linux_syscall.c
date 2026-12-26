@@ -1346,6 +1346,73 @@ static void test_lnx_tmpfs_failed_open_preserves_files(void **state)
 	assert_int_equal(removed, 0);
 }
 
+static long resize_file(lxp_proc_t *p, long fd, long size)
+{
+	return lxp_syscall(p, LXP_NR_ftruncate64, fd, 0, size, 0, 0, 0);
+}
+
+/* The same competing allocation must fit after truncation, before final close. */
+static void check_tmpfs_shrink(int reopen)
+{
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
+#define S(x) ((long)(uintptr_t)(x))
+	const char *path = "/tmp/shrink", *other = "/tmp/other";
+	long size = LXP_WFS_POOL * 3 / 4;
+	long a = lxp_syscall(&p, LXP_NR_open, S(path), LXP_O_CREAT | LXP_O_RDWR, 0644, 0, 0, 0);
+	long b = create_fd(&p, other);
+	long grow = resize_file(&p, a, size);
+	long written = ap_write(&p, a, "keepdrop");
+	long before = resize_file(&p, b, size);
+	long trunc = 0;
+	if (reopen)
+		trunc = lxp_syscall(&p, LXP_NR_open, S(path), LXP_O_WRONLY | LXP_O_TRUNC, 0, 0, 0,
+				    0);
+	long removed = lxp_syscall(&p, LXP_NR_unlink, S(path), 0, 0, 0, 0, 0);
+	if (!reopen)
+		trunc = resize_file(&p, a, 4);
+	long retry = resize_file(&p, b, size);
+	long offset = lxp_syscall(&p, LXP_NR_lseek, a, 0, LXP_SEEK_CUR, 0, 0, 0);
+	long empty = ap_write(&p, a, "");
+	long end = lxp_syscall(&p, LXP_NR_lseek, a, 0, LXP_SEEK_END, 0, 0, 0);
+	char buf[8];
+	long regrow = resize_file(&p, a, sizeof(buf));
+	long read = lxp_syscall(&p, LXP_NR_pread64, a, S(buf), sizeof(buf), 0, 0, 0);
+	lxp_fd_close_all(&p);
+	long cleanup = lxp_syscall(&p, LXP_NR_unlink, S(other), 0, 0, 0, 0, 0);
+#undef S
+	assert_int_equal(grow, 0);
+	assert_int_equal(written, 8);
+	assert_int_equal(before, -LXP_EFBIG);
+	assert_true(reopen ? trunc >= 3 : trunc == 0);
+	assert_int_equal(removed, 0);
+	assert_int_equal(cleanup, 0);
+	assert_int_equal(retry, 0);
+	assert_int_equal(offset, 8);
+	assert_int_equal(empty, 0);
+	assert_int_equal(end, reopen ? 0 : 4);
+	assert_int_equal(regrow, 0);
+	assert_int_equal(read, sizeof(buf));
+	char expected[8] = {0};
+	if (!reopen)
+		memcpy(expected, "keep", 4);
+	assert_memory_equal(buf, expected, sizeof(buf));
+}
+
+static void test_lnx_tmpfs_open_trunc_reclaims_bytes(void **state)
+{
+	(void)state;
+	check_tmpfs_shrink(1);
+}
+
+static void test_lnx_tmpfs_ftruncate_reclaims_bytes(void **state)
+{
+	(void)state;
+	check_tmpfs_shrink(0);
+}
+
 /* A full tmpfs is ENOSPC, as on Linux, whether it ran out of bytes or of nodes: not
  * EFBIG (a file-size limit) or EMFILE (the descriptor table). Everything made here is
  * removed before the checks, so a failure cannot leave the shared tmpfs full. */
@@ -2236,6 +2303,8 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_tmpfs_unlink_open),
 		cmocka_unit_test(test_lnx_tmpfs_create_needs_parent),
 		cmocka_unit_test(test_lnx_tmpfs_failed_open_preserves_files),
+		cmocka_unit_test(test_lnx_tmpfs_open_trunc_reclaims_bytes),
+		cmocka_unit_test(test_lnx_tmpfs_ftruncate_reclaims_bytes),
 		cmocka_unit_test(test_lnx_tmpfs_full_is_enospc),
 		cmocka_unit_test(test_lnx_getdents),
 		cmocka_unit_test(test_lnx_execve),

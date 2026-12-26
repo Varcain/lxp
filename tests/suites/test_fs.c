@@ -23,6 +23,7 @@
 #include "fs/lxp_path.h"
 #include "fs/lxp_pipe.h"
 #include "fs/lxp_tmpfs.h"
+#include "fs/lxp_vfs.h"
 #include "lxp_internal.h"
 #include "lxp_text.h"
 #include "proc/lxp_procfs.h"
@@ -196,6 +197,35 @@ static void test_tmpfs_reclaim(void **s)
 	assert_null(lxp_wnode_at(g)->data); /* lxp_wfs_free clears the node */
 }
 
+/* Regrowth can fit in the original block even when a rounded request cannot. */
+static void test_tmpfs_regrow(void **s)
+{
+	(void)s;
+	wfs_reset();
+	int a = lxp_wfs_create("/tmp/a", LXP_S_IFREG | 0644u);
+	int b = lxp_wfs_create("/tmp/b", LXP_S_IFREG | 0644u);
+	assert_true(a >= 0 && b >= 0);
+	lxp_ofd_t file = {.file_idx = a};
+	assert_int_equal(lxp_tmpfs_fops.ftruncate(NULL, &file, 600), 0);
+	assert_int_equal(lxp_tmpfs_fops.ftruncate(NULL, &file, 300), 0);
+	assert_int_equal(lxp_tmpfs_fops.ftruncate(NULL, &file, 301), 0);
+	assert_int_equal(lxp_tmpfs_fops.ftruncate(NULL, &file, 600), 0);
+	assert_int_equal(lxp_wfs_reserve(b, LXP_WFS_POOL - 1024), 0);
+	lxp_wnode_at(b)->data[0] = 0x5a;
+
+	/* The 608-byte payload retains both alignment slack and a tail too
+	 * small for a free block when the following block is occupied. */
+	const size_t lengths[] = {599, 592};
+	for (size_t i = 0; i < 2; i++) {
+		lxp_wnode_at(a)->data[599] = 0xab;
+		assert_int_equal(lxp_tmpfs_fops.ftruncate(NULL, &file, lengths[i]), 0);
+		assert_int_equal(lxp_tmpfs_fops.ftruncate(NULL, &file, 600), 0);
+		assert_int_equal(lxp_wnode_at(a)->data[599], 0);
+		assert_int_equal(lxp_wnode_at(b)->data[0], 0x5a);
+	}
+	wfs_reset();
+}
+
 /* ---- pipe: alloc + the empty/no-peer guard paths ------------------------------ */
 static void test_pipe_guards(void **s)
 {
@@ -337,10 +367,14 @@ static void test_user_helpers(void **s)
 int test_fs_run(void)
 {
 	const struct CMUnitTest tests[] = {
-		cmocka_unit_test(test_path_normalize), cmocka_unit_test(test_path_rootfs_resolve),
-		cmocka_unit_test(test_tmpfs_nodes),    cmocka_unit_test(test_tmpfs_reclaim),
+		cmocka_unit_test(test_path_normalize),
+		cmocka_unit_test(test_path_rootfs_resolve),
+		cmocka_unit_test(test_tmpfs_nodes),
+		cmocka_unit_test(test_tmpfs_reclaim),
+		cmocka_unit_test(test_tmpfs_regrow),
 		cmocka_unit_test(test_tmpfs_rename_moves_children),
-		cmocka_unit_test(test_pipe_guards),    cmocka_unit_test(test_procfs),
+		cmocka_unit_test(test_pipe_guards),
+		cmocka_unit_test(test_procfs),
 		cmocka_unit_test(test_user_helpers),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

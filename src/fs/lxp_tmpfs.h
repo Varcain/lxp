@@ -8,8 +8,7 @@
  * directories (mkdir), and symlinks (ln -s) created at runtime live here (e.g.
  * `mkdir /tmp/d`, `echo x > /tmp/f`). Nodes are global kernel state (shared across
  * processes, like pipes), keyed by absolute path; file bytes come from a fixed pool
- * managed by the arena allocator, so a node's block is reclaimed on growth and on
- * removal (ENOSPC only when the live set truly exhausts the pool).
+ * managed by the arena allocator. Truncation returns reusable space to the pool.
  *
  * The node objects, pool and FD_TMPFS file operations live in src/fs/lxp_tmpfs.c; the
  * path syscalls and getdents reach a node via lxp_wnode_at().
@@ -47,6 +46,9 @@ int lxp_wfs_create(const char *abspath, uint32_t mode);
 /* Ensure node i can hold `need` bytes (grows from the pool, reclaiming the old
  * block). 0 on success, -1 if the pool is exhausted. */
 int lxp_wfs_reserve(int i, size_t need);
+
+/* Shorten a regular file in place, releasing its entire allocation at zero. */
+void lxp_wfs_shrink(int i, size_t size);
 
 /* Retain/release one open-file description for node i. dup/fork aliases share
  * that description and therefore do not add another node reference. */

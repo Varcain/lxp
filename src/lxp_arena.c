@@ -149,6 +149,19 @@ int lxp_arena_init(lxp_arena_t *arena, void *buf, size_t size)
 	return LXP_OK;
 }
 
+static void arena_split(struct lxp_arena_blk *b, size_t need)
+{
+	/* Split when the tail can host another header plus a minimum slot. */
+	if (b->payload - need >= ARENA_HDR + LXP_ARENA_ALIGN) {
+		struct lxp_arena_blk *rem =
+			(struct lxp_arena_blk *)((uint8_t *)b + ARENA_HDR + need);
+		rem->payload = b->payload - need - ARENA_HDR;
+		rem->is_free = 1;
+		rem->magic = ARENA_MAGIC;
+		b->payload = need;
+	}
+}
+
 void *lxp_arena_alloc(lxp_arena_t *arena, size_t size)
 {
 	size_t need = arena_align(size == 0 ? 1 : size);
@@ -159,15 +172,7 @@ void *lxp_arena_alloc(lxp_arena_t *arena, size_t size)
 	if (!arena_walk(arena, need, 0, &b, NULL) || !b)
 		return NULL;
 
-	/* Split when the tail can host another header plus a minimum slot. */
-	if (b->payload - need >= ARENA_HDR + LXP_ARENA_ALIGN) {
-		struct lxp_arena_blk *rem =
-			(struct lxp_arena_blk *)((uint8_t *)b + ARENA_HDR + need);
-		rem->payload = b->payload - need - ARENA_HDR;
-		rem->is_free = 1;
-		rem->magic = ARENA_MAGIC;
-		b->payload = need;
-	}
+	arena_split(b, need);
 
 	size_t footprint = ARENA_HDR + b->payload;
 	if (arena->used > arena->size - footprint)
@@ -205,14 +210,9 @@ void *lxp_arena_realloc(lxp_arena_t *arena, void *ptr, size_t size)
 	if (!arena_walk(arena, 0, (uintptr_t)ptr, &b, NULL) || !b || b->is_free)
 		return NULL;
 	size_t old_payload = b->payload;
-	if (need <= old_payload)
-		return ptr;
 
-	/*
-	 * Prefer consuming the following free block. This is the important case
-	 * for geometrically growing buffers: it avoids requiring old+new capacity
-	 * at the same time and keeps the operation failure-atomic.
-	 */
+	/* Include the adjacent free extent before splitting so a shrink leaves
+	 * one reusable tail and growth need not allocate a second block. */
 	uintptr_t end = (uintptr_t)arena->base + arena->size;
 	uintptr_t next_addr = (uintptr_t)b + ARENA_HDR + old_payload;
 	if (next_addr < end) {
@@ -221,22 +221,17 @@ void *lxp_arena_realloc(lxp_arena_t *arena, void *ptr, size_t size)
 		if (next->is_free && combined >= need) {
 			next->magic = 0;
 			b->payload = combined;
-			if (combined - need >= ARENA_HDR + LXP_ARENA_ALIGN) {
-				struct lxp_arena_blk *rem =
-					(struct lxp_arena_blk *)((uint8_t *)b + ARENA_HDR + need);
-				rem->payload = combined - need - ARENA_HDR;
-				rem->is_free = 1;
-				rem->magic = ARENA_MAGIC;
-				b->payload = need;
-			}
-			arena->used += b->payload - old_payload;
-			if (arena->used > arena->high_water)
-				arena->high_water = arena->used;
-			for (size_t i = 0; i < LXP_ARENA_MAX_MAPPINGS; i++)
-				if (arena->mappings[i].addr == (uintptr_t)ptr)
-					arena->mappings[i].len = size;
-			return ptr;
 		}
+	}
+	if (need <= b->payload) {
+		arena_split(b, need);
+		arena->used = arena->used - old_payload + b->payload;
+		if (arena->used > arena->high_water)
+			arena->high_water = arena->used;
+		for (size_t i = 0; i < LXP_ARENA_MAX_MAPPINGS; i++)
+			if (arena->mappings[i].addr == (uintptr_t)ptr)
+				arena->mappings[i].len = size;
+		return ptr;
 	}
 
 	void *replacement = lxp_arena_alloc(arena, size);

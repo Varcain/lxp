@@ -107,7 +107,8 @@ void *lxp_arena_calloc(lxp_arena_t *arena, size_t size);
 /**
  * @brief Resize an arena allocation while preserving its contents.
  *
- * The allocator first grows into an adjacent free extent, so a buffer can
+ * Shrinking releases usable tails in place. Growth first uses any
+ * adjacent free extent, so a buffer can
  * consume the arena's remaining capacity without temporarily needing a second
  * full-size allocation. If in-place growth is impossible, it falls back to an
  * allocate-copy-free transaction; failure leaves @p ptr and its contents

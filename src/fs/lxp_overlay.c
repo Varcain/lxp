@@ -84,7 +84,7 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 			return fd;
 		}
 		if (flags & LXP_O_TRUNC)
-			lxp_wnode_at(wi)->size = 0;
+			lxp_wfs_shrink(wi, 0);
 		return fd;
 	}
 	if (wi >= 0)

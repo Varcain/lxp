@@ -120,6 +120,16 @@ static void test_arena_realloc_in_place(void **s)
 	assert_ptr_equal(grown, p);
 	for (size_t i = 0; i < sizeof(g_buf) / 2; i++)
 		assert_int_equal(grown[i], 0x5a);
+
+	size_t full = sizeof(g_buf) - LXP_ARENA_ALIGN;
+	assert_ptr_equal(lxp_arena_realloc(&a, p, full), p);
+	assert_null(lxp_arena_alloc(&a, 1));
+	assert_ptr_equal(lxp_arena_realloc(&a, p, 64), p);
+	assert_int_equal(lxp_arena_used(&a), LXP_ARENA_ALIGN + 64);
+	assert_int_equal(lxp_arena_high_water(&a), sizeof(g_buf));
+	assert_non_null(lxp_arena_alloc(&a, full - 64 - LXP_ARENA_ALIGN));
+	for (size_t i = 0; i < 64; i++)
+		assert_int_equal(p[i], 0x5a);
 }
 
 /* An allocation larger than the region fails (NULL), leaving the arena usable. */
@@ -311,7 +321,7 @@ static void test_arena_tracked_extent(void **s)
 	assert_false(lxp_arena_free_tracked(&a, p, 100));
 }
 
-/* A tracked allocation keeps an exact, updated extent after in-place growth. */
+/* A tracked allocation keeps an exact, updated extent after in-place resizing. */
 static void test_arena_realloc_tracked_extent(void **s)
 {
 	(void)s;
@@ -326,6 +336,14 @@ static void test_arena_realloc_tracked_extent(void **s)
 	assert_int_equal(grown[0], 0xa5);
 	assert_false(lxp_arena_free_tracked(&a, grown, 100));
 	assert_true(lxp_arena_free_tracked(&a, grown, 1000));
+
+	grown = lxp_arena_alloc_tracked(&a, 1000);
+	assert_non_null(grown);
+	assert_ptr_equal(lxp_arena_realloc(&a, grown, 101), grown);
+	assert_false(lxp_arena_free_tracked(&a, grown, 1000));
+	assert_ptr_equal(lxp_arena_realloc(&a, grown, 100), grown);
+	assert_false(lxp_arena_free_tracked(&a, grown, 101));
+	assert_true(lxp_arena_free_tracked(&a, grown, 100));
 }
 
 /* The privileged tracking table is deliberately fixed-size. Exhaustion must

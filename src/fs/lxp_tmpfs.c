@@ -9,8 +9,8 @@
  * lxp_wfs_find() / lxp_wfs_create() / lxp_wfs_reserve() / lxp_wfs_free().
  *
  * File bytes come from a fixed pool managed by the module's arena allocator
- * (first-fit + boundary coalescing), so a node's block is reclaimed when the file
- * grows (the old block is freed) or is removed (lxp_wfs_free).
+ * (first-fit + boundary coalescing). Shrinking releases usable tails, and
+ * the last close of an unlinked file releases any remaining allocation.
  */
 #include "fs/lxp_tmpfs.h"
 
@@ -88,8 +88,7 @@ int lxp_wfs_reserve(int i, size_t need)
 		return -1;
 	if (need > SIZE_MAX - 255u)
 		return -1;
-	size_t mincap = (need + 255u) & ~(size_t)255u;
-	size_t ncap = mincap;
+	size_t ncap = (need + 255u) & ~(size_t)255u;
 	if (w->cap > max_payload / 2u)
 		ncap = max_payload;
 	else if (w->cap * 2u > ncap) /* geometric growth: O(n), not O(n^2) */
@@ -101,8 +100,8 @@ int lxp_wfs_reserve(int i, size_t need)
 		g_wfs_ready = 1;
 	}
 	uint8_t *nd = lxp_arena_realloc(&g_wfs_arena, w->data, ncap);
-	if (!nd && ncap != mincap) {
-		ncap = mincap; /* the geometric step did not fit; take exactly what is needed */
+	if (!nd && ncap != need) {
+		ncap = need; /* A rounded request can exceed the space retained after shrink. */
 		nd = lxp_arena_realloc(&g_wfs_arena, w->data, ncap);
 	}
 	if (!nd)
@@ -110,6 +109,19 @@ int lxp_wfs_reserve(int i, size_t need)
 	w->data = nd;
 	w->cap = ncap;
 	return 0;
+}
+
+void lxp_wfs_shrink(int i, size_t size)
+{
+	lxp_wnode_t *w = &g_wnodes[i];
+	if (size == 0) {
+		lxp_arena_free(&g_wfs_arena, w->data);
+		w->data = NULL;
+		w->cap = 0;
+	} else if (lxp_arena_realloc(&g_wfs_arena, w->data, size)) {
+		w->cap = size;
+	}
+	w->size = size;
 }
 
 static void wfs_reclaim(int i)
@@ -226,6 +238,8 @@ static long fop_pwrite_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, const void *buf, size_
 	lxp_wnode_t *t = lxp_wnode_at(s->file_idx);
 	if ((t->mode & LXP_S_IFMT) == LXP_S_IFDIR)
 		return -LXP_EBADF;
+	if (!len)
+		return 0;
 	if (s->append) /* Linux appends even a positioned write on an O_APPEND fd */
 		local_off = t->size;
 	if (local_off + len < len) /* off+len wrapped a 32-bit size_t → tiny reserve, OOB write */
@@ -289,8 +303,10 @@ static long fop_ftruncate_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, uint64_t length)
 		if (lxp_wfs_reserve(s->file_idx, newlen) != 0)
 			return -LXP_EFBIG;
 		memset(t->data + t->size, 0, newlen - t->size);
+		t->size = newlen;
+	} else if (newlen < t->size || !newlen) {
+		lxp_wfs_shrink(s->file_idx, newlen);
 	}
-	t->size = newlen;
 	return 0;
 }
 
