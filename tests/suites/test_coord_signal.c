@@ -336,6 +336,7 @@ static void test_hostfs_wait_exit_releases_request(void **state)
 #if LXP_ENABLE_NETFS
 static int g_netfs_sock_dummy;
 static uint8_t g_netfs_last_tx;
+static int g_netfs_eof;
 
 static int mock_netfs_sock_open(lxp_af_t af, lxp_sock_type_t type, int proto, lxp_socket_t *out)
 {
@@ -407,6 +408,12 @@ static int mock_netfs_sock_recv(lxp_socket_t s, void *b, size_t n, size_t *got, 
 		len = sizeof(rattach);
 		break;
 	case 110: /* Twalk */
+		if (g_netfs_eof) {
+			g_netfs_eof = 0;
+			g_netfs_last_tx = 0;
+			*got = 0;
+			return LXP_OK;
+		}
 		reply = rwalk;
 		len = sizeof(rwalk);
 		break;
@@ -464,6 +471,7 @@ static void init_mock_netfs(void)
 {
 	g_lxp_rt.cfg = &g_mock_cfg;
 	g_netfs_last_tx = 0;
+	g_netfs_eof = 0;
 	lxp_async_gate_init(&g_fs_gate);
 	lxp_providers_publish(&g_mock_netfs_net_ops, NULL, &g_fs_redirect_ops, NULL);
 	const lxp_netfs_config_t netfs_cfg = {
@@ -552,6 +560,72 @@ static void test_inflight_netfs_owner_exit(void **state)
 {
 	(void)state;
 	check_stopped_netfs_exit(1);
+}
+
+static int complete_mock_open(lxp_proc_t *p, int fd)
+{
+	assert_int_equal(lxp_netfs_open(p, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	int oi = p->wait.data.io.object;
+	long rc = -LXP_EAGAIN;
+	for (int i = 0; i < 10 && rc == -LXP_EAGAIN; i++)
+		rc = lxp_netfs_retry(p);
+	assert_int_equal(rc, fd);
+	assert_int_equal(lxp_wait_complete(p, LXP_WAIT_NETFS), 0);
+	return oi;
+}
+
+static void test_netfs_disconnect_releases_pending_opens(void **state)
+{
+	(void)state;
+	init_mock_netfs();
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *peer = &g_lxp_rt.slots[1].proc;
+	lxp_guest_view_t view;
+	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
+	int installed = complete_mock_open(p, 3);
+	assert_int_equal(lxp_netfs_open(p, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	int detached = p->wait.data.io.object;
+	assert_int_equal(lxp_netfs_retry(p), -LXP_EAGAIN);
+	assert_int_equal(g_netfs_last_tx, 110); /* Twalk awaiting Rwalk */
+	lxp_netfs_cancel(p);
+	assert_int_equal(lxp_wait_interrupt(p, LXP_WAIT_NETFS), 0);
+	assert_int_equal(lxp_netfs_fstat(detached, NULL, NULL, NULL, NULL), 0);
+	lxp_guest_view_end(&view);
+
+	/* Leave one failed wait uncollected until its reservation is reused. */
+	assert_int_equal(lxp_coordinator_guest_view_begin(1, &view), LXP_OK);
+	assert_int_equal(lxp_netfs_open(peer, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	int pending = peer->wait.data.io.object;
+	lxp_guest_view_end(&view);
+
+	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
+	assert_int_equal(lxp_netfs_open(p, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	int failed = p->wait.data.io.object;
+	g_netfs_eof = 1;
+	assert_int_equal(lxp_netfs_retry(p), -LXP_EIO);
+	assert_int_equal(lxp_wait_complete(p, LXP_WAIT_NETFS), 0);
+	assert_int_equal(lxp_netfs_fstat(detached, NULL, NULL, NULL, NULL), -1);
+	assert_int_equal(lxp_netfs_fstat(pending, NULL, NULL, NULL, NULL), -1);
+	assert_int_equal(lxp_netfs_fstat(failed, NULL, NULL, NULL, NULL), -1);
+	assert_int_equal(lxp_fd_kind(p, 3), LXP_FD_NET);
+	assert_int_equal(lxp_netfs_fstat(installed, NULL, NULL, NULL, NULL), 0);
+	assert_int_equal(lxp_netfs_read(p, installed, NULL, 0), -LXP_ESTALE);
+	lxp_netfs_tick(3000000); /* Advance past the reconnect backoff. */
+	assert_int_equal(complete_mock_open(p, 4), detached);
+	assert_int_equal(complete_mock_open(p, 5), pending);
+	lxp_guest_view_end(&view);
+
+	assert_int_equal(lxp_coordinator_guest_view_begin(1, &view), LXP_OK);
+	lxp_netfs_cancel(peer);
+	assert_int_equal(lxp_wait_interrupt(peer, LXP_WAIT_NETFS), 0);
+	lxp_guest_view_end(&view);
+	assert_int_equal(lxp_netfs_fstat(pending, NULL, NULL, NULL, NULL), 0);
+	for (int fd = 3; fd <= 5; fd++)
+		assert_int_equal(lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	lxp_netfs_shutdown();
+	lxp_providers_clear();
 }
 
 /* When a parked hostfs open replays into netfs after a path redirect, wait
@@ -1926,6 +2000,7 @@ int test_coord_signal_run(void)
 #if LXP_ENABLE_NETFS
 		cmocka_unit_test_setup(test_queued_netfs_owner_exit, reset_state),
 		cmocka_unit_test_setup(test_inflight_netfs_owner_exit, reset_state),
+		cmocka_unit_test_setup(test_netfs_disconnect_releases_pending_opens, reset_state),
 		cmocka_unit_test_setup(test_hostfs_open_replay_handoff_to_netfs, reset_state),
 #endif
 #endif
