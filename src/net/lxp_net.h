@@ -65,6 +65,7 @@ extern "C" {
 #define LXP_SO_SNDBUF 7
 #define LXP_SO_RCVBUF 8
 #define LXP_TCP_NODELAY 1
+#define LXP_TCP_MAXSEG 2
 #define LXP_TCP_INFO 11
 #define LXP_MSG_PEEK 0x02
 #define LXP_MSG_TRUNC 0x20

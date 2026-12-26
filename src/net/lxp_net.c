@@ -536,17 +536,31 @@ static long sock_buffer(struct sock_open *o, int name, int *bytes)
 	return lxp_net_errno_from_err(r);
 }
 
-static long sock_tcp_info(lxp_socket_t sock, struct lxp_linux_tcp_info *out)
+union sockopt_result {
+	int32_t val;
+	struct lxp_linux_tcp_info info;
+};
+
+static long sock_tcp_option(lxp_socket_t sock, int name, union sockopt_result *result)
 {
 	lxp_tcp_info_t info = {0};
-	memset(out, 0, sizeof(*out));
-	if (!g_lxp_net_ops->sock_tcp_info)
+	int r = g_lxp_net_ops->sock_tcp_info ? g_lxp_net_ops->sock_tcp_info(sock, &info)
+					     : LXP_ERR_NOT_SUPPORTED;
+	if (r != LXP_OK && r != LXP_ERR_NOT_SUPPORTED)
+		return r == LXP_ERR_EOF ? -LXP_EIO : lxp_net_errno_from_err(r);
+	if (name == LXP_TCP_MAXSEG) {
+		if (r == LXP_ERR_NOT_SUPPORTED || !info.snd_mss)
+			return -LXP_ENOPROTOOPT;
+		if (info.snd_mss > INT32_MAX)
+			return -LXP_EIO;
+		result->val = (int32_t)info.snd_mss;
 		return 0;
-	int r = g_lxp_net_ops->sock_tcp_info(sock, &info);
+	}
+
+	struct lxp_linux_tcp_info *out = &result->info;
+	memset(out, 0, sizeof(*out));
 	if (r == LXP_ERR_NOT_SUPPORTED)
 		return 0;
-	if (r != LXP_OK)
-		return r == LXP_ERR_EOF ? -LXP_EIO : lxp_net_errno_from_err(r);
 	out->state = info.state;
 	out->snd_mss = info.snd_mss;
 	out->pmtu = info.pmtu;
@@ -564,7 +578,8 @@ long lxp_sock_getsockopt(lxp_proc_t *p, int oi, int level, int optname, void *uv
 	struct sock_open *o = open_slot(oi);
 	if (!o)
 		return -LXP_EBADF;
-	int tcp = level == LXP_IPPROTO_TCP && optname == LXP_TCP_INFO && o->type == LXP_SOCK_STREAM;
+	int tcp = level == LXP_IPPROTO_TCP && o->type == LXP_SOCK_STREAM &&
+		  (optname == LXP_TCP_INFO || optname == LXP_TCP_MAXSEG);
 	int scalar = level == LXP_SOL_SOCKET &&
 		     (optname == LXP_SO_TYPE || optname == LXP_SO_ERROR ||
 		      optname == LXP_SO_SNDBUF || optname == LXP_SO_RCVBUF);
@@ -577,17 +592,14 @@ long lxp_sock_getsockopt(lxp_proc_t *p, int oi, int level, int optname, void *uv
 		return -LXP_EINVAL;
 
 	/* Check both outputs first. Reading SO_ERROR can clear it in the provider. */
-	union {
-		int32_t val;
-		struct lxp_linux_tcp_info info;
-	} result;
-	uint32_t size = tcp ? sizeof(result.info) : sizeof(result.val);
+	union sockopt_result result;
+	uint32_t size = tcp && optname == LXP_TCP_INFO ? sizeof(result.info) : sizeof(result.val);
 	uint32_t n = cap < size ? cap : size;
 	if (!lxp_guest_access_ok(p, ulen, sizeof(cap), 1) ||
 	    (n && (!uval || !lxp_guest_access_ok(p, uval, n, 1))))
 		return -LXP_EFAULT;
 	if (tcp) {
-		long r = sock_tcp_info(o->sock, &result.info);
+		long r = sock_tcp_option(o->sock, optname, &result);
 		if (r)
 			return r;
 	} else if (optname == LXP_SO_TYPE) {
