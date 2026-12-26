@@ -46,9 +46,9 @@ int lxp_resolve_handler(const lxp_proc_t *proc, int sig, uintptr_t *entry, uint3
 }
 
 /* Reserve the next host-owned signal frame and install the handler mask. For a
- * signal that wakes rt_sigsuspend, the frame must restore the mask from before
- * the suspend, not the temporary wait mask. Consume that association here so a
- * signal nested inside the handler restores only its own entry mask. */
+ * signal that interrupts a masked wait, the frame must restore the mask from
+ * before the wait. Consume that association here so a nested signal restores
+ * only its own entry mask. */
 struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig, uint32_t sp)
 {
 	int slot = lxp_slot_of(proc);

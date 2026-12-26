@@ -455,10 +455,25 @@ static void lxp_blocked_retry_poll(int slot, lxp_proc_t *proc, struct lxp_blocke
 {
 	if (proc->wait.kind != LXP_WAIT_POLL || lxp_slot_runnable_load(slot))
 		return;
+	/* An ignored signal may have preceded another unblocked by the wait.
+	 * Give it a scan before an expired poll can restore the old mask. */
+	if (proc->sigsuspend_active && lxp_pending_deliverable(proc)) {
+		scan->progress = 1;
+		return;
+	}
 	long rc = lxp_poll_retry(proc);
 	if (rc != -LXP_EAGAIN) {
 		(void)lxp_wait_complete(proc, LXP_WAIT_POLL);
-		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), rc);
+		int sig = 0;
+		if (proc->sigsuspend_active) {
+			proc->sig_blocked = proc->sigsuspend_saved_mask;
+			proc->sigsuspend_active = 0;
+			sig = lxp_pending_take(proc);
+		}
+		if (sig)
+			lxp_deliver_signal_parked(slot, proc, sig, rc);
+		else
+			(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), rc);
 		scan->progress = 1;
 	}
 }
@@ -471,6 +486,9 @@ static void lxp_blocked_poll_deadline(int slot, lxp_proc_t *proc, uint64_t now,
 {
 	if (proc->wait.kind != LXP_WAIT_POLL || lxp_slot_runnable_load(slot))
 		return;
+	/* A masked poll can sleep solely for a signal or its timeout. */
+	if (proc->sigsuspend_active)
+		scan->any_busy = 1;
 	uint64_t deadline = proc->wait.data.poll.deadline_us;
 	if (deadline == UINT64_MAX)
 		return;

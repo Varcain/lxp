@@ -1613,6 +1613,148 @@ static lxp_proc_t *catching_task(int sig)
 	return proc;
 }
 
+struct poll_args {
+	uint64_t mask;
+	uint32_t pair[2];
+	int64_t timeout[2];
+	lxp_pollfd fd;
+	uint32_t readfds;
+	uint64_t one;
+};
+
+static struct poll_args *poll_memory(lxp_proc_t *p)
+{
+	static lxp_lowbuf_t buf;
+	if (!buf.base)
+		buf = lxp_lowbuf_map(sizeof(struct poll_args));
+	if (!buf.base || (uint64_t)(uintptr_t)buf.base + buf.cap - 1 > UINT32_MAX)
+		skip();
+	p->mm->region_lo = (uintptr_t)buf.base;
+	p->mm->region_hi = (uintptr_t)buf.base + buf.cap;
+	struct poll_args *a = (void *)buf.base;
+	*a = (struct poll_args){.pair = {(uintptr_t)&a->mask, 8}, .one = 1};
+	return a;
+}
+
+static void trap_poll(struct poll_args *a, int select, int zero)
+{
+	struct lxp_frame frame = {0};
+	uint32_t ts = zero ? (uintptr_t)a->timeout : 0;
+	if (select) {
+		frame.r[7] = LXP_NR_pselect6_time64;
+		frame.r[0] = a->fd.fd + 1;
+		frame.r[1] = (uintptr_t)&a->readfds;
+		frame.r[4] = ts;
+		frame.r[5] = (uintptr_t)a->pair;
+	} else {
+		frame.r[7] = LXP_NR_ppoll_time64;
+		frame.r[0] = (uintptr_t)&a->fd;
+		frame.r[1] = 1;
+		frame.r[2] = ts;
+		frame.r[3] = (uintptr_t)&a->mask;
+		frame.r[4] = 8;
+	}
+	frame.r[15] = 0x2220;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	lxp_execute_deferred(0);
+}
+
+static void test_poll_mask_exposes_pending_signal(void **state)
+{
+	(void)state;
+	for (int select = 0; select <= 1; select++) {
+		/* A zero-time probe with or without readiness, then a later signal. */
+		for (int scenario = 0; scenario < 3; scenario++) {
+			int ready = scenario == 1;
+			int later = scenario == 2;
+			reset_state(NULL);
+			lxp_proc_t *p = catching_task(RESTART_SIG);
+			struct poll_args *a = poll_memory(p);
+			int fd = lxp_syscall(p, LXP_NR_eventfd2, ready, 0, 0, 0, 0, 0);
+			assert_true(fd >= 0 && fd < 32);
+			a->fd = (lxp_pollfd){fd, LXP_POLLIN, 0};
+			a->readfds = 1u << fd;
+			a->mask = lxp_sig_bit(64) | lxp_sig_bit(LXP_SIGUSR1);
+			p->sighand->restart = lxp_sig_bit(RESTART_SIG);
+			uint64_t old = lxp_sig_bit(RESTART_SIG) | lxp_sig_bit(LXP_SIGCHLD);
+			p->sig_blocked = old;
+			if (!later)
+				p->pending_sigs = old;
+			trap_poll(a, select, !later);
+			if (later) {
+				assert_false(lxp_scan_blocked(1).progress);
+				lxp_signal_latch(p, RESTART_SIG);
+			}
+			assert_int_equal(a->readfds, 1u << fd);
+			if (ready) {
+				assert_int_equal(g_mock.resume_r0, 1);
+				assert_int_equal(p->pending_sigs, old);
+			} else {
+				for (int i = 0; i < 2 && !g_mock.resume_calls; i++)
+					(void)lxp_scan_blocked(UINT64_MAX);
+				assert_int_equal(g_mock.resume_r0, RESTART_SIG);
+				assert_int_equal(p->sig_blocked,
+						 a->mask | lxp_sig_bit(RESTART_SIG));
+				struct lxp_frame f = {0};
+				lxp_sig_restore(&f, p);
+				assert_int_equal((int32_t)f.r[0], -LXP_EINTR);
+				assert_int_equal(f.r[15], 0x2220);
+			}
+			assert_int_equal(p->sig_blocked, old);
+			assert_false(p->sigsuspend_active);
+			assert_int_equal(g_mock.resume_calls, 1);
+			assert_int_equal(lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+		}
+	}
+}
+
+static void test_poll_mask_restored_on_completion(void **state)
+{
+	(void)state;
+	for (int select = 0; select <= 1; select++) {
+		const int results[] = {0, 1, -LXP_EFAULT};
+		for (unsigned i = 0; i < 3; i++) {
+			reset_state(NULL);
+			lxp_proc_t *p = catching_task(LXP_SIGUSR1);
+			struct poll_args *a = poll_memory(p);
+			int fd = lxp_syscall(p, LXP_NR_eventfd2, 0, 0, 0, 0, 0, 0);
+			assert_true(fd >= 0 && fd < 32);
+			a->fd = (lxp_pollfd){fd, LXP_POLLIN, 0};
+			a->readfds = 1u << fd;
+			uint64_t blocked = lxp_sig_bit(LXP_SIGUSR1) | lxp_sig_bit(64);
+			a->mask = blocked | lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP);
+			p->sig_blocked = lxp_sig_bit(LXP_SIGUSR2);
+			trap_poll(a, select, 0);
+			a->mask = 0;
+			lxp_signal_latch(p, LXP_SIGUSR1);
+			assert_false(lxp_scan_blocked(1).progress);
+			assert_int_equal(p->sig_blocked, blocked);
+			assert_int_equal(p->wait.kind, LXP_WAIT_POLL);
+			if (results[i] == 0)
+				p->wait.data.poll.deadline_us = 0;
+			else if (results[i] == 1)
+				assert_int_equal(lxp_syscall(p, LXP_NR_write, fd,
+							     (uintptr_t)&a->one, 8, 0, 0, 0),
+						 8);
+			else
+				p->mm->region_hi = (uintptr_t)&a->fd;
+			assert_true(lxp_scan_blocked(1).progress);
+			assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+			assert_false(p->sigsuspend_active);
+			assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+			assert_int_equal(p->sig_blocked,
+					 lxp_sig_bit(LXP_SIGUSR1) | lxp_sig_bit(LXP_SIGUSR2));
+			assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, results[i]);
+			assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask,
+					 lxp_sig_bit(LXP_SIGUSR2));
+			if (results[i] >= 0)
+				assert_int_equal(select ? a->readfds : (unsigned)a->fd.revents,
+						 results[i] ? (select ? 1u << fd : LXP_POLLIN) : 0);
+			assert_int_equal(lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+		}
+	}
+}
+
 /* Slot 0's @p proc, blocking @p blocked with @p sig pending, traps rt_sigsuspend(&empty)
  * and the coordinator runs it. The wait mask sits in a low-4 GiB buffer so the 32-bit
  * frame register can carry its address. */
@@ -1975,6 +2117,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_at_boundary, reset_state),
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_in_wait, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_poll_mask_exposes_pending_signal, reset_state),
+		cmocka_unit_test_setup(test_poll_mask_restored_on_completion, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_waits_past_an_ignored_signal, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_waits_past_a_stop, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_leaves_no_mask_for_a_later_handler,

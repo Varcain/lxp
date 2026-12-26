@@ -344,8 +344,8 @@ typedef struct lxp_proc {
 	 * signal whose bit is set is deferred at delivery until unblocked; a handler blocks
 	 * its own signal for its duration (restored at rt_sigreturn). SIGKILL/SIGSTOP never. */
 	uint64_t sig_blocked;
-	/* rt_sigsuspend atomically installs a wait mask. The saved mask is restored
-	 * after the caught signal handler returns. */
+	/* rt_sigsuspend, ppoll and pselect6 restore the caller mask on normal
+	 * completion or through the interrupting handler's signal frame. */
 	uint64_t sigsuspend_saved_mask;
 	int sigsuspend_active; /**< Wait mask installed; next caught signal frame consumes saved_mask. */
 	/* The coordinator consumes at most one typed action and one typed blocking

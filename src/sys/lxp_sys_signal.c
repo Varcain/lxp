@@ -99,6 +99,26 @@ long lxp_sys_rt_sigprocmask(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
+/* ARM kernel sigset_t is two words. SIGKILL and SIGSTOP are never blockable. */
+int lxp_wait_mask_read(const lxp_proc_t *proc, uintptr_t uset, size_t size, uint64_t *mask)
+{
+	uint32_t w[2];
+	if (size != sizeof(w))
+		return -LXP_EINVAL;
+	if (!uset || lxp_copy_from_guest(proc, w, uset, sizeof(w)) != 0)
+		return -LXP_EFAULT;
+	*mask = (uint64_t)w[0] | ((uint64_t)w[1] << 32);
+	*mask &= ~(lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP));
+	return 0;
+}
+
+void lxp_wait_mask_install(lxp_proc_t *proc, uint64_t mask)
+{
+	proc->sigsuspend_saved_mask = proc->sig_blocked;
+	proc->sig_blocked = mask;
+	proc->sigsuspend_active = 1;
+}
+
 /* (unewset, sigsetsize) */
 long lxp_sys_rt_sigsuspend(lxp_proc_t *proc, const long a[6])
 {
@@ -106,21 +126,14 @@ long lxp_sys_rt_sigsuspend(lxp_proc_t *proc, const long a[6])
 	 * pause() does, even with a signal already pending: the parked-signal scan gives Linux's
 	 * outcome. An ignored or dropped signal keeps the wait, a stop keeps it across SIGCONT,
 	 * and a caught one returns -EINTR through a handler frame that restores the prior mask. */
-	uintptr_t uset = (uintptr_t)a[0];
-	size_t sz = (size_t)a[1];
-	if (sz != 8)
-		return -LXP_EINVAL; /* Linux: sigsetsize must equal sizeof(kernel sigset_t) */
-	uint32_t w[2];
-	if (!uset || lxp_copy_from_guest(proc, w, uset, sizeof(w)) != 0)
-		return -LXP_EFAULT; /* the whole 8-byte mask, or nothing */
+	uint64_t mask;
+	int rc = lxp_wait_mask_read(proc, (uintptr_t)a[0], (size_t)a[1], &mask);
+	if (rc)
+		return rc;
 	lxp_wait_t wait = {.kind = LXP_WAIT_SIGSUSPEND};
 	if (lxp_wait_begin(proc, &wait) != 0)
 		return -LXP_EAGAIN;
-	uint64_t m = (uint64_t)w[0] | ((uint64_t)w[1] << 32);
-	m &= ~(lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP)); /* never blockable */
-	proc->sigsuspend_saved_mask = proc->sig_blocked;
-	proc->sig_blocked = m;
-	proc->sigsuspend_active = 1;
+	lxp_wait_mask_install(proc, mask);
 	return -LXP_EINTR;
 }
 

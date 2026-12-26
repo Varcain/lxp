@@ -867,6 +867,88 @@ static long poll_pump(lxp_proc_t *p)
 	return -LXP_EAGAIN;
 }
 
+static int console_has_key(void *ctx)
+{
+	return *(int *)ctx;
+}
+
+static void test_conf_poll_mask(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	uint64_t *mask = lxp_conf_alloc(fx, 8);
+	uint32_t *pair = lxp_conf_alloc(fx, 8);
+	int64_t *ts = lxp_conf_alloc(fx, 16);
+	lxp_pollfd *pf = lxp_conf_alloc(fx, sizeof(*pf));
+	*pf = (lxp_pollfd){0, LXP_POLLIN, 42};
+	*mask = 1;
+	ts[0] = ts[1] = 0;
+	p.sig_blocked = 2;
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, 1, (long)ts, (long)mask, 4, 0),
+			 -LXP_EINVAL);
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, 1, (long)ts, 1, 8, 0), -LXP_EFAULT);
+	assert_int_equal(pf->revents, 42);
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, 0, 0, 0, 0, (long)ts, 1), -LXP_EFAULT);
+	pair[0] = 1;
+	pair[1] = 16;
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, 0, 0, 0, 0, (long)ts, (long)pair),
+			 -LXP_EINVAL);
+	pair[1] = 8;
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, 0, 0, 0, 0, (long)ts, (long)pair),
+			 -LXP_EFAULT);
+	pair[0] = 0;
+	pair[1] = 16;
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, 0, 0, 0, 0, (long)ts, (long)pair), 0);
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, 0, 0, (long)ts, 0, 16, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, 0, 0, (long)ts, (long)mask, 8, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+	assert_false(p.sigsuspend_active);
+	assert_int_equal(p.sig_blocked, 2);
+
+	/* Waiting for input must not hold up an output console. */
+	int key = 0;
+	p.io_ctx = &key;
+	p.console_poll = console_has_key;
+	*pf = (lxp_pollfd){1, LXP_POLLOUT, 0};
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, 1, 0, (long)mask, 8, 0), 1);
+	assert_int_equal(pf->revents, LXP_POLLOUT);
+	*pf = (lxp_pollfd){0, LXP_POLLIN, 0};
+
+	/* Empty waits and short console probes must not report spurious readiness. */
+	for (int mode = 0; mode < 4; mode++) {
+		ts[1] = 50000000;
+		p.console_poll = mode == 3 ? console_has_key : NULL;
+		long timeout = mode == 1 || mode == 2 ? (long)ts : 0;
+		assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, mode >= 2, timeout,
+				    (long)mask, 8, 0),
+				 0);
+		assert_int_equal(p.wait.kind, LXP_WAIT_POLL);
+		assert_int_equal(p.sig_blocked, 1);
+		assert_int_equal(lxp_poll_retry(&p), -LXP_EAGAIN);
+		assert_int_equal(SC(&p, LXP_NR_ppoll_time64, 0, 0, 0, (long)ts, 8, 0), -LXP_EAGAIN);
+		assert_int_equal(p.sig_blocked, 1);
+		assert_int_equal(p.sigsuspend_saved_mask, 2);
+		(void)lxp_wait_complete(&p, LXP_WAIT_POLL);
+		p.sig_blocked = 2;
+		p.sigsuspend_active = 0;
+	}
+	/* getty opens a read/write console. Only input waits for a key. */
+	long tty = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)lxp_conf_str(fx, "/dev/console"),
+		      LXP_O_RDWR, 0, 0, 0);
+	assert_true(tty >= 0);
+	*pf = (lxp_pollfd){tty, LXP_POLLIN | LXP_POLLOUT, 0};
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, 1, 0, (long)mask, 8, 0), 1);
+	assert_int_equal(pf->revents, LXP_POLLOUT);
+	pf->events = LXP_POLLIN;
+	assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, 1, 0, (long)mask, 8, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_POLL);
+	assert_int_equal(lxp_poll_retry(&p), -LXP_EAGAIN);
+	key = 1;
+	assert_int_equal(lxp_poll_retry(&p), 1);
+	assert_int_equal(pf->revents, LXP_POLLIN);
+}
+
 /* A poll or select that finds nothing ready waits on any kind whose readiness can
  * change (here a pipe and an eventfd, no socket), until it is ready or times out. */
 static void test_conf_poll_wait(void **state)
@@ -2055,6 +2137,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_access_mode),
 		cmocka_unit_test(test_conf_fcntl_locks),
 		cmocka_unit_test(test_conf_stat_kinds),
+		cmocka_unit_test(test_conf_poll_mask),
 		cmocka_unit_test(test_conf_poll_wait),
 		cmocka_unit_test(test_conf_inode_identity),
 		cmocka_unit_test(test_conf_dirent),

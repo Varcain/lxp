@@ -95,8 +95,8 @@ nanosleep	implemented	relative timer rounded up to us, deadline saturates at INT
 clock_nanosleep	implemented	relative or TIMER_ABSTIME, REALTIME/TAI wall snapshot (later changes ignored), MONOTONIC/BOOTTIME and process clocks (2/-6) use uptime, 3-6/8/9 unsupported, rounding and remainder as nanosleep
 clock_nanosleep_time64	implemented	as clock_nanosleep with a time64 request
 poll	implemented
-ppoll_time64	implemented
-pselect6_time64	implemented	one fd_set word (fds below 32); sigmask not applied
+ppoll_time64	implemented	temporary signal mask
+pselect6_time64	implemented	one fd_set word (fds below 32); temporary signal mask
 uname	implemented	Linux identity plus current RTOS, RTOS version, oveRTOS revision, and lxp revision
 sysinfo	implemented	uptime plus live-process and free slot/region capacity
 times	implemented	returns uptime ticks. tms_utime uses getrusage guest CPU at 100 Hz. Remaining fields zero

@@ -166,8 +166,8 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 406 | clock_getres_time64 | implemented | 64-bit time_t; as clock_getres |
 | 407 | clock_nanosleep_time64 | implemented | as clock_nanosleep with a time64 request |
 | 412 | utimensat_time64 | benign-stub | times not tracked |
-| 413 | pselect6_time64 | implemented | one fd_set word (fds below 32); sigmask not applied |
-| 414 | ppoll_time64 | implemented |  |
+| 413 | pselect6_time64 | implemented | one fd_set word (fds below 32); temporary signal mask |
+| 414 | ppoll_time64 | implemented | temporary signal mask |
 | 421 | rt_sigtimedwait_time64 | implemented | poll only: dequeues a pending signal in the set, else -EAGAIN; does not block for the timeout |
 | 422 | futex_time64 | run-loop-handled | same as futex |
 | 439 | faccessat2 | implemented |  |

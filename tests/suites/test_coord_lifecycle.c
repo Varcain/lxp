@@ -1088,6 +1088,25 @@ static int console_not_ready(void *ctx)
 	return 0;
 }
 
+static void test_masked_poll_keeps_idle_watchdog_alive(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->console_poll = console_not_ready;
+	int64_t args[] = {3600, 0, 0};
+	p->mm->region_lo = (uintptr_t)args;
+	p->mm->region_hi = (uintptr_t)args + sizeof(args);
+	assert_int_equal(
+		lxp_syscall(p, LXP_NR_ppoll_time64, 0, 0, (long)args, (long)&args[2], 8, 0), 0);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+	assert_false(scan.progress);
+	assert_true(scan.any_busy);
+	assert_int_equal(scan.next_deadline_us, p->wait.data.poll.deadline_us);
+}
+
 static void test_blocked_scan_reports_wait_policy(void **state)
 {
 	(void)state;
@@ -1538,6 +1557,7 @@ int test_coord_lifecycle_run(void)
 			test_reused_slot_ignores_late_completion_from_dead_generation, reset_state),
 		cmocka_unit_test_setup(test_generated_protocol_sequences_preserve_world,
 				       reset_state),
+		cmocka_unit_test_setup(test_masked_poll_keeps_idle_watchdog_alive, reset_state),
 		cmocka_unit_test_setup(test_blocked_scan_reports_wait_policy, reset_state),
 		cmocka_unit_test_setup(test_blocked_scan_answers_ready_poll_beside_aged_wait,
 				       reset_state),
