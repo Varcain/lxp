@@ -557,8 +557,8 @@ static int lxp_blocked_retry_console(int slot, lxp_proc_t *proc, struct lxp_bloc
  * short tick, and a post brings one scan; pipe and pty peers run their writes,
  * reads and closes on the coordinator, which scans after them. While that scan
  * has no progress, retry these waits outside the selected class too, one
- * completion at most. The main pass has already handled every slot's signals;
- * a stopped task stays parked. */
+ * completion at most. The main pass handles signals first. Stopped and
+ * exiting tasks stay parked. */
 static void lxp_blocked_retry_evented(int selected, struct lxp_blocked_scan *scan)
 {
 	for (int slot = 0; slot < LXP_NSLOT && !scan->progress; slot++) {
@@ -566,7 +566,7 @@ static void lxp_blocked_retry_evented(int selected, struct lxp_blocked_scan *sca
 		lxp_wait_kind_t kind = proc->wait.kind;
 		int cls = lxp_wait_service_class(kind);
 		if (!proc->alive || proc->stopped || lxp_slot_runnable_load(slot) ||
-		    cls == selected ||
+		    proc->intent.kind == LXP_INTENT_EXIT || cls == selected ||
 		    (cls != LXP_SERVICE_SOCKET && cls != LXP_SERVICE_CONSOLE &&
 		     kind != LXP_WAIT_PIPE && kind != LXP_WAIT_PTY))
 			continue;
@@ -627,6 +627,9 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 		lxp_guest_view_t view;
 		int view_active = 0;
 		if (!lxp_slot_runnable_load(slot)) {
+			/* A rescan before the primary exit must not publish a stop. */
+			if (proc->intent.kind == LXP_INTENT_EXIT)
+				continue;
 			int rc = lxp_coordinator_guest_view_begin(slot, &view);
 			if (rc != LXP_OK) {
 				lxp_guest_view_failure(slot, rc);

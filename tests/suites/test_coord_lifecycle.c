@@ -1297,10 +1297,8 @@ static void test_blocked_scan_answers_ready_pipe_beside_aged_wait(void **state)
 	}
 }
 
-/* Likewise a writer parked on a full pipe once its reader has drained some of it. */
-static void test_blocked_scan_answers_drained_pipe_write_beside_aged_poll(void **state)
+static lxp_proc_t *park_pipe_writer_beside_aged_poll(int *reader)
 {
-	(void)state;
 	g_lxp_rt.cfg = &g_mock_cfg;
 	park_slot_in_wait(1, idle_poll, 1);
 	lxp_proc_t *p = slot_with_pipe(0);
@@ -1312,9 +1310,45 @@ static void test_blocked_scan_answers_drained_pipe_write_beside_aged_poll(void *
 	assert_int_equal(p->wait.kind, LXP_WAIT_PIPE);
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
 	p->wait.enqueued_us = 1000000;
-	assert_int_equal(lxp_syscall(p, LXP_NR_read, fds[0], buf + 64, 64, 0, 0, 0), 64);
+	*reader = fds[0];
+	return p;
+}
+
+/* A writer parked on a full pipe resumes once its reader has drained some of it. */
+static void test_blocked_scan_answers_drained_pipe_write_beside_aged_poll(void **state)
+{
+	(void)state;
+	int reader;
+	lxp_proc_t *p = park_pipe_writer_beside_aged_poll(&reader);
+	long buf = (long)(uintptr_t)(g_mock_regions[0] + 128);
+	assert_int_equal(lxp_syscall(p, LXP_NR_read, reader, buf, 64, 0, 0, 0), 64);
 	assert_true(lxp_scan_blocked(1000000).progress);
 	assert_answered(0, 64);
+}
+
+/* Killing a stopped writer leaves its pipe wait in place until exit. A retry
+ * after the reader closes would replace SIGKILL with SIGPIPE. */
+static void test_blocked_scan_skips_exiting_pipe_writer(void **state)
+{
+	(void)state;
+	int reader;
+	lxp_proc_t *p = park_pipe_writer_beside_aged_poll(&reader);
+	lxp_signal_latch(p, LXP_SIGSTOP);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_true(p->stopped);
+	assert_int_equal(lxp_syscall(p, LXP_NR_close, reader, 0, 0, 0, 0, 0), 0);
+	lxp_signal_latch(p, LXP_SIGSTOP);
+	lxp_signal_latch(p, LXP_SIGKILL);
+	assert_true(lxp_scan_blocked(1000000).progress);
+	assert_int_equal(p->intent.kind, LXP_INTENT_EXIT);
+	assert_int_equal(p->exit_signal, LXP_SIGKILL);
+	assert_int_equal(p->wait.kind, LXP_WAIT_PIPE);
+
+	struct lxp_blocked_scan scan = lxp_scan_blocked(1000000);
+	assert_int_equal(p->exit_signal, LXP_SIGKILL);
+	assert_false(p->stopped);
+	assert_false(scan.progress);
+	assert_true(lxp_primary_slot_pending(0));
 }
 
 #if LXP_ENABLE_PTY
@@ -1519,6 +1553,7 @@ int test_coord_lifecycle_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(
 			test_blocked_scan_answers_drained_pipe_write_beside_aged_poll, reset_state),
+		cmocka_unit_test_setup(test_blocked_scan_skips_exiting_pipe_writer, reset_state),
 #if LXP_ENABLE_PTY
 		cmocka_unit_test_setup(test_blocked_scan_answers_ready_pty_beside_aged_poll,
 				       reset_state),

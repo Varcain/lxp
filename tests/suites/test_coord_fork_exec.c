@@ -2160,20 +2160,58 @@ static void test_failed_abort_keeps_stop_report(void **state)
 	assert_int_equal(group->child_kind[0], LXP_CHILD_EXITED);
 }
 
-/* A task a fatal signal already ended may take a stop before its exit runs. */
+/* A second scan before the exit runs must not announce a stop. */
 static void test_stop_after_kill_leaves_only_exit(void **state)
 {
 	(void)state;
 	make_clone_parent(0, 0);
-	lxp_thread_group_t *group = g_lxp_rt.slots[0].proc.group;
+	lxp_proc_t *shell = &g_lxp_rt.slots[0].proc;
 	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
 	lxp_proc_t *job = park_sleeping(j);
 	scan_signal(job, LXP_SIGKILL);
-	scan_signal(job, LXP_SIGSTOP);
+	lxp_signal_latch(job, LXP_SIGSTOP);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+	assert_int_equal(shell->group->child_count, 0);
+	assert_false(shell->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_false(job->stopped);
+	assert_false(scan.progress);
+
 	lxp_primary_slot_clear(j);
 	(void)lxp_handle_exit(j);
-	assert_int_equal(group->child_count, 1);
-	assert_int_equal(group->child_kind[0], LXP_CHILD_EXITED);
+	assert_int_equal(shell->group->child_count, 1);
+	assert_int_equal(shell->group->child_kind[0], LXP_CHILD_EXITED);
+	assert_int_equal(shell->group->child_status[0], LXP_SIGKILL);
+}
+
+static void test_stop_after_kill_keeps_parent_waiting(void **state)
+{
+	(void)state;
+	lxp_proc_t *job;
+	lxp_proc_t *shell = shell_with_job(&job);
+	assert_ptr_equal(job, &g_lxp_rt.slots[1].proc);
+	int status = -1;
+	set_child_wait(shell, 21, LXP_WUNTRACED, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_signal_latch(job, LXP_SIGSTOP);
+	scan_signal(job, LXP_SIGKILL);
+	assert_int_equal(job->intent.kind, LXP_INTENT_EXIT);
+	assert_int_equal(job->exit_signal, LXP_SIGKILL);
+	assert_true(lxp_primary_slot_pending(1));
+
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(status, -1);
+	assert_int_equal(shell->wait.kind, LXP_WAIT_CHILD);
+	assert_false(job->stopped);
+
+	unsigned cursor = 0;
+	struct lxp_claimed_event claimed = lxp_coordinator_claim_event(&cursor);
+	assert_int_equal(claimed.slot, 1);
+	assert_int_equal(claimed.type, LXP_EV_EXIT);
+	(void)lxp_handle_primary_event(claimed.slot, claimed.type, NULL);
+	assert_int_equal(shell->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_r0, 21);
+	assert_int_equal(status, LXP_SIGKILL);
+	assert_int_equal(shell->group->child_count, 0);
 }
 
 /* A stopped CLONE_THREAD thread dies with its group: its stop goes with it. */
@@ -3350,6 +3388,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_group_exit_drops_stopped_thread_report, reset_state),
 		cmocka_unit_test_setup(test_failed_abort_keeps_stop_report, reset_state),
 		cmocka_unit_test_setup(test_stop_after_kill_leaves_only_exit, reset_state),
+		cmocka_unit_test_setup(test_stop_after_kill_keeps_parent_waiting, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_pids, reset_state),
 		cmocka_unit_test_setup(test_fork_skips_kernel_overflow_pid, reset_state),
 		cmocka_unit_test_setup(test_vfork_skips_kernel_pids, reset_state),
