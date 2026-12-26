@@ -34,6 +34,11 @@ typedef struct {
 	uint8_t linked;
 } lxp_wnode_t;
 
+/* The rootfs image and writable nodes share one overlay capacity report. */
+struct lxp_statfs64;
+void lxp_wfs_statfs(struct lxp_statfs64 *st);
+long lxp_wfs_fstatfs(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_statfs64 *st);
+
 /* The i-th node (0 <= i < LXP_NWNODE). The pool is otherwise private to lxp_tmpfs.c. */
 lxp_wnode_t *lxp_wnode_at(int i);
 

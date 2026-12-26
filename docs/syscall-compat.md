@@ -120,8 +120,8 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 263 | clock_gettime | implemented | Uses 32-bit time_t. REALTIME, REALTIME_COARSE and TAI read the wall clock, initially 2026-06-23 00:00:00 UTC plus uptime. Monotonic, boottime and CPU-time IDs read uptime. Other IDs return EINVAL. |
 | 264 | clock_getres | implemented | 32-bit time_t. Reports 1 ns for the clock_gettime IDs. The actual step depends on the port. Other IDs return EINVAL. |
 | 265 | clock_nanosleep | implemented | relative or TIMER_ABSTIME, REALTIME/TAI wall snapshot (later changes ignored), MONOTONIC/BOOTTIME and process clocks (2/-6) use uptime, 3-6/8/9 unsupported, rounding and remainder as nanosleep |
-| 266 | statfs64 | implemented | provider-backed mounted-volume capacity; synthetic local namespaces |
-| 267 | fstatfs64 | implemented | provider-backed mounted-volume capacity; validates descriptor |
+| 266 | statfs64 | implemented | writable overlay and provider capacity, synthetic for other namespaces |
+| 267 | fstatfs64 | implemented | validates descriptor and reports overlay or provider capacity, synthetic otherwise |
 | 268 | tgkill | run-loop-handled | signals the task with that tid in thread group tgid; init: ESRCH |
 | 281 | socket | implemented | NET-gated |
 | 282 | bind | implemented | NET-gated |

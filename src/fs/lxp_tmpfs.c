@@ -41,6 +41,32 @@ static uint8_t g_wfs_pool[LXP_WFS_POOL] LXP_FAR_BSS __attribute__((aligned(LXP_A
 static lxp_arena_t g_wfs_arena;
 static int g_wfs_ready; /* the arena is initialised lazily on first allocation. */
 
+void lxp_wfs_statfs(struct lxp_statfs64 *st)
+{
+	/* Count the entire reservation, including allocator headers and slack. */
+	size_t free_bytes = LXP_WFS_POOL - lxp_arena_used(&g_wfs_arena);
+	memset(st, 0, sizeof(*st));
+	st->f_type = LXP_TMPFS_MAGIC;
+	st->f_bsize = LXP_ARENA_ALIGN;
+	st->f_frsize = LXP_ARENA_ALIGN;
+	st->f_blocks = LXP_WFS_POOL / LXP_ARENA_ALIGN;
+	st->f_bfree = free_bytes / LXP_ARENA_ALIGN;
+	st->f_bavail = st->f_bfree;
+	st->f_files = LXP_NWNODE;
+	for (int i = 0; i < LXP_NWNODE; i++)
+		if (!g_wnodes[i].used)
+			st->f_ffree++;
+	st->f_namelen = 255;
+}
+
+long lxp_wfs_fstatfs(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_statfs64 *st)
+{
+	(void)p;
+	(void)s;
+	lxp_wfs_statfs(st);
+	return 0;
+}
+
 lxp_wnode_t *lxp_wnode_at(int i)
 {
 	return &g_wnodes[i];
@@ -337,6 +363,7 @@ const lxp_file_ops_t lxp_tmpfs_fops = {
 	.getdents = fop_getdents_tmpfs,
 	.dir_path = fop_dir_path_tmpfs,
 	.fstat = fop_fstat_tmpfs,
+	.fstatfs = lxp_wfs_fstatfs,
 	.ftruncate = fop_ftruncate_tmpfs,
 	.close = fop_close_tmpfs,
 };

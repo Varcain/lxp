@@ -16,6 +16,8 @@
 #include "lxp_guest.h"
 #include "lxp_syscall.h"
 #include "fs/lxp_pipe.h"
+#include "fs/lxp_stat.h"
+#include "fs/lxp_tmpfs.h"
 #include "fs/lxp_tty.h"
 #include "../framework/lxp_mock_fdpic.h"
 
@@ -1351,6 +1353,55 @@ static long resize_file(lxp_proc_t *p, long fd, long size)
 	return lxp_syscall(p, LXP_NR_ftruncate64, fd, 0, size, 0, 0, 0);
 }
 
+static void test_lnx_tmpfs_statfs(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup_proc(&p, &arena);
+#define S(x) ((long)(uintptr_t)(x))
+#define STATFS(nr, arg, st) lxp_syscall(&p, LXP_NR_##nr, arg, sizeof(st), S(&(st)), 0, 0, 0)
+	struct lxp_statfs64 root, tmp, empty, written, dir_stat, file_stat, shrunk, held, after;
+	/* Start with an implicit root, then install the image containing /tmp. */
+	assert_int_equal(STATFS(statfs64, S("/"), root), 0);
+	lxp_proc_set_rootfs(&p, k_rootfs, K_ROOTFS_N);
+	assert_int_equal(STATFS(statfs64, S("/tmp"), tmp), 0);
+	long dir = lxp_syscall(&p, LXP_NR_open, S("/tmp"), LXP_O_RDONLY, 0, 0, 0, 0);
+	const char *path = "/tmp/capacity";
+	long fd = create_fd(&p, path);
+	assert_int_equal(STATFS(statfs64, S(path), empty), 0);
+	assert_int_equal(ap_write(&p, fd, "ab"), 2);
+	assert_int_equal(STATFS(statfs64, S("/"), written), 0);
+	assert_int_equal(STATFS(fstatfs64, dir, dir_stat), 0);
+	assert_int_equal(STATFS(fstatfs64, fd, file_stat), 0);
+	assert_int_equal(resize_file(&p, fd, 1), 0);
+	assert_int_equal(STATFS(statfs64, S(path), shrunk), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_unlink, S(path), 0, 0, 0, 0, 0), 0);
+	assert_int_equal(STATFS(statfs64, S(path), after), -LXP_ENOENT);
+	assert_int_equal(STATFS(fstatfs64, fd, held), 0);
+	lxp_fd_close_all(&p);
+	assert_int_equal(STATFS(statfs64, S("/tmp"), after), 0);
+#undef STATFS
+#undef S
+	assert_int_equal(root.f_type, LXP_TMPFS_MAGIC);
+	assert_int_equal(root.f_bsize, LXP_ARENA_ALIGN);
+	assert_int_equal(root.f_frsize, root.f_bsize);
+	assert_int_equal(root.f_blocks * root.f_frsize, LXP_WFS_POOL);
+	assert_int_equal(root.f_files, LXP_NWNODE);
+	assert_memory_equal(&root, &tmp, sizeof(root));
+	assert_int_equal(empty.f_ffree, root.f_ffree - 1);
+	assert_int_equal(empty.f_bfree, root.f_bfree);
+	/* A small write reserves 256 bytes plus an aligned arena header. */
+	assert_int_equal((empty.f_bfree - written.f_bfree) * root.f_frsize, 256 + LXP_ARENA_ALIGN);
+	assert_int_equal(written.f_bavail, written.f_bfree);
+	assert_memory_equal(&written, &dir_stat, sizeof(written));
+	assert_memory_equal(&written, &file_stat, sizeof(written));
+	assert_int_equal(shrunk.f_bfree, empty.f_bfree - 2);
+	assert_int_equal(shrunk.f_ffree, empty.f_ffree);
+	assert_memory_equal(&shrunk, &held, sizeof(shrunk));
+	assert_memory_equal(&root, &after, sizeof(root));
+}
+
 /* The same competing allocation must fit after truncation, before final close. */
 static void check_tmpfs_shrink(int reopen)
 {
@@ -1442,6 +1493,8 @@ static void test_lnx_tmpfs_full_is_enospc(void **state)
 			break;
 		lxp_syscall(&p, LXP_NR_close, nfd, 0, 0, 0, 0, 0);
 	}
+	struct lxp_statfs64 st;
+	long stat_rc = lxp_syscall(&p, LXP_NR_statfs64, S("/tmp"), sizeof(st), S(&st), 0, 0, 0);
 	while (n-- > 0) {
 		snprintf(name, sizeof(name), "/tmp/n%d", n);
 		bad |= lxp_syscall(&p, LXP_NR_unlink, S(name), 0, 0, 0, 0, 0) != 0;
@@ -1449,6 +1502,8 @@ static void test_lnx_tmpfs_full_is_enospc(void **state)
 	assert_true(fd >= 3);
 	assert_int_equal(wr, -LXP_ENOSPC);
 	assert_int_equal(nfd, -LXP_ENOSPC);
+	assert_int_equal(stat_rc, 0);
+	assert_int_equal(st.f_ffree, 0);
 	assert_false(bad);
 #undef S
 }
@@ -2303,6 +2358,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_tmpfs_unlink_open),
 		cmocka_unit_test(test_lnx_tmpfs_create_needs_parent),
 		cmocka_unit_test(test_lnx_tmpfs_failed_open_preserves_files),
+		cmocka_unit_test(test_lnx_tmpfs_statfs),
 		cmocka_unit_test(test_lnx_tmpfs_open_trunc_reclaims_bytes),
 		cmocka_unit_test(test_lnx_tmpfs_ftruncate_reclaims_bytes),
 		cmocka_unit_test(test_lnx_tmpfs_full_is_enospc),

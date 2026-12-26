@@ -11,6 +11,7 @@
 
 #include "fs/lxp_dir.h"
 #include "fs/lxp_stat.h"
+#include "fs/lxp_tmpfs.h"
 #include "lxp_internal.h"
 #include "lxp_linux_uapi.h"
 
@@ -90,4 +91,5 @@ const lxp_file_ops_t lxp_rootfs_fops = {
 	.dir_path = fop_dir_path_rootfs,
 	.mmap = fop_mmap_rootfs,
 	.fstat = fop_fstat_rootfs,
+	.fstatfs = lxp_wfs_fstatfs,
 };

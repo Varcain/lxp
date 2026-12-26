@@ -53,8 +53,8 @@ LXP_STATIC_ASSERT(offsetof(struct lxp_kstat64, st_size) == 48, "stat64 st_size o
 LXP_STATIC_ASSERT(offsetof(struct lxp_kstat64, st_blocks) == 64, "stat64 st_blocks offset drifted");
 LXP_STATIC_ASSERT(offsetof(struct lxp_kstat64, st_ino) == 96, "stat64 st_ino offset drifted");
 
-/* ARM-EABI statfs64. Mounted host volumes use provider allocation data; the
- * in-memory personality namespaces retain bounded synthetic values. */
+/* ARM-EABI statfs64. The overlay reports writable pool and node capacity,
+ * mounted host volumes use provider data, and other namespaces are synthetic. */
 struct lxp_statfs64 {
 	uint32_t f_type, f_bsize;
 	uint64_t f_blocks, f_bfree, f_bavail, f_files, f_ffree;

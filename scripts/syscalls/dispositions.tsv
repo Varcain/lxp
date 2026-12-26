@@ -43,8 +43,8 @@ stat64	implemented
 lstat64	implemented
 fstatat64	implemented
 statx	implemented	mask arg ignored
-statfs64	implemented	provider-backed mounted-volume capacity; synthetic local namespaces
-fstatfs64	implemented	provider-backed mounted-volume capacity; validates descriptor
+statfs64	implemented	writable overlay and provider capacity, synthetic for other namespaces
+fstatfs64	implemented	validates descriptor and reports overlay or provider capacity, synthetic otherwise
 getdents	implemented	32-bit dirent (uClibc readdir)
 getdents64	implemented
 access	implemented

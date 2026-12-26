@@ -121,6 +121,16 @@ static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp
 	return -LXP_ENOENT;
 }
 
+static long overlay_statfs(lxp_proc_t *p, const char *path, struct lxp_statfs64 *st)
+{
+	struct lxp_stat unused;
+	long rc = overlay_stat(p, path, 1, &unused);
+	if (rc < 0)
+		return rc;
+	lxp_wfs_statfs(st);
+	return 0;
+}
+
 static int overlay_exists(lxp_proc_t *p, const char *path)
 {
 	struct lxp_stat st;
@@ -358,6 +368,7 @@ static long overlay_exec(lxp_proc_t *p, const char *path, const uint8_t **data, 
 const lxp_mount_ops_t lxp_overlay_mount_ops = {
 	.open = overlay_open,
 	.stat = overlay_stat,
+	.statfs = overlay_statfs,
 	.mkdir = overlay_mkdir,
 	.remove = overlay_remove,
 	.symlink = overlay_symlink,
