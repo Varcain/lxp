@@ -44,6 +44,15 @@ typedef struct {
 	uint8_t addr[16]; /**< 4 bytes IPv4, 16 IPv6. */
 } lxp_sockaddr_t;
 
+/* TCP metrics in host byte order. Zero can mean unavailable or measured zero. */
+typedef struct {
+	uint8_t state;			 /* Linux TCP state number */
+	uint32_t snd_mss, pmtu, snd_wnd; /* bytes */
+	uint32_t rtt_us, rttvar_us;
+	uint32_t snd_cwnd;		    /* segments */
+	uint32_t total_retrans, reord_seen; /* cumulative counts */
+} lxp_tcp_info_t;
+
 #define LXP_SOCK_POLLIN 0x01u
 #define LXP_SOCK_POLLOUT 0x04u
 #define LXP_SOCK_POLLERR 0x08u
@@ -127,6 +136,10 @@ typedef struct lxp_net_ops {
 
 	/* Optional SO_REUSEADDR setter for streams and datagrams. enabled is 0 or 1. */
 	int (*sock_set_reuseaddr)(lxp_socket_t s, int enabled);
+
+	/* Optional. Fill available fields of a zeroed snapshot. NOT_SUPPORTED
+	 * discards all fields and reports an unavailable snapshot. */
+	int (*sock_tcp_info)(lxp_socket_t s, lxp_tcp_info_t *info);
 } lxp_net_ops_t;
 
 #ifdef __cplusplus

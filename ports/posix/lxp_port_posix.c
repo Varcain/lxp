@@ -20,6 +20,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#ifdef __linux__
+#include <netinet/tcp.h>
+#include "../../src/net/lxp_tcp_info.h"
+#endif
 #include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -375,6 +379,37 @@ static int p_buffer(lxp_socket_t s, lxp_sock_type_t type, int tx, int *bytes)
 	return r == 0 ? LXP_OK : to_lxp_err(errno);
 }
 
+#ifdef __linux__
+static int p_tcp_info(lxp_socket_t s, lxp_tcp_info_t *info)
+{
+	struct lxp_socket *socket = pool_lookup(s);
+	if (!socket || !info)
+		return LXP_ERR_INVALID_PARAM;
+	struct lxp_linux_tcp_info native = {0};
+	socklen_t len = sizeof(native);
+	if (getsockopt(socket->fd, IPPROTO_TCP, TCP_INFO, &native, &len) != 0) {
+		if (errno == ENOPROTOOPT || errno == EOPNOTSUPP)
+			return LXP_ERR_NOT_SUPPORTED;
+		int err = to_lxp_err(errno);
+		return err == LXP_ERR_NOT_SUPPORTED ? LXP_ERR_IO : err;
+	}
+	if (len < 104)
+		return LXP_ERR_NOT_SUPPORTED;
+	info->state = native.state;
+	info->snd_mss = native.snd_mss;
+	info->pmtu = native.pmtu;
+	info->rtt_us = native.rtt;
+	info->rttvar_us = native.rttvar;
+	info->snd_cwnd = native.snd_cwnd;
+	info->total_retrans = native.total_retrans;
+	if (len >= 224)
+		info->reord_seen = native.reord_seen;
+	if (len >= 232)
+		info->snd_wnd = native.snd_wnd;
+	return LXP_OK;
+}
+#endif
+
 static int p_get_error(lxp_socket_t s)
 {
 	struct lxp_socket *socket = pool_lookup(s);
@@ -471,6 +506,7 @@ static const lxp_net_ops_t g_posix_net_ops = {
 	.sock_recvfrom = p_recvfrom,
 #ifdef __linux__
 	.sock_recv_dgram = p_recv_dgram,
+	.sock_tcp_info = p_tcp_info,
 #endif
 	.sock_set_nonblock = p_set_nonblock,
 	.sock_poll = p_poll,

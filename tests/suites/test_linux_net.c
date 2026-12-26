@@ -205,6 +205,99 @@ static void test_net_getsockopt_lengths(void **state)
 	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
 }
 
+static long guest_tcp_info(lxp_proc_t *p, long fd, void *buf, uint32_t *len)
+{
+	return lxp_syscall(p, LXP_NR_getsockopt, fd, LXP_IPPROTO_TCP, LXP_TCP_INFO, (long)buf,
+			   (long)len, 0);
+}
+
+static int info_result;
+static unsigned info_calls;
+static lxp_tcp_info_t info_sample;
+
+static int probe_tcp_info(lxp_socket_t s, lxp_tcp_info_t *info)
+{
+	(void)s;
+	info_calls++;
+	*info = info_sample;
+	return info_result;
+}
+
+static void test_net_tcp_info(void **state)
+{
+	(void)state;
+	lxp_arena_t arena;
+	lxp_proc_t p;
+	setup(&p, &arena);
+	long fd = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_STREAM, 0, 0, 0, 0);
+	long dg = lxp_syscall(&p, LXP_NR_socket, LXP_AF_INET, LXP_SOCK_DGRAM, 0, 0, 0, 0);
+	assert_true(fd >= 3 && dg >= 3);
+	const lxp_net_ops_t *ops = g_lxp_net_ops;
+	static lxp_net_ops_t probe;
+	probe = *ops;
+	probe.sock_tcp_info = probe_tcp_info;
+	publish_net(&probe);
+	info_sample = (lxp_tcp_info_t){.state = 1,
+				       .snd_mss = 1460,
+				       .pmtu = 1500,
+				       .rtt_us = 100000,
+				       .rttvar_us = 150,
+				       .snd_cwnd = 12,
+				       .total_retrans = 42,
+				       .reord_seen = 37,
+				       .snd_wnd = 123456};
+	info_result = LXP_OK;
+	unsigned char buf[302], expected[302];
+	uint32_t words[70] = {[16 / 4] = 1460, [60 / 4] = 1500,	  [68 / 4] = 100000,
+			      [72 / 4] = 150,  [80 / 4] = 12,	  [100 / 4] = 42,
+			      [220 / 4] = 37,  [228 / 4] = 123456};
+	((unsigned char *)words)[0] = 1;
+	for (uint32_t cap = 0; cap <= 300; cap++) {
+		uint32_t len = cap, n = cap < 280 ? cap : 280;
+		memset(buf, 0xa5, sizeof(buf));
+		memset(expected, 0xa5, sizeof(expected));
+		memcpy(expected + 1, words, n);
+		assert_int_equal(guest_tcp_info(&p, fd, cap ? buf + 1 : NULL, &len), 0);
+		assert_int_equal(len, n);
+		assert_memory_equal(buf, expected, sizeof(buf));
+	}
+
+	memset(buf, 0xa5, sizeof(buf));
+	memcpy(expected, buf, sizeof(buf));
+	info_calls = 0;
+	uint32_t len = UINT32_MAX;
+	assert_int_equal(guest_tcp_info(&p, fd, buf, &len), -LXP_EINVAL);
+	assert_int_equal(len, UINT32_MAX);
+	len = 300;
+	assert_int_equal(guest_tcp_info(&p, dg, buf, &len), -LXP_ENOPROTOOPT);
+	assert_int_equal(guest_tcp_info(&p, fd, buf, NULL), -LXP_EFAULT);
+	assert_int_equal(guest_tcp_info(&p, fd, NULL, &len), -LXP_EFAULT);
+	assert_int_equal(guest_tcp_info(&p, fd, (void *)(UINTPTR_MAX - 100), &len), -LXP_EFAULT);
+	assert_int_equal(info_calls, 0);
+	info_result = LXP_ERR_PERMISSION;
+	assert_int_equal(guest_tcp_info(&p, fd, buf, &len), -LXP_EACCES);
+	assert_int_equal(len, 300);
+	assert_memory_equal(buf, expected, sizeof(buf));
+
+	memset(expected, 0, 280);
+	for (int i = 0; i < 3; i++) {
+		probe.sock_tcp_info = i == 0 ? NULL : probe_tcp_info;
+		info_result = i == 1 ? LXP_ERR_NOT_SUPPORTED : LXP_OK;
+		if (i == 2) {
+			info_sample = (lxp_tcp_info_t){.snd_mss = 900};
+			memcpy(expected + 16, &info_sample.snd_mss, 4);
+		}
+		memset(buf, 0xa5, sizeof(buf));
+		len = 300;
+		assert_int_equal(guest_tcp_info(&p, fd, buf, &len), 0);
+		assert_int_equal(len, 280);
+		assert_memory_equal(buf, expected, sizeof(buf));
+	}
+	publish_net(ops);
+	lxp_syscall(&p, LXP_NR_close, dg, 0, 0, 0, 0, 0);
+	lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0);
+}
+
 static int guest_buffer(lxp_proc_t *p, long fd, int name)
 {
 	int size = 0;
@@ -915,6 +1008,13 @@ static void test_net_server_accept(void **state)
 	assert_int_equal(sock_type(&p, cfd), LXP_SOCK_STREAM);
 
 	guest_buffer(&p, cfd, LXP_SO_RCVBUF);
+#ifdef __linux__
+	uint32_t info[70], len = sizeof(info);
+	assert_int_equal(guest_tcp_info(&p, cfd, info, &len), 0);
+	assert_int_equal(len, sizeof(info));
+	assert_int_equal(((unsigned char *)info)[0], 1); /* ESTABLISHED */
+	assert_true(info[16 / 4] > 0 && info[80 / 4] > 0);
+#endif
 	/* host -> guest over the accepted fd */
 	assert_int_equal((int)send(hc, "ping", 4, 0), 4);
 	char gbuf[16] = {0};
@@ -1212,6 +1312,7 @@ int test_linux_net_run(void)
 		cmocka_unit_test(test_net_server_accept),
 		cmocka_unit_test(test_net_so_type),
 		cmocka_unit_test(test_net_getsockopt_lengths),
+		cmocka_unit_test(test_net_tcp_info),
 		cmocka_unit_test(test_net_setsockopt),
 		cmocka_unit_test(test_net_reuse_errors),
 		cmocka_unit_test(test_net_reuseaddr),
