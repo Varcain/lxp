@@ -124,6 +124,9 @@ long lxp_netfs_retry(lxp_proc_t *p);
  *  request index in the typed wait is invalidated. */
 void lxp_netfs_cancel(lxp_proc_t *p);
 
+/** Cancel using the coordinator's saved slot identity after host abort, without a guest view. */
+void lxp_netfs_cancel_owner(lxp_proc_t *p, lxp_slot_ref_t owner);
+
 /* ---- run-loop <-> netfs interface ------------------------------------------ */
 
 /** Coordinator periodic work: pump the transport (drain background clunks, service the

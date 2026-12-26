@@ -11,6 +11,9 @@
 #if LXP_ENABLE_FS
 #include "fs/lxp_hostfs.h"
 #endif
+#if LXP_ENABLE_NETFS
+#include "netfs/lxp_netfs.h"
+#endif
 #if LXP_ENABLE_DEV
 #include "dev/lxp_dev.h"
 #endif
@@ -44,9 +47,12 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 		return result;
 	}
 
-	/* Release a /data or device request the dead task can no longer collect. */
+	/* Release any request the dead task can no longer collect. */
 #if LXP_ENABLE_FS
 	lxp_hostfs_cancel(proc);
+#endif
+#if LXP_ENABLE_NETFS
+	lxp_netfs_cancel_owner(proc, exiting_ref);
 #endif
 #if LXP_ENABLE_DEV
 	lxp_dev_cancel(proc);

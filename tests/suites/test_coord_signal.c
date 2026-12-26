@@ -460,12 +460,8 @@ static const lxp_fs_ops_t g_fs_redirect_ops = {
 	.object_open = fs_redirect_open,
 };
 
-/* When a parked hostfs open replays into netfs after a path redirect, wait
- * ownership transfers to netfs without resuming the guest with a false fd 0;
- * netfs then delivers the real descriptor once its 9P open completes. */
-static void test_hostfs_open_replay_handoff_to_netfs(void **state)
+static void init_mock_netfs(void)
 {
-	(void)state;
 	g_lxp_rt.cfg = &g_mock_cfg;
 	g_netfs_last_tx = 0;
 	lxp_async_gate_init(&g_fs_gate);
@@ -476,6 +472,95 @@ static void test_hostfs_open_replay_handoff_to_netfs(void **state)
 		.port = 564,
 	};
 	assert_int_equal(lxp_netfs_init(&netfs_cfg), LXP_OK);
+}
+
+static lxp_proc_t *park_netfs_open(int slot)
+{
+	make_valid_running_slot(slot, slot);
+	lxp_proc_t *proc = &g_lxp_rt.slots[slot].proc;
+	lxp_guest_view_t view;
+	assert_int_equal(lxp_coordinator_guest_view_begin(slot, &view), LXP_OK);
+	assert_int_equal(lxp_netfs_open(proc, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	lxp_guest_view_end(&view);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NETFS);
+	assert_true(proc->wait.data.io.request >= 0);
+	assert_int_equal(lxp_coordinator_park_slot(slot), LXP_OK);
+	return proc;
+}
+
+static void handle_netfs_owner_exit(void)
+{
+	unsigned cursor = 0;
+	struct lxp_claimed_event event = lxp_coordinator_claim_event(&cursor);
+	assert_int_equal(event.type, LXP_EV_EXIT);
+	assert_int_equal(event.slot, 1);
+	(void)lxp_handle_exit(event.slot);
+}
+
+static void check_stopped_netfs_exit(int inflight)
+{
+	init_mock_netfs();
+	lxp_proc_t *owner = park_netfs_open(1);
+	int request = owner->wait.data.io.request;
+	int oi = owner->wait.data.io.object;
+	if (inflight) {
+		(void)lxp_scan_blocked(1);
+		assert_int_equal(g_netfs_last_tx, 110); /* Twalk awaiting Rwalk */
+	}
+
+	lxp_signal_latch(owner, LXP_SIGSTOP);
+	assert_true(lxp_scan_blocked(2).progress);
+	assert_int_equal(owner->stop_kind, LXP_STOP_PARKED);
+	lxp_signal_latch(owner, LXP_SIGKILL);
+	assert_true(lxp_scan_blocked(3).progress);
+	assert_int_equal(owner->intent.kind, LXP_INTENT_EXIT);
+	if (inflight) {
+		g_mock.abort_failures = 1;
+		handle_netfs_owner_exit();
+		assert_true(owner->alive);
+		assert_int_equal(owner->wait.kind, LXP_WAIT_NETFS);
+		assert_int_equal(owner->wait.data.io.request, request);
+	}
+	handle_netfs_owner_exit();
+	assert_false(owner->alive);
+	assert_int_equal(g_mock.resume_calls, 0);
+
+	lxp_proc_t *peer = park_netfs_open(0);
+	int peer_oi = peer->wait.data.io.object;
+	for (uint64_t t = 4; t <= 12 && !g_mock.resume_calls; t++)
+		(void)lxp_scan_blocked(t);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, 3);
+	assert_int_equal(peer->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(lxp_fd_kind(peer, 3), LXP_FD_NET);
+	if (inflight)
+		assert_int_equal(lxp_netfs_fstat(oi, NULL, NULL, NULL, NULL), -1);
+	else
+		assert_int_equal(peer_oi, oi);
+	assert_int_equal(lxp_syscall(peer, LXP_NR_close, 3, 0, 0, 0, 0, 0), 0);
+	lxp_netfs_shutdown();
+	lxp_providers_clear();
+}
+
+static void test_queued_netfs_owner_exit(void **state)
+{
+	(void)state;
+	check_stopped_netfs_exit(0);
+}
+
+static void test_inflight_netfs_owner_exit(void **state)
+{
+	(void)state;
+	check_stopped_netfs_exit(1);
+}
+
+/* When a parked hostfs open replays into netfs after a path redirect, wait
+ * ownership transfers to netfs without resuming the guest with a false fd 0;
+ * netfs then delivers the real descriptor once its 9P open completes. */
+static void test_hostfs_open_replay_handoff_to_netfs(void **state)
+{
+	(void)state;
+	init_mock_netfs();
 
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
@@ -1839,6 +1924,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_hostfs_retry_error_releases_request, reset_state),
 		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
 #if LXP_ENABLE_NETFS
+		cmocka_unit_test_setup(test_queued_netfs_owner_exit, reset_state),
+		cmocka_unit_test_setup(test_inflight_netfs_owner_exit, reset_state),
 		cmocka_unit_test_setup(test_hostfs_open_replay_handoff_to_netfs, reset_state),
 #endif
 #endif

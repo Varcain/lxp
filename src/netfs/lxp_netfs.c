@@ -854,10 +854,9 @@ static void handle_reply(struct netfs_req *r, lxp_proc_t *owner, uint8_t type, c
 	size_t o = 0;
 	(void)blen;
 
-	/* The guest that issued this op was signalled while parked (lxp_netfs_cancel detached
-	 * the owner). Never marshal the reply into its — now gone or reused — buffer: drop it,
-	 * release the working fid, and reclaim the slot. (An owner-less CLUNK is the internal
-	 * background clunk, handled by its own path below.) */
+	/* The guest was interrupted or exited while parked. Drop the reply without
+	 * touching its buffer and reclaim the fid and slot. The ownerless background
+	 * CLUNK has its own path below. */
 	if (r->owner.index < 0 && r->op != REQ_OP_CLUNK) {
 		if (r->fid > 0) {
 			clunk_enqueue(r->fid);
@@ -1421,19 +1420,21 @@ void lxp_netfs_close(int oi)
 	op->used = 0;
 }
 
-/* Abandon a proc's in-flight netfs op after it was signalled while parked (the run loop's
- * parked-signal delivery calls this). The op's reply may still be on the wire, so we detach
- * the owner + guest buffer instead of freeing blindly: a queued/finished request is reclaimed
- * now, while an in-flight one is left for the pump — handle_reply drops an owner-less reply.
- * A reserved-but-unfinished OPEN slot is released so it cannot leak. */
 void lxp_netfs_cancel(lxp_proc_t *p)
 {
 	lxp_slot_ref_t owner;
-	if (lxp_guest_view_slot(p, &owner) != LXP_OK)
+	if (lxp_guest_view_slot(p, &owner) == LXP_OK)
+		lxp_netfs_cancel_owner(p, owner);
+}
+
+/* Reclaim queued or finished work now. For an on-wire request, detach the guest
+ * and let handle_reply release the fid and any reserved OPEN on the late reply. */
+void lxp_netfs_cancel_owner(lxp_proc_t *p, lxp_slot_ref_t owner)
+{
+	if (!p || p->wait.kind != LXP_WAIT_NETFS)
 		return;
-	int ri = (p && p->wait.kind == LXP_WAIT_NETFS) ? p->wait.data.io.request : -1;
-	if (p && p->wait.kind == LXP_WAIT_NETFS)
-		p->wait.data.io.request = -1;
+	int ri = p->wait.data.io.request;
+	p->wait.data.io.request = -1;
 	if (ri < 0 || ri >= NETFS_NREQ)
 		return;
 	struct netfs_req *r = &g_req[ri];
