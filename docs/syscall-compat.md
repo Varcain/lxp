@@ -77,7 +77,7 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 158 | sched_yield | benign-stub | accepted hint; host scheduling owns fairness |
 | 159 | sched_get_priority_max | implemented | Linux ranges: 99 for FIFO/RR, 0 otherwise |
 | 160 | sched_get_priority_min | implemented | Linux ranges: 1 for FIFO/RR, 0 otherwise |
-| 162 | nanosleep | implemented | parks via the run loop |
+| 162 | nanosleep | implemented | relative timer rounded up to us, deadline saturates at INT64_MAX us, no EINTR remainder |
 | 168 | poll | implemented |  |
 | 172 | prctl | benign-stub | accepted (inert) |
 | 173 | rt_sigreturn | run-loop-handled | restores the pre-signal frame |
@@ -119,7 +119,7 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
 | 263 | clock_gettime | implemented | Uses 32-bit time_t. REALTIME, REALTIME_COARSE and TAI read the wall clock, initially 2026-06-23 00:00:00 UTC plus uptime. Monotonic, boottime and CPU-time IDs read uptime. Other IDs return EINVAL. |
 | 264 | clock_getres | implemented | 32-bit time_t. Reports 1 ns for the clock_gettime IDs. The actual step depends on the port. Other IDs return EINVAL. |
-| 265 | clock_nanosleep | implemented | parks via the run loop |
+| 265 | clock_nanosleep | implemented | relative or TIMER_ABSTIME, REALTIME/TAI wall snapshot (later changes ignored), MONOTONIC/BOOTTIME and process clocks (2/-6) use uptime, 3-6/8/9 unsupported, rounding and remainder as nanosleep |
 | 266 | statfs64 | implemented | provider-backed mounted-volume capacity; synthetic local namespaces |
 | 267 | fstatfs64 | implemented | provider-backed mounted-volume capacity; validates descriptor |
 | 268 | tgkill | run-loop-handled | signals the task with that tid in thread group tgid; init: ESRCH |
@@ -164,7 +164,7 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 403 | clock_gettime64 | implemented | 64-bit time_t; clock ids as clock_gettime |
 | 404 | clock_settime64 | implemented | CLOCK_REALTIME only |
 | 406 | clock_getres_time64 | implemented | 64-bit time_t; as clock_getres |
-| 407 | clock_nanosleep_time64 | implemented | parks via the run loop |
+| 407 | clock_nanosleep_time64 | implemented | as clock_nanosleep with a time64 request |
 | 412 | utimensat_time64 | benign-stub | times not tracked |
 | 413 | pselect6_time64 | implemented | one fd_set word (fds below 32); sigmask not applied |
 | 414 | ppoll_time64 | implemented |  |

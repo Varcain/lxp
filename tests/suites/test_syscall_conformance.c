@@ -1835,6 +1835,102 @@ static void test_conf_variants(void **state)
 	assert_true(p.wait.data.timer.deadline_us <= after + 500);
 }
 
+static void test_conf_sleep_absolute(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	int32_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	int64_t *ts64 = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	long u32 = (long)(uintptr_t)ts, u64 = (long)(uintptr_t)ts64;
+	long bad = (long)(uintptr_t)lxp_conf_bad_ptr(fx);
+	uint64_t before, after;
+	lxp_time_us(&before);
+	ts[0] = (int32_t)(before / 1000000) + 10;
+	ts[1] = 0;
+	static const long uptime[] = {1, 7, 2, -6};
+	for (size_t i = 0; i < sizeof(uptime) / sizeof(uptime[0]); i++) {
+		assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, uptime[i], 3, u32, bad, 0, 0), 0);
+		lxp_time_us(&after);
+		uint64_t target = (uint64_t)ts[0] * 1000000;
+		assert_true(p.wait.data.timer.deadline_us >= target);
+		assert_true(p.wait.data.timer.deadline_us <= target + (after - before));
+		assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+	}
+	/* A past target must not park, even if the remainder address is invalid. */
+	ts[0] -= 10;
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, 1, 1, u32, bad, 0, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+
+	ts64[0] = 1893456000;
+	ts64[1] = 750000000;
+	lxp_time_us(&before);
+	assert_int_equal(SC(&p, LXP_NR_clock_settime64, 0, u64, 0, 0, 0, 0), 0);
+	ts64[0] += 5;
+	ts64[1] = 250000000;
+	static const long wall[] = {0, 11};
+	for (size_t i = 0; i < sizeof(wall) / sizeof(wall[0]); i++) {
+		assert_int_equal(SC(&p, LXP_NR_clock_nanosleep_time64, wall[i], 1, u64, bad, 0, 0),
+				 0);
+		lxp_time_us(&after);
+		assert_true(p.wait.data.timer.deadline_us >= before + 4500000);
+		assert_true(p.wait.data.timer.deadline_us <= after + 4500000);
+		assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+	}
+}
+
+static void test_conf_sleep_duration(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	int32_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	int64_t *ts64 = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	long u32 = (long)(uintptr_t)ts, u64 = (long)(uintptr_t)ts64;
+	uint64_t before, after;
+	ts[0] = 200;
+	ts[1] = 1;
+	lxp_time_us(&before);
+	assert_int_equal(SC(&p, LXP_NR_nanosleep, u32, 0, 0, 0, 0, 0), 0);
+	lxp_time_us(&after);
+	assert_true(p.wait.data.timer.deadline_us >= before + 200000001);
+	assert_true(p.wait.data.timer.deadline_us <= after + 200000001);
+	assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+	lxp_time_us(&before);
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, 0, 2, u32, 0, 0, 0), 0);
+	lxp_time_us(&after);
+	assert_true(p.wait.data.timer.deadline_us >= before + 200000001);
+	assert_true(p.wait.data.timer.deadline_us <= after + 200000001);
+	assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+
+	ts64[0] = INT64_C(1) << 58;
+	ts64[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep_time64, 1, 2, u64, 0, 0, 0), 0);
+	assert_int_equal(p.wait.data.timer.deadline_us, INT64_MAX);
+	assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+	ts64[0] = INT64_MAX;
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep_time64, 1, 1, u64, 0, 0, 0), 0);
+	assert_int_equal(p.wait.data.timer.deadline_us, INT64_MAX);
+	assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_TIMER), 0);
+
+	static const long unsupported[] = {3, 4, 5, 6, 8, 9};
+	for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++)
+		assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, unsupported[i], 0, u32, 0, 0, 0),
+				 -LXP_EOPNOTSUPP);
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, 10, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep_time64, -1, 0, u64, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, 1, 0, 0, 0, 0, 0), -LXP_EFAULT);
+	ts[0] = -1;
+	assert_int_equal(SC(&p, LXP_NR_nanosleep, u32, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	ts64[0] = 0;
+	ts64[1] = -1;
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep_time64, 1, 1, u64, 0, 0, 0), -LXP_EINVAL);
+	ts[0] = 1;
+	ts[1] = 1000000000;
+	assert_int_equal(SC(&p, LXP_NR_clock_nanosleep, 1, 0, u32, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+}
+
 /* =============================== deliberate behaviors ================================ */
 
 static void test_conf_deliberate(void **state)
@@ -1971,6 +2067,8 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_sparse_hole_zeroed),
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
+		cmocka_unit_test(test_conf_sleep_absolute),
+		cmocka_unit_test(test_conf_sleep_duration),
 		cmocka_unit_test(test_conf_cpu_usage),
 		cmocka_unit_test(test_conf_clock_ids),
 		cmocka_unit_test(test_conf_clock_getres),

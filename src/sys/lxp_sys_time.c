@@ -54,36 +54,57 @@ static long set_realtime(int64_t sec, int64_t nsec)
 	return 0;
 }
 
-/* Record a wake deadline and ask the run loop to park + delay this proc (the trap
- * context cannot block). The run loop aborts the slot for the duration so the RTOS
- * idle/kernel/other threads run and real time + CPU stats advance — which is what
- * top needs between its two samples. @p reqp is a time32 or (time64) time64 timespec. */
-static long sleep_for(lxp_proc_t *proc, uintptr_t reqp, int time64)
+/* Convert an absolute target once, then park on the coordinator's uptime clock. */
+static long sleep_for(lxp_proc_t *proc, int clockid, int flags, uintptr_t reqp, int time64)
 {
-	uint64_t sec, nsec;
+	if (clockid == -6) /* uClibc encodes CLOCK_PROCESS_CPUTIME_ID this way */
+		clockid = 2;
+	if (clockid >= 3 && clockid <= 6)
+		return -LXP_EOPNOTSUPP;
+	if (clockid < 0 || (clockid > 9 && clockid != 11))
+		return -LXP_EINVAL;
+
+	int64_t ts[2];
 	if (time64) {
-		int64_t t[2]; /* time64 {sec, nsec} */
-		if (lxp_guest_get_timespec64(proc, reqp, t) != 0)
+		if (lxp_guest_get_timespec64(proc, reqp, ts) != 0)
 			return -LXP_EFAULT;
-		sec = (uint64_t)t[0];
-		nsec = (uint64_t)t[1];
 	} else {
-		int32_t t[2]; /* time32 {sec, nsec} */
+		int32_t t[2];
 		if (lxp_copy_from_guest(proc, t, reqp, sizeof(t)) != 0)
 			return -LXP_EFAULT;
-		sec = (uint64_t)(uint32_t)t[0];
-		nsec = (uint64_t)(uint32_t)t[1];
+		ts[0] = t[0];
+		ts[1] = t[1];
 	}
-	uint64_t dur_us = sec * 1000000ull + nsec / 1000ull;
-	if (dur_us > 100000000ull)
-		dur_us = 100000000ull; /* clamp to 100 s */
-	/* The coordinator evaluates deadlines with lxp_time_us(), so construct
-	 * them in that same cross-idle clock domain. */
+	if (ts[0] < 0 || ts[1] < 0 || ts[1] >= LXP_NS_PER_SEC)
+		return -LXP_EINVAL;
+	if (clockid == 8 || clockid == 9) /* no RTC for alarm clocks */
+		return -LXP_EOPNOTSUPP;
+
+	if (flags & 1) { /* TIMER_ABSTIME */
+		uint64_t sec;
+		uint32_t nsec;
+		(void)now_sec_nsec(clockid, &sec, &nsec);
+		ts[0] -= (int64_t)sec;
+		ts[1] -= nsec;
+		if (ts[1] < 0) {
+			ts[0]--;
+			ts[1] += LXP_NS_PER_SEC;
+		}
+		if (ts[0] < 0 || (ts[0] == 0 && ts[1] == 0))
+			return 0;
+	}
+
+	/* Round up to microseconds. Leave room for the coordinator's ms rounding. */
 	uint64_t now_us = 0;
 	lxp_time_us(&now_us);
+	uint64_t fraction = (uint64_t)(ts[1] + 999) / 1000;
+	uint64_t deadline = INT64_MAX;
+	if (now_us <= deadline - fraction &&
+	    (uint64_t)ts[0] <= (deadline - fraction - now_us) / 1000000)
+		deadline = now_us + (uint64_t)ts[0] * 1000000 + fraction;
 	lxp_wait_t wait = {
 		.kind = LXP_WAIT_TIMER,
-		.data.timer.deadline_us = now_us + dur_us,
+		.data.timer.deadline_us = deadline,
 	};
 	return lxp_wait_park(proc, &wait);
 }
@@ -185,18 +206,18 @@ long lxp_sys_settimeofday(lxp_proc_t *proc, const long a[6])
 /* (req, rem) */
 long lxp_sys_nanosleep(lxp_proc_t *proc, const long a[6])
 {
-	return sleep_for(proc, (uintptr_t)a[0], 0);
+	return sleep_for(proc, 1, 0, (uintptr_t)a[0], 0);
 }
 
 /* (clockid, flags, req, rem) */
 long lxp_sys_clock_nanosleep(lxp_proc_t *proc, const long a[6])
 {
-	return sleep_for(proc, (uintptr_t)a[2], 0);
+	return sleep_for(proc, (int)a[0], (int)a[1], (uintptr_t)a[2], 0);
 }
 
 long lxp_sys_clock_nanosleep_time64(lxp_proc_t *proc, const long a[6])
 {
-	return sleep_for(proc, (uintptr_t)a[2], 1);
+	return sleep_for(proc, (int)a[0], (int)a[1], (uintptr_t)a[2], 1);
 }
 
 /* (which, new, old) — ITIMER_REAL -> SIGALRM (alarm()) */

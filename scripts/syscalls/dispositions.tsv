@@ -91,9 +91,9 @@ clock_gettime64	implemented	64-bit time_t; clock ids as clock_gettime
 clock_getres	implemented	32-bit time_t. Reports 1 ns for the clock_gettime IDs. The actual step depends on the port. Other IDs return EINVAL.
 clock_getres_time64	implemented	64-bit time_t; as clock_getres
 clock_settime64	implemented	CLOCK_REALTIME only
-nanosleep	implemented	parks via the run loop
-clock_nanosleep	implemented	parks via the run loop
-clock_nanosleep_time64	implemented	parks via the run loop
+nanosleep	implemented	relative timer rounded up to us, deadline saturates at INT64_MAX us, no EINTR remainder
+clock_nanosleep	implemented	relative or TIMER_ABSTIME, REALTIME/TAI wall snapshot (later changes ignored), MONOTONIC/BOOTTIME and process clocks (2/-6) use uptime, 3-6/8/9 unsupported, rounding and remainder as nanosleep
+clock_nanosleep_time64	implemented	as clock_nanosleep with a time64 request
 poll	implemented
 ppoll_time64	implemented
 pselect6_time64	implemented	one fd_set word (fds below 32); sigmask not applied
