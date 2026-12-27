@@ -167,6 +167,7 @@ typedef struct lxp_thread_group {
 	uint8_t adopted;      /**< Orphan handed to init; see lxp_reparent_children(). */
 	uint8_t exit_signal;  /**< Sent to the parent at exit (clone's low byte); 0 = none. */
 	uint8_t parent_execd; /**< The parent exec'd since the clone: exit sends SIGCHLD. */
+	uint8_t execd;	      /**< This process exec'd since the clone: parent cannot setpgid. */
 	int tgid;
 	int ppid;
 	int pgid;

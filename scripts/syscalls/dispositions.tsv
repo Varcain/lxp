@@ -70,7 +70,7 @@ chdir	implemented
 getcwd	implemented
 umask	implemented	stored per-proc, returns previous
 getpid	implemented
-setpgid	implemented	Negative pgid returns EINVAL. Only pid 0 or the caller's task ID changes the group. Group 0 selects that task ID. Other targets succeed without effect.
+setpgid	implemented	PID 0 selects the caller's process. Group 0 selects the target PID. A negative resulting group or a nonleader TID returns EINVAL. Missing or unrelated targets return ESRCH, children after exec return EACCES. Sessions and destination group existence are unchecked.
 getpgrp	implemented	returns caller's process group
 getppid	implemented
 nice	implemented	updates the current process niceness within the Linux range

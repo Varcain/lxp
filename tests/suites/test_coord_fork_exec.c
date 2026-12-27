@@ -1645,6 +1645,49 @@ static void exit_slot(int slot, int code)
 	(void)lxp_handle_exit(slot);
 }
 
+static void test_setpgid_after_child_exec(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc, *child = &g_lxp_rt.slots[1].proc;
+	child->group->ppid = parent->group->tgid;
+	assert_int_equal(lxp_syscall(parent, LXP_NR_setpgid, 2, 1, 0, 0, 0, 0), 0);
+
+	uint8_t image[128];
+	struct exec_txn tx;
+	assert_int_equal(lxp_coordinator_park_slot(1), LXP_OK);
+	lxp_exec_txn_init(&tx, 1);
+	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	assert_int_equal(lxp_exec_txn_commit(&tx), LXP_OK);
+	lxp_image_txn_init(&tx.image, 1, tx.region, tx.new_ref);
+	tx.image_initialized = 1;
+	assert_int_equal(lxp_proc_init(&tx.image.proc, &g_mock_arenas[1], 0), 0);
+	tx.image.proc.mm->region = tx.region;
+	tx.image.proc.pid = tx.pid;
+	tx.image.proc.alive = 1;
+	tx.image.prepared = 1;
+	tx.phase = EXEC_TXN_IMAGE_READY;
+	lxp_exec_txn_adopt_old_resources(&tx);
+	assert_int_equal(lxp_image_txn_publish(&tx.image), LXP_OK);
+	assert_int_equal(lxp_image_txn_start(&tx.image), LXP_OK);
+
+	assert_int_equal(lxp_syscall(parent, LXP_NR_setpgid, 2, 0, 0, 0, 0, 0), -LXP_EACCES);
+	assert_int_equal(child->group->pgid, 1);
+	assert_int_equal(lxp_syscall(child, LXP_NR_setpgid, 0, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(child->group->pgid, 2);
+
+	/* A fresh child of the new image can still be moved. */
+	make_valid_running_slot(2, 1);
+	lxp_proc_t *grandchild = &g_lxp_rt.slots[2].proc;
+	lxp_proc_group_put(grandchild);
+	assert_int_equal(lxp_proc_group_fork(grandchild, child, LXP_SIGCHLD, 3), 0);
+	assert_int_equal(lxp_syscall(child, LXP_NR_setpgid, 3, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(grandchild->group->pgid, 3);
+}
+
 /* A parent's exec commit marks its children, not its grandchildren, as outliving it. */
 static void test_exec_commit_marks_only_children(void **state)
 {
@@ -3368,6 +3411,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_process_death_hands_children_to_init, reset_state),
 		cmocka_unit_test_setup(test_adopted_children_keep_init_child_budget, reset_state),
 		cmocka_unit_test_setup(test_clone_exit_signal_reaches_parent, reset_state),
+		cmocka_unit_test_setup(test_setpgid_after_child_exec, reset_state),
 		cmocka_unit_test_setup(test_exec_commit_marks_only_children, reset_state),
 		cmocka_unit_test_setup(test_clone_exit_after_parent_exec_is_sigchld, reset_state),
 		cmocka_unit_test_setup(test_wait_selects_clone_children, reset_state),

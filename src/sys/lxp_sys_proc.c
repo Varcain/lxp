@@ -187,14 +187,16 @@ long lxp_sys_umask(lxp_proc_t *proc, const long a[6])
 /* (pid, pgid) — job control: put a process into a group */
 long lxp_sys_setpgid(lxp_proc_t *proc, const long a[6])
 {
-	int tpid = (int)a[0], tpgid = (int)a[1];
-	if (tpgid < 0)
+	int pid = (int)a[0], pgid = (int)a[1];
+	if (pid == 0)
+		pid = proc->group->tgid;
+	if (pgid == 0)
+		pgid = pid;
+	if (pgid < 0)
 		return -LXP_EINVAL;
-	/* Only a self-target is tracked here (pid 0, or my own pid); pgid 0 means "use my
-	 * pid" (become group leader). A child sets its OWN group via setpgid(0, …) after
-	 * fork, so a cross-proc setpgid is accepted inert (no proc table at this layer). */
-	if (tpid == 0 || tpid == proc->pid)
-		proc->group->pgid = (tpgid == 0) ? proc->pid : tpgid;
+	if (pid != proc->group->tgid)
+		return lxp_child_setpgid(proc, pid, pgid);
+	proc->group->pgid = pgid;
 	return 0;
 }
 

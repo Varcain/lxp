@@ -41,7 +41,7 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 52 | umount2 | implemented | Fixed /proc returns EBUSY. Open handles prevent unmounting provider-backed /data. |
 | 54 | ioctl | implemented |  |
 | 55 | fcntl | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
-| 57 | setpgid | implemented | Negative pgid returns EINVAL. Only pid 0 or the caller's task ID changes the group. Group 0 selects that task ID. Other targets succeed without effect. |
+| 57 | setpgid | implemented | PID 0 selects the caller's process. Group 0 selects the target PID. A negative resulting group or a nonleader TID returns EINVAL. Missing or unrelated targets return ESRCH, children after exec return EACCES. Sessions and destination group existence are unchecked. |
 | 60 | umask | implemented | stored per-proc, returns previous |
 | 63 | dup2 | implemented |  |
 | 64 | getppid | implemented |  |

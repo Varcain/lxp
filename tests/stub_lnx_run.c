@@ -174,6 +174,14 @@ int lxp_signal_process_group(int pgid, int sig)
 	return 1;
 }
 
+int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid)
+{
+	(void)parent;
+	(void)pid;
+	(void)pgid;
+	return -LXP_ESRCH;
+}
+
 /* No process table: live_children stands for the caller's live children. */
 int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
 {

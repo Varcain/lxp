@@ -942,7 +942,11 @@ static void test_setpgid_validates_group(void **state)
 	assert_int_equal(caller->group->pgid, 42);
 	assert_int_equal(peer->group->pgid, 43);
 
-	assert_int_equal(trap_call(caller, LXP_NR_setpgid, peer->pid, 44, 0), 0);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, peer->pid, 44, 0), -LXP_ESRCH);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, -1, 0, 0), -LXP_EINVAL);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, -1, 1, 0), -LXP_ESRCH);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, 99, 0, 0), -LXP_ESRCH);
+	assert_int_equal(trap_call(caller, LXP_NR_setpgid, 99, -1, 0), -LXP_EINVAL);
 	assert_int_equal(caller->group->pgid, 42);
 	assert_int_equal(peer->group->pgid, 43);
 	assert_int_equal(trap_call(caller, LXP_NR_setpgid, 0, 0, 0), 0);
@@ -951,13 +955,52 @@ static void test_setpgid_validates_group(void **state)
 	assert_int_equal(caller->group->pgid, INT32_MAX);
 }
 
+static void test_setpgid_from_nonleader(void **state)
+{
+	(void)state;
+	lxp_proc_t *leader = three_tasks(), *thread = &g_lxp_rt.slots[2].proc;
+	lxp_proc_group_put(thread);
+	assert_int_equal(lxp_proc_group_fork(thread, leader, LXP_CLONE_THREAD, 3), 0);
+
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 0, 0, 0), 0);
+	assert_int_equal(trap_call(leader, LXP_NR_getpgrp, 0, 0, 0), 2);
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 2, 42, 0), 0);
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 3, 0, 0), -LXP_EINVAL);
+	assert_int_equal(trap_call(leader, LXP_NR_getpgrp, 0, 0, 0), 42);
+}
+
+static void test_setpgid_child_from_parent_thread(void **state)
+{
+	(void)state;
+	lxp_proc_t *thread = three_tasks(), *parent = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *child = &g_lxp_rt.slots[2].proc;
+	lxp_proc_group_put(thread);
+	assert_int_equal(lxp_proc_group_fork(thread, parent, LXP_CLONE_THREAD, 2), 0);
+	lxp_proc_group_put(child);
+	assert_int_equal(lxp_proc_group_fork(child, thread, LXP_SIGCHLD, 3), 0);
+	child->group->parent_execd = 1;
+
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 3, 0, 0), 0);
+	assert_int_equal(child->group->pgid, 3);
+	assert_int_equal(parent->group->pgid, 1);
+	/* Only a nonleader survives in the child process. */
+	child->pid = 4;
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 4, 1, 0), -LXP_EINVAL);
+	assert_int_equal(child->group->pgid, 3);
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 3, 1, 0), 0);
+	assert_int_equal(child->group->pgid, 1);
+	child->alive = 0;
+	assert_int_equal(trap_call(thread, LXP_NR_setpgid, 3, 0, 0), -LXP_ESRCH);
+	assert_int_equal(child->group->pgid, 1);
+}
+
 /* setpgid(0,pgid)/getpgrp track a real per-proc group; setsid makes the caller a leader. */
 static void test_setpgid_getpgrp_track_group(void **state)
 {
 	(void)state;
 	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
 	p->alive = 1;
-	p->pid = 7;
+	p->pid = p->group->tgid = 7;
 	p->group->pgid = 7;
 	struct lxp_frame f;
 
@@ -2133,6 +2176,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_tkill_self_is_inline, reset_state),
 		cmocka_unit_test_setup(test_tgkill_targets_thread_in_group, reset_state),
 		cmocka_unit_test_setup(test_setpgid_validates_group, reset_state),
+		cmocka_unit_test_setup(test_setpgid_from_nonleader, reset_state),
+		cmocka_unit_test_setup(test_setpgid_child_from_parent_thread, reset_state),
 		cmocka_unit_test_setup(test_setpgid_getpgrp_track_group, reset_state),
 		cmocka_unit_test_setup(test_running_stop_parks_at_boundary_and_continues,
 				       reset_state),

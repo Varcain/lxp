@@ -114,6 +114,7 @@ int lxp_exec_txn_commit(struct exec_txn *tx)
 	/* Everything below is the image-replacement commit boundary. Failures no
 	 * longer return to the old program; they contain this guest instead. */
 	tx->phase = EXEC_TXN_COMMITTED;
+	tx->old->group->execd = 1;
 	tx->old->group->exit_signal = LXP_SIGCHLD; /* as Linux's de_thread() */
 	/* The children now report SIGCHLD, as Linux's self_exec_id check makes them. */
 	for (int s = 0; s < LXP_NSLOT; s++) {

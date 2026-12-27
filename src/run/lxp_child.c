@@ -227,6 +227,28 @@ int lxp_child_take_continued(const lxp_proc_t *parent, int pid, unsigned options
 	return 0;
 }
 
+int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid)
+{
+	/* Any live member identifies the process, even after its leader exits. */
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		const lxp_proc_t *p = lxp_slot_proc(slot);
+		if (!p || !p->alive || !p->group)
+			continue;
+		if (p->group->tgid != pid) {
+			if (p->pid == pid)
+				return -LXP_EINVAL;
+			continue;
+		}
+		if (p->group->ppid != parent->group->tgid)
+			return -LXP_ESRCH;
+		if (p->group->execd)
+			return -LXP_EACCES;
+		p->group->pgid = pgid;
+		return 0;
+	}
+	return -LXP_ESRCH;
+}
+
 int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
 {
 	for (int slot = 0; slot < LXP_NSLOT; slot++) {
