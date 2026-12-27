@@ -21,6 +21,8 @@
 #define LXP_SEL_MAXFDS 32 /* select() handles one 32-bit fd_set word */
 #define LXP_POLL_EVENTS (LXP_POLLIN | LXP_POLLOUT)
 
+enum poll_mode { POLL_NORMAL, POLL_MASKED, POLL_SELECT };
+
 /*
  * Console readiness. There is no read-ahead, so poll(2)'s first pass answers by how
  * the caller waits (@p probe_tmo is its timeout): a blocking poll reports the console
@@ -31,9 +33,19 @@
  * not, repaint" — answered not ready, and a longer one ready. Masked ppoll
  * keeps waiting for actual input where possible so signals can interrupt it.
  */
-static unsigned console_events(lxp_proc_t *p, const lxp_ofd_t *s, const long *probe_tmo,
-			       int masked_ppoll)
+static unsigned console_events(lxp_proc_t *p, const lxp_ofd_t *s, short events,
+			       const long *probe_tmo, enum poll_mode mode)
 {
+	if (mode == POLL_SELECT) {
+		/* Only input depends on a key. Stateless devices discard writes. */
+		unsigned ready = 0;
+		if ((events & LXP_POLLIN) && (!p->console_poll || lxp_console_input_ready(p)))
+			ready |= LXP_POLLIN;
+		if (s->file_idx != 0 && lxp_vfs_writable(s) && (s->file_idx >= 3 || p->write_fn))
+			ready |= LXP_POLLOUT;
+		return ready;
+	}
+	int masked_ppoll = mode == POLL_MASKED;
 	if (masked_ppoll && s->file_idx != 0 && s->file_idx != 2)
 		return LXP_POLL_EVENTS; /* Output consoles and stateless devices never wait for a key. */
 	if (probe_tmo && *probe_tmo < 0 && !masked_ppoll)
@@ -66,7 +78,7 @@ static int poll_waitable(lxp_proc_t *p, const lxp_ofd_t *s)
  * POLLNVAL and a negative one is skipped. Sets *@p waitable when some entry that
  * is not ready yet could become ready. */
 static int poll_scan(lxp_proc_t *p, lxp_pollfd *pf, unsigned n, const long *probe_tmo,
-		     int *waitable, int masked_ppoll)
+		     int *waitable, enum poll_mode mode)
 {
 	int ready = 0;
 	for (unsigned i = 0; i < n; i++) {
@@ -81,7 +93,7 @@ static int poll_scan(lxp_proc_t *p, lxp_pollfd *pf, unsigned n, const long *prob
 		}
 		unsigned mask;
 		if (s->kind == LXP_FD_CONSOLE) {
-			mask = console_events(p, s, probe_tmo, masked_ppoll);
+			mask = console_events(p, s, pf[i].events, probe_tmo, mode);
 		} else {
 			const lxp_file_ops_t *ops = lxp_vfs_ops(s);
 			mask = ops && ops->poll ? ops->poll(p, s) : LXP_POLL_EVENTS;
@@ -163,7 +175,7 @@ static long poll_entry(lxp_proc_t *p, long nr, long a0, long a1, long a2, const 
 	if (nfds && lxp_copy_from_guest(p, pf, upfds, bytes) != 0)
 		return -LXP_EFAULT;
 	int waitable = 0;
-	int ready = poll_scan(p, pf, nfds, &tmo_ms, &waitable, mask != NULL);
+	int ready = poll_scan(p, pf, nfds, &tmo_ms, &waitable, mask ? POLL_MASKED : POLL_NORMAL);
 	if (nfds && lxp_copy_to_guest(p, upfds, pf, bytes) != 0)
 		return -LXP_EFAULT;
 	if (ready > 0 || !poll_may_wait(p, tmo_ms, mask))
@@ -199,7 +211,8 @@ static long poll_retry(lxp_proc_t *p)
 	size_t bytes = (size_t)nfds * sizeof(pf[0]);
 	if (nfds && lxp_copy_from_guest(p, pf, upfds, bytes) != 0)
 		return -LXP_EFAULT;
-	int ready = poll_scan(p, pf, nfds, NULL, NULL, p->sigsuspend_active);
+	int ready = poll_scan(p, pf, nfds, NULL, NULL,
+			      p->sigsuspend_active ? POLL_MASKED : POLL_NORMAL);
 	if (ready == 0 && !poll_timed_out(p))
 		return -LXP_EAGAIN;
 	if (nfds && lxp_copy_to_guest(p, upfds, pf, bytes) != 0)
@@ -286,7 +299,7 @@ static long sel_scan(lxp_proc_t *p, const lxp_wait_t *wait, int may_wait)
 	int n = sel_build(p, wait, pf);
 	if (n < 0)
 		return n;
-	int ready = poll_scan(p, pf, (unsigned)n, NULL, NULL, 0);
+	int ready = poll_scan(p, pf, (unsigned)n, NULL, NULL, POLL_SELECT);
 	for (int i = 0; i < n; i++)
 		if (pf[i].revents & LXP_POLLNVAL)
 			return -LXP_EBADF;

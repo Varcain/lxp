@@ -872,6 +872,71 @@ static int console_has_key(void *ctx)
 	return *(int *)ctx;
 }
 
+static void check_select_console(int masked)
+{
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	if (masked && !lxp_conf_is_32bit(fx))
+		skip();
+	uint64_t *mask = lxp_conf_alloc(fx, 8);
+	uint32_t *pair = lxp_conf_alloc(fx, 8);
+	int64_t *ts = lxp_conf_alloc(fx, 16);
+	uint32_t *r = lxp_conf_alloc(fx, 4);
+	uint32_t *w = lxp_conf_alloc(fx, 4);
+	*mask = 1;
+	pair[0] = (uint32_t)(uintptr_t)mask;
+	pair[1] = 8;
+	p.sig_blocked = 2;
+	char *path = lxp_conf_str(fx, "/dev/console");
+	long tty = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)path, LXP_O_RDWR, 0, 0, 0);
+	long ro = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)path, LXP_O_RDONLY, 0, 0, 0);
+	long sink = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)lxp_conf_str(fx, "/dev/null"),
+		       LXP_O_WRONLY, 0, 0, 0);
+	assert_true(tty >= 0 && ro > tty && sink > ro && sink < 32);
+	int key = 0;
+	p.io_ctx = &key;
+	p.console_poll = console_has_key;
+	long arg = masked ? (long)pair : 0;
+	*w = 1u << 1;
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, 2, 0, (long)w, 0, (long)ts, arg), 1);
+	assert_int_equal(*w, 1u << 1);
+
+	/* Only the read/write tty counts twice with a key. */
+	for (key = 0; key <= 1; key++) {
+		*r = 1u << tty;
+		*w = 1u | (1u << tty) | (1u << ro) | (1u << sink);
+		assert_int_equal(SC(&p, LXP_NR_pselect6_time64, sink + 1, (long)r, (long)w, 0, 0,
+				    arg),
+				 2 + key);
+		assert_int_equal(*r, key ? 1u << tty : 0);
+		assert_int_equal(*w, (1u << tty) | (1u << sink));
+		assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+		assert_int_equal(p.sig_blocked, 2);
+		assert_false(p.sigsuspend_active);
+	}
+	p.write_fn = NULL;
+	*w = (1u << 1) | (1u << sink);
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, sink + 1, 0, (long)w, 0, (long)ts, arg), 1);
+	assert_int_equal(*w, 1u << sink);
+
+	p.console_poll = NULL;
+	*r = 1;
+	assert_int_equal(SC(&p, LXP_NR_pselect6_time64, 1, (long)r, 0, 0, (long)ts, arg), 1);
+	assert_int_equal(*r, 1);
+}
+
+static void test_conf_select_console(void **state)
+{
+	(void)state;
+	check_select_console(0);
+}
+
+static void test_conf_select_console_masked(void **state)
+{
+	(void)state;
+	check_select_console(1);
+}
+
 static void test_conf_poll_mask(void **state)
 {
 	(void)state;
@@ -2161,6 +2226,8 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_access_mode),
 		cmocka_unit_test(test_conf_fcntl_locks),
 		cmocka_unit_test(test_conf_stat_kinds),
+		cmocka_unit_test(test_conf_select_console),
+		cmocka_unit_test(test_conf_select_console_masked),
 		cmocka_unit_test(test_conf_poll_mask),
 		cmocka_unit_test(test_conf_poll_wait),
 		cmocka_unit_test(test_conf_inode_identity),
