@@ -54,18 +54,42 @@ long lxp_console_read(lxp_proc_t *proc, int fd, void *buf, size_t len)
 	return rc;
 }
 
-int lxp_console_poll_interrupts(void)
+static const lxp_console_t *signal_console(void)
 {
 	const lxp_console_t *console = g_lxp_rt.cfg ? &g_lxp_rt.cfg->launch.console : NULL;
-	const lxp_tty_t *tty = lxp_console_tty();
+	if (!(lxp_console_tty()->termios.c_lflag & LXP_ISIG) || !console || !console->read ||
+	    !console->poll)
+		return NULL;
+	return console;
+}
+
+int lxp_console_poll_ready(const lxp_proc_t *proc)
+{
+	if (!signal_console())
+		return lxp_console_input_ready(proc);
+	/* Parked retries share the byte classified before the scan's signal pass. */
+	if (!g_lxp_rt.typeahead.count && proc->wait.kind != LXP_WAIT_POLL)
+		(void)lxp_console_poll_interrupts();
+	return g_lxp_rt.typeahead.count != 0;
+}
+
+int lxp_console_poll_interrupts(void)
+{
+	const lxp_console_t *console = signal_console();
 	struct lxp_console_typeahead *ta = &g_lxp_rt.typeahead;
-	if (!(tty->termios.c_lflag & LXP_ISIG) || !console || !console->read || !console->poll ||
-	    ta->count == LXP_CONSOLE_TYPEAHEAD || !console->poll(console->ctx))
+	if (!console || ta->count == LXP_CONSOLE_TYPEAHEAD || console->poll(console->ctx) <= 0)
 		return 0;
+	/* A parked read owns the next byte, including its own ^C/^Z handling. */
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		const lxp_proc_t *p = lxp_slot_proc(slot);
+		if (p->alive && !lxp_slot_runnable_load(slot) && !p->stopped &&
+		    p->intent.kind != LXP_INTENT_EXIT && p->wait.kind == LXP_WAIT_CONSOLE)
+			return 0;
+	}
 	uint8_t ch = 0;
 	if (console->read(console->ctx, 0, &ch, 1) != 1)
 		return 0;
-	int sig = lxp_tty_signal_for(tty, ch);
+	int sig = lxp_tty_signal_for(lxp_console_tty(), ch);
 	if (sig) {
 		lxp_console_signal_fg(sig);
 		return 1;

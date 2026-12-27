@@ -46,6 +46,8 @@ struct lxp_run_config;
 uint8_t lxp_console_input_xlate(uint8_t ch);
 /* Whether a console read would return data now (typeahead or transport input). */
 int lxp_console_input_ready(const lxp_proc_t *proc);
+/* Poll may only report classified data when the tty consumes signal characters. */
+int lxp_console_poll_ready(const lxp_proc_t *proc);
 /* Read console input for @p proc: typeahead first, then the transport's read_fn,
  * with the input translation applied to a single-byte result. */
 long lxp_console_read(lxp_proc_t *proc, int fd, void *buf, size_t len);

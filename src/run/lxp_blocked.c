@@ -629,6 +629,9 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 		if (since < oldest[cls])
 			oldest[cls] = since;
 	}
+	/* Classify input under the wait masks before signals, deadlines or retries.
+	 * Report progress only after service arbitration has had its usual turn. */
+	int interrupted = lxp_console_poll_interrupts();
 	int selected = lxp_blocked_service_select(pending, oldest, now);
 	uint8_t *slot_cursor = g_lxp_rt.service.slot_cursor;
 	int start_slot = selected >= 0 ? slot_cursor[selected] : 0;
@@ -731,9 +734,7 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 		lxp_fs_completion_ready(NULL); /* give the filesystem back its turn */
 #endif
 
-	/* Async ^C/^Z for a foreground program that is not reading stdin; other
-	 * input read by the check is kept as typeahead for the next console read. */
-	if (!(scan.wait_policy & LXP_BLOCKED_WAIT_CONSOLE) && lxp_console_poll_interrupts())
+	if (interrupted)
 		scan.progress = 1;
 	return scan;
 }

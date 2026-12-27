@@ -213,6 +213,10 @@ int lxp_console_input_ready(const lxp_proc_t *proc)
 {
 	return proc && proc->console_poll && proc->console_poll(proc->io_ctx) > 0;
 }
+int lxp_console_poll_ready(const lxp_proc_t *proc)
+{
+	return lxp_console_input_ready(proc);
+}
 long lxp_console_read(lxp_proc_t *proc, int fd, void *buf, size_t len)
 {
 	return proc->read_fn ? proc->read_fn(proc->io_ctx, fd, buf, len) : 0;

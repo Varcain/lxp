@@ -107,6 +107,54 @@ static void test_console_poll_reports_queued_typeahead(void **state)
 	assert_int_equal(pfd->revents, LXP_POLLIN);
 }
 
+static void test_console_poll_probes_once_per_set(void **state)
+{
+	(void)state;
+	uint8_t *buf;
+	lxp_proc_t *p = make_console_reader(2, &buf);
+	const lxp_run_config_t cfg = {
+		.launch.console = {.read = script_console_read, .poll = script_console_poll},
+	};
+	g_lxp_rt.cfg = &cfg;
+	console_script("\003kz", 3);
+	lxp_pollfd *pf = (void *)buf;
+	pf[0] = pf[1] = (lxp_pollfd){0, LXP_POLLIN, 0};
+	assert_int_equal(lxp_syscall(p, LXP_NR_poll, (uintptr_t)pf, 2, 0, 0, 0, 0), 0);
+	assert_int_equal(g_console_script.pos, 1);
+	for (int i = 0; i < 2; i++) {
+		assert_int_equal(lxp_syscall(p, LXP_NR_poll, (uintptr_t)pf, 2, 0, 0, 0, 0), 2);
+		assert_int_equal(g_console_script.pos, 2);
+	}
+	uint8_t key;
+	assert_int_equal(lxp_console_read(p, 0, &key, 1), 1);
+	assert_int_equal(key, 'k');
+}
+
+static void test_poll_leaves_key_for_parked_reader(void **state)
+{
+	(void)state;
+	uint8_t *buf, *pollbuf;
+	lxp_proc_t *p = make_console_reader(1, &pollbuf);
+	lxp_proc_t *reader = make_console_reader(2, &buf);
+	const lxp_run_config_t cfg = {
+		.launch.console = {.read = script_console_read, .poll = script_console_poll},
+	};
+	g_lxp_rt.cfg = &cfg;
+	assert_int_equal(lxp_coordinator_park_slot(2), LXP_OK);
+	assert_int_equal(lxp_wait_begin(reader, &(lxp_wait_t){.kind = LXP_WAIT_CONSOLE,
+							      .data.io.buffer = (uintptr_t)buf,
+							      .data.io.length = 1}),
+			 LXP_OK);
+	console_script("k", 1);
+	lxp_pollfd *pf = (void *)pollbuf;
+	*pf = (lxp_pollfd){0, LXP_POLLIN, 0};
+	assert_int_equal(lxp_syscall(p, LXP_NR_poll, (uintptr_t)pf, 1, 0, 0, 0, 0), 0);
+	assert_int_equal(g_console_script.pos, 0);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(g_mock.resume_sidx, 2);
+	assert_int_equal(buf[0], 'k');
+}
+
 /* A key for a console read is answered in the scan its input brings, even while an
  * idle poll (inetd in select()) holds the aged socket turn. */
 static void test_console_read_beside_aged_idle_poll(void **state)
@@ -399,6 +447,8 @@ int test_coord_console_run(void)
 		cmocka_unit_test_setup(test_console_interrupt_poll_keeps_typeahead, reset_state),
 		cmocka_unit_test_setup(test_console_interrupt_poll_backpressure, reset_state),
 		cmocka_unit_test_setup(test_console_poll_reports_queued_typeahead, reset_state),
+		cmocka_unit_test_setup(test_console_poll_probes_once_per_set, reset_state),
+		cmocka_unit_test_setup(test_poll_leaves_key_for_parked_reader, reset_state),
 		cmocka_unit_test_setup(test_console_read_beside_aged_idle_poll, reset_state),
 		cmocka_unit_test_setup(test_console_readiness_lifecycle_is_run_scoped, reset_state),
 		cmocka_unit_test_setup(test_console_sigint_targets_fg_group, reset_state),

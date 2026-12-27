@@ -23,23 +23,26 @@
 
 enum poll_mode { POLL_NORMAL, POLL_MASKED, POLL_SELECT };
 
-/*
- * Console readiness. There is no read-ahead, so poll(2)'s first pass answers by how
- * the caller waits (@p probe_tmo is its timeout): a blocking poll reports the console
- * ready and the caller then blocks in read() for the byte; with a console_poll hook
- * (UART console) the key readiness is real, which lets interactive top quit on `q`;
- * without one a short timeout is a read_key probe — vi/hush polling ~50 ms after ESC
- * to tell a lone ESC from an escape sequence, or vi's poll(0) "is input pending? if
- * not, repaint" — answered not ready, and a longer one ready. Masked ppoll
- * keeps waiting for actual input where possible so signals can interrupt it.
- */
+static int console_input(lxp_proc_t *p, const lxp_ofd_t *s, short events, int *tty_input)
+{
+	if (!(events & LXP_POLLIN) || (s->file_idx != 0 && s->file_idx != 2))
+		return lxp_console_input_ready(p);
+	if (*tty_input < 0)
+		*tty_input = lxp_console_poll_ready(p);
+	return *tty_input;
+}
+
+/* A blocking poll lets the caller block in read(). Without a hook, short
+ * read_key probes (e.g. after ESC) stay idle and longer probes report input.
+ * Masked ppoll waits for actual input where possible so signals can interrupt it. */
 static unsigned console_events(lxp_proc_t *p, const lxp_ofd_t *s, short events,
-			       const long *probe_tmo, enum poll_mode mode)
+			       const long *probe_tmo, enum poll_mode mode, int *tty_input)
 {
 	if (mode == POLL_SELECT) {
 		/* Only input depends on a key. Stateless devices discard writes. */
 		unsigned ready = 0;
-		if ((events & LXP_POLLIN) && (!p->console_poll || lxp_console_input_ready(p)))
+		if ((events & LXP_POLLIN) &&
+		    (!p->console_poll || console_input(p, s, events, tty_input)))
 			ready |= LXP_POLLIN;
 		if (s->file_idx != 0 && lxp_vfs_writable(s) && (s->file_idx >= 3 || p->write_fn))
 			ready |= LXP_POLLOUT;
@@ -52,7 +55,7 @@ static unsigned console_events(lxp_proc_t *p, const lxp_ofd_t *s, short events,
 		return LXP_POLL_EVENTS;
 	int input;
 	if (p->console_poll)
-		input = lxp_console_input_ready(p);
+		input = console_input(p, s, events, tty_input);
 	else if (!probe_tmo)
 		input = !masked_ppoll; /* A short no-hook probe stays idle on retry. */
 	else
@@ -81,6 +84,7 @@ static int poll_scan(lxp_proc_t *p, lxp_pollfd *pf, unsigned n, const long *prob
 		     int *waitable, enum poll_mode mode)
 {
 	int ready = 0;
+	int tty_input = -1; /* All aliases share one input probe per scan. */
 	for (unsigned i = 0; i < n; i++) {
 		pf[i].revents = 0;
 		if (pf[i].fd < 0)
@@ -93,7 +97,7 @@ static int poll_scan(lxp_proc_t *p, lxp_pollfd *pf, unsigned n, const long *prob
 		}
 		unsigned mask;
 		if (s->kind == LXP_FD_CONSOLE) {
-			mask = console_events(p, s, pf[i].events, probe_tmo, mode);
+			mask = console_events(p, s, pf[i].events, probe_tmo, mode, &tty_input);
 		} else {
 			const lxp_file_ops_t *ops = lxp_vfs_ops(s);
 			mask = ops && ops->poll ? ops->poll(p, s) : LXP_POLL_EVENTS;
@@ -292,8 +296,9 @@ static long sel_writeback(lxp_proc_t *p, const lxp_wait_t *wait, const lxp_pollf
 }
 
 /* Scan a select set: the count written back, -EBADF for a set bit naming no open
- * descriptor, or -EAGAIN when nothing is ready and @p may_wait. */
-static long sel_scan(lxp_proc_t *p, const lxp_wait_t *wait, int may_wait)
+ * descriptor, or -EAGAIN when nothing is ready and the caller can wait. */
+static long sel_scan(lxp_proc_t *p, const lxp_wait_t *wait, const long *tmo_ms,
+		     const uint64_t *mask)
 {
 	lxp_pollfd pf[LXP_SEL_MAXFDS];
 	int n = sel_build(p, wait, pf);
@@ -303,7 +308,7 @@ static long sel_scan(lxp_proc_t *p, const lxp_wait_t *wait, int may_wait)
 	for (int i = 0; i < n; i++)
 		if (pf[i].revents & LXP_POLLNVAL)
 			return -LXP_EBADF;
-	if (ready == 0 && may_wait)
+	if (ready == 0 && (tmo_ms ? poll_may_wait(p, *tmo_ms, mask) : !poll_timed_out(p)))
 		return -LXP_EAGAIN;
 	return sel_writeback(p, wait, pf, n);
 }
@@ -331,7 +336,7 @@ static long pselect6_entry(lxp_proc_t *p, int nfds, uintptr_t urfds, uintptr_t u
 		.data.poll.writefds = uwfds,
 		.data.poll.exceptfds = uefds,
 	};
-	long rc = sel_scan(p, &wait, poll_may_wait(p, tmo_ms, mask));
+	long rc = sel_scan(p, &wait, &tmo_ms, mask);
 	if (rc != -LXP_EAGAIN)
 		return rc;
 	return poll_park(p, &wait, tmo_ms, mask);
@@ -358,6 +363,6 @@ long lxp_poll_retry(lxp_proc_t *p)
 	if (!p || p->wait.kind != LXP_WAIT_POLL)
 		return -LXP_EINVAL;
 	if (p->wait.flags & 1u)
-		return sel_scan(p, &p->wait, !poll_timed_out(p));
+		return sel_scan(p, &p->wait, NULL, NULL);
 	return poll_retry(p);
 }

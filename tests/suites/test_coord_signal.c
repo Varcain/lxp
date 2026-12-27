@@ -14,10 +14,12 @@
 #include <cmocka.h>
 
 #include "dev/lxp_dev.h"
+#include "fs/lxp_tty.h"
 #if LXP_ENABLE_FS
 #include "fs/lxp_hostfs.h"
 #endif
 #include "lxp/lxp_async_gate.h"
+#include "lxp_internal.h"
 #include "lxp_provider.h"
 #include "lxp_run_internal.h"
 #include "lxp_syscall.h"
@@ -1765,6 +1767,103 @@ static void trap_poll(struct poll_args *a, int select, int zero)
 	lxp_execute_deferred(0);
 }
 
+static struct poll_args *console_poll_task(lxp_proc_t **task)
+{
+	static const lxp_run_config_t cfg = {
+		.launch.console = {.read = script_console_read, .poll = script_console_poll},
+	};
+	reset_state(NULL);
+	lxp_proc_t *p = catching_task(LXP_SIGINT);
+	g_lxp_rt.cfg = &cfg;
+	p->pid = p->group->tgid = p->group->pgid = lxp_console_tty()->fg_pgrp = 2;
+	p->read_fn = script_console_read;
+	p->console_poll = script_console_poll;
+	p->sig_blocked = lxp_sig_bit(LXP_SIGINT) | lxp_sig_bit(LXP_SIGUSR1);
+	struct poll_args *a = poll_memory(p);
+	a->fd = (lxp_pollfd){0, LXP_POLLIN, 0};
+	a->readfds = 1;
+	console_script(NULL, 0);
+	*task = p;
+	return a;
+}
+
+static void check_console_interrupt(int select, int entry, int expired)
+{
+	lxp_proc_t *p;
+	struct poll_args *a = console_poll_task(&p);
+	uint64_t old = p->sig_blocked;
+	if (entry)
+		console_script("\003", 1);
+	trap_poll(a, select, entry);
+	if (!entry) {
+		assert_int_equal(p->wait.kind, LXP_WAIT_POLL);
+		if (expired)
+			p->wait.data.poll.deadline_us = 0;
+		console_script("\003", 1);
+	}
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGINT);
+	assert_int_equal(g_console_script.pos, 1);
+	assert_false(lxp_console_input_ready(p));
+	assert_int_equal(p->pending_sigs, 0);
+	struct lxp_frame f = {0};
+	lxp_sig_restore(&f, p);
+	assert_int_equal((int32_t)f.r[0], -LXP_EINTR);
+	assert_int_equal(p->sig_blocked, old);
+	assert_false(p->sigsuspend_active);
+}
+
+static void test_console_interrupt_at_entry(void **state)
+{
+	(void)state;
+	check_console_interrupt(1, 1, 0);
+	check_console_interrupt(0, 1, 0);
+}
+
+static void test_console_interrupt_while_parked(void **state)
+{
+	(void)state;
+	for (int select = 0; select <= 1; select++) {
+		check_console_interrupt(select, 0, 0);
+		check_console_interrupt(select, 0, 1);
+	}
+}
+
+static void test_console_poll_blocked_or_raw(void **state)
+{
+	(void)state;
+	for (int select = 0; select <= 1; select++) {
+		for (int raw = 0; raw <= 1; raw++) {
+			lxp_proc_t *p;
+			struct poll_args *a = console_poll_task(&p);
+			uint64_t old = p->sig_blocked;
+			if (raw)
+				lxp_console_tty()->termios.c_lflag &= ~LXP_ISIG;
+			else
+				a->mask = lxp_sig_bit(LXP_SIGINT);
+			trap_poll(a, select, 0);
+			console_script("\003\003k", raw ? 1 : 3);
+			for (int i = 1; !raw && i <= 2; i++) {
+				assert_true(lxp_scan_blocked(1).progress);
+				assert_int_equal(g_console_script.pos, i);
+				assert_int_equal(g_mock.resume_calls, 0);
+				assert_int_equal(p->pending_sigs, a->mask);
+				assert_int_equal(p->sig_blocked, a->mask);
+			}
+			assert_true(lxp_scan_blocked(1).progress);
+			assert_int_equal(g_mock.resume_calls, 1);
+			assert_int_equal(g_mock.resume_r0, 1);
+			assert_int_equal(p->sig_blocked, old);
+			assert_int_equal(p->pending_sigs, a->mask);
+			uint8_t ch;
+			assert_int_equal(lxp_console_read(p, 0, &ch, 1), 1);
+			assert_int_equal(ch, raw ? 3 : 'k');
+			assert_false(lxp_console_input_ready(p));
+		}
+	}
+}
+
 static void test_poll_mask_exposes_pending_signal(void **state)
 {
 	(void)state;
@@ -2234,6 +2333,9 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_in_wait, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
 		cmocka_unit_test_setup(test_action_mask_during_nested_delivery, reset_state),
+		cmocka_unit_test_setup(test_console_interrupt_at_entry, reset_state),
+		cmocka_unit_test_setup(test_console_interrupt_while_parked, reset_state),
+		cmocka_unit_test_setup(test_console_poll_blocked_or_raw, reset_state),
 		cmocka_unit_test_setup(test_poll_mask_exposes_pending_signal, reset_state),
 		cmocka_unit_test_setup(test_poll_mask_restored_on_completion, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_waits_past_an_ignored_signal, reset_state),
