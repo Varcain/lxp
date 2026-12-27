@@ -38,6 +38,7 @@ struct exec_txn {
 	int slot;
 	int pid;
 	int tgid;
+	int pgid;
 	int ppid;
 	int image_index;
 	uint64_t saved_mask;

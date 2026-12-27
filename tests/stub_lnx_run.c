@@ -189,20 +189,25 @@ int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid)
 	return -LXP_ESRCH;
 }
 
-/* No process table: live_children stands for the caller's live children. */
-int lxp_child_waitable(const lxp_proc_t *parent, int pid, unsigned options)
+int lxp_child_pgid(int ppid, int pid)
 {
+	(void)ppid;
 	(void)pid;
-	(void)options;
+	return 0;
+}
+
+/* No process table: live_children stands for the caller's live children. */
+int lxp_child_waitable(const lxp_proc_t *parent, const struct lxp_child_wait *wait)
+{
+	(void)wait;
 	return parent->group->live_children > 0;
 }
 
 /* No process table: no child carries a continue report. */
-int lxp_child_take_continued(const lxp_proc_t *parent, int pid, unsigned options)
+int lxp_child_take_continued(const lxp_proc_t *parent, const struct lxp_child_wait *wait)
 {
 	(void)parent;
-	(void)pid;
-	(void)options;
+	(void)wait;
 	return 0;
 }
 

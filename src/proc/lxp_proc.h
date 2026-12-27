@@ -43,11 +43,18 @@ extern "C" {
 #define LXP_CHILD_STOPPED 1
 #define LXP_CHILD_CONTINUED 2 /* an event only: kept in lxp_proc.continued, never queued */
 
-/* Whether wait4 with @p options sees a child: one whose exit signal is not SIGCHLD (a
- * clone child) only with __WCLONE, any other only without it; __WALL sees both. */
-static inline int lxp_wait_sees(unsigned options, int clone)
+struct lxp_child_wait {
+	int pid;
+	int pgid; /* Positive group filter, including group 1 for wait4(0). */
+	int options;
+	uintptr_t status;
+};
+
+static inline int lxp_wait_sees(const struct lxp_child_wait *wait, int pid, int pgid, int clone)
 {
-	return (options & LXP_WALL) || !(options & LXP_WCLONE) == !clone;
+	unsigned options = (unsigned)wait->options;
+	return (wait->pid <= 0 || wait->pid == pid) && (!wait->pgid || wait->pgid == pgid) &&
+	       ((options & LXP_WALL) || !(options & LXP_WCLONE) == !clone);
 }
 
 /* How a process entered the `stopped` state, for the SIGCONT resume path. */
@@ -174,6 +181,7 @@ typedef struct lxp_thread_group {
 	int exiting;
 	int exit_status;
 	int child_pid[LXP_MAX_CHILD];
+	int child_pgid[LXP_MAX_CHILD];
 	int child_status[LXP_MAX_CHILD]; /* exits: wait(2) status word; stops: the stop signal */
 	uint8_t child_kind[LXP_MAX_CHILD];
 	uint8_t child_clone[LXP_MAX_CHILD]; /* exit signal was not SIGCHLD */
@@ -187,6 +195,7 @@ static inline void lxp_child_record_drop(lxp_thread_group_t *group, int i)
 {
 	for (int j = i + 1; j < group->child_count; j++) {
 		group->child_pid[j - 1] = group->child_pid[j];
+		group->child_pgid[j - 1] = group->child_pgid[j];
 		group->child_status[j - 1] = group->child_status[j];
 		group->child_kind[j - 1] = group->child_kind[j];
 		group->child_clone[j - 1] = group->child_clone[j];
@@ -249,11 +258,7 @@ typedef struct lxp_wait {
 		struct {
 			uint64_t deadline_us;
 		} timer;
-		struct {
-			int pid;
-			int options;
-			uintptr_t status;
-		} child;
+		struct lxp_child_wait child;
 		struct {
 			uintptr_t uaddr;
 			uint64_t deadline_us;

@@ -185,7 +185,8 @@ void lxp_notify_parent_continued(lxp_proc_t *child);
 void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc);
 /* @p status: the wait(2) status word (lxp_encode_wstatus).
  * @p exit_signal: the signal the parent gets (clone's low byte; 0 = none). */
-void lxp_reap_to_parent(int ppid, int cpid, int status, int exit_signal, int adopted, int clone);
+void lxp_reap_to_parent(int ppid, int cpid, int pgid, int status, int exit_signal, int adopted,
+			int clone);
 /* Hand the live children of the dead process @p ppid to init (pid 1). */
 void lxp_reparent_children(int ppid);
 int lxp_fork_capacity_available(const lxp_proc_t *proc);

@@ -387,14 +387,16 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 	int options = (int)a[2];
 	if ((uint32_t)options & ~allowed)
 		return -LXP_EINVAL;
+	int wpid = (int)a[0];
+	if (wpid == INT32_MIN)
+		return -LXP_ESRCH;
 	/* Validate the status output before a child state-change is consumed. */
 	if (a[1] && !lxp_guest_access_ok(proc, (void *)(uintptr_t)a[1], sizeof(int), 1))
 		return -LXP_EFAULT;
-	int wpid = (int)a[0];
 	uintptr_t status = (uintptr_t)a[1];
 	/* Report the first queued child state-change this call is allowed to see (FIFO):
 	 * an exited zombie always; a STOPPED notification only with WUNTRACED (job control).
-	 * A pid filter (wpid > 0) must match, and __WCLONE/__WALL select clone children.
+	 * The pid or process group must match, and __WCLONE/__WALL select clone children.
 	 * A STOPPED entry leaves live_children intact — the child is alive, only the notice
 	 * is consumed. Then, with WCONTINUED, a child continued since its last stop. Else, if
 	 * a child this call can wait for is still live, block in a CHILD wait until the
@@ -402,13 +404,23 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 	lxp_thread_group_t *group = proc->group;
 	if (!group)
 		return -LXP_ECHILD;
+	struct lxp_child_wait child = {
+		.pid = wpid > 0 ? wpid : 0,
+		.pgid = wpid == 0 ? group->pgid : (wpid < -1 ? -wpid : 0),
+		.options = options,
+		.status = status,
+	};
 	for (int i = 0; i < group->child_count; i++) {
-		if (wpid > 0 && group->child_pid[i] != wpid)
-			continue;
-		if ((group->child_kind[i] == LXP_CHILD_STOPPED && !(options & LXP_WUNTRACED)) ||
-		    !lxp_wait_sees((unsigned)options, group->child_clone[i]))
-			continue;
 		int pid = group->child_pid[i];
+		int pgid = group->child_pgid[i];
+		if (group->child_kind[i] == LXP_CHILD_STOPPED) {
+			if (!(options & LXP_WUNTRACED))
+				continue;
+			if (child.pgid)
+				pgid = lxp_child_pgid(group->tgid, pid);
+		}
+		if (!lxp_wait_sees(&child, pid, pgid, group->child_clone[i]))
+			continue;
 		int code = group->child_status[i];
 		int kind = group->child_kind[i];
 		lxp_child_record_drop(group, i);
@@ -419,23 +431,19 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 								   : code));
 		return pid;
 	}
-	int cpid = (options & LXP_WCONTINUED)
-			   ? lxp_child_take_continued(proc, wpid, (unsigned)options)
-			   : 0;
+	int cpid = (options & LXP_WCONTINUED) ? lxp_child_take_continued(proc, &child) : 0;
 	if (cpid) {
 		if (status)
 			(void)lxp_guest_put_u32(proc, status, LXP_WSTATUS_CONTINUED);
 		return cpid;
 	}
-	if (!lxp_child_waitable(proc, wpid, (unsigned)options))
+	if (!lxp_child_waitable(proc, &child))
 		return -LXP_ECHILD;
 	if (options & LXP_WNOHANG) /* children live but none ready */
 		return 0;
 	lxp_wait_t wait = {
 		.kind = LXP_WAIT_CHILD,
-		.data.child.pid = wpid,
-		.data.child.options = options,
-		.data.child.status = (uintptr_t)a[1],
+		.data.child = child,
 	};
 	return lxp_wait_park(proc, &wait); /* dispatch parks; the coordinator's resume supplies the real r0 */
 }
