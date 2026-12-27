@@ -2033,7 +2033,7 @@ static void test_silent_wait_pending_handler(void **state)
 	assert_int_equal(parent->pending_sigs, 0);
 }
 
-static void check_direct_wait_handler(int options, int expected)
+static void check_direct_wait_handler(int options, int expected, int child_sig)
 {
 	int *status = (int *)(g_mock_regions[0] + 16);
 	lxp_proc_t *child = park_parent_on_child(status);
@@ -2045,7 +2045,10 @@ static void check_direct_wait_handler(int options, int expected)
 	g_lxp_rt.slots[0].resume.pc = 0x2000;
 	g_mock.coord_map_region = -1;
 	if (options == LXP_WCONTINUED) {
-		install_fdpic_handler(1, LXP_SIGCONT, 0x3456);
+		install_fdpic_handler(1, child_sig, 0x3456);
+		if (child_sig == LXP_SIGCONT)
+			child->sighand->handler[LXP_SIGUSR1] = child->mm->region_lo;
+		lxp_signal_latch(child, LXP_SIGUSR1);
 		assert_int_equal(lxp_coordinator_park_slot(1), LXP_OK);
 		child->stopped = 1;
 		child->stop_kind = LXP_STOP_READY;
@@ -2053,7 +2056,10 @@ static void check_direct_wait_handler(int options, int expected)
 		scan_signal(child, LXP_SIGCONT);
 		assert_false(child->continued);
 		assert_int_equal(g_mock.resume_calls, 2);
-		assert_int_equal(g_mock.resume_results[1], LXP_SIGCONT);
+		assert_int_equal(g_mock.resume_results[1], child_sig);
+		assert_int_equal(child->pending_sigs,
+				 child_sig == LXP_SIGCONT ? lxp_sig_bit(LXP_SIGUSR1) : 0);
+		assert_int_equal(g_lxp_rt.slots[1].resume.r4_11[5], 0x3556);
 		assert_int_equal(g_lxp_rt.slots[1].resume.pc, 0x3457);
 		assert_int_equal(g_lxp_sig_save[1].frame[0].r0, 42);
 		assert_int_equal(g_mock.coord_map_region, 1);
@@ -2086,19 +2092,25 @@ static void check_direct_wait_handler(int options, int expected)
 static void test_wait_handler_on_exit(void **state)
 {
 	(void)state;
-	check_direct_wait_handler(0, 7 << 8);
+	check_direct_wait_handler(0, 7 << 8, 0);
 }
 
 static void test_wait_handler_on_stop(void **state)
 {
 	(void)state;
-	check_direct_wait_handler(LXP_WUNTRACED, lxp_encode_wstopped(LXP_SIGSTOP));
+	check_direct_wait_handler(LXP_WUNTRACED, lxp_encode_wstopped(LXP_SIGSTOP), 0);
 }
 
 static void test_wait_handler_on_continue(void **state)
 {
 	(void)state;
-	check_direct_wait_handler(LXP_WCONTINUED, 0xffff);
+	check_direct_wait_handler(LXP_WCONTINUED, 0xffff, LXP_SIGCONT);
+}
+
+static void test_wait_handler_on_default_continue(void **state)
+{
+	(void)state;
+	check_direct_wait_handler(LXP_WCONTINUED, 0xffff, LXP_SIGUSR1);
 }
 
 static void test_wait_suppressed_job_notification(void **state)
@@ -2804,8 +2816,10 @@ static void test_new_stop_drops_uncollected_continue(void **state)
 	stop_at_boundary(r);
 	scan_signal(&g_lxp_rt.slots[r].proc, LXP_SIGCONT);
 	stop_at_boundary(r);
+	assert_int_equal(lxp_coordinator_park_slot(d), LXP_OK);
 	lxp_deliver_signal_parked(d, deferred, LXP_SIGSTOP, 0);
 	scan_signal(deferred, LXP_SIGCONT);
+	assert_int_equal(lxp_coordinator_park_slot(d), LXP_OK);
 	lxp_deliver_signal_parked(d, deferred, LXP_SIGSTOP, 0);
 
 	assert_int_equal(wait_nohang(shell, -1, LXP_WCONTINUED), 0);
@@ -4524,6 +4538,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_wait_handler_on_exit, reset_state),
 		cmocka_unit_test_setup(test_wait_handler_on_stop, reset_state),
 		cmocka_unit_test_setup(test_wait_handler_on_continue, reset_state),
+		cmocka_unit_test_setup(test_wait_handler_on_default_continue, reset_state),
 		cmocka_unit_test_setup(test_wait_clone_notification, reset_state),
 		cmocka_unit_test_setup(test_wait_suppressed_job_notification, reset_state),
 		cmocka_unit_test_setup(test_reap_wakes_blocking_parent, reset_state),

@@ -235,6 +235,20 @@ static int lxp_blocked_defer_stateful_signal(const lxp_proc_t *proc, int sig)
 	return handler != LXP_SIG_DFL && handler != LXP_SIG_IGN;
 }
 
+/* The result is committed. Deliver one actionable signal over it before resuming. */
+static void complete_with_pending_signal(int slot, lxp_proc_t *proc, long result)
+{
+	int sig;
+	while ((sig = lxp_signal_take_parked(proc, 0)) != 0) {
+		if (lxp_sig_swallowed(proc, sig) ||
+		    (lxp_sig_stops_proc(proc, sig) && lxp_stop_discarded(proc, sig)))
+			continue;
+		lxp_deliver_signal_parked(slot, proc, sig, result);
+		return;
+	}
+	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), result);
+}
+
 static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blocked_scan *scan)
 {
 	if (!proc->stopped)
@@ -276,9 +290,10 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 			return 1;
 		lxp_blocked_clear_stop(proc);
 		lxp_notify_parent_continued(proc);
-		if (can_deliver) {
-			/* The wait4 handoff may have mapped the parent over this view. */
+		/* The wait4 handoff may have mapped the parent over this view. */
+		if (can_deliver || ready)
 			lxp_coord_map(proc->mm->region.index);
+		if (can_deliver) {
 			long ret = stop_r0;
 			if (!ready) {
 				ret = lxp_blocked_interrupted_result(&proc->wait);
@@ -286,12 +301,8 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 			}
 			lxp_deliver_signal_parked(slot, proc, LXP_SIGCONT, ret);
 		} else if (ready) {
-			/* Continuation itself is unconditional. A blocked caught
-			 * SIGCONT remains pending for delivery after userspace
-			 * unmasks it, but cannot keep this task stopped. */
-			(void)lxp_coordinator_resume_slot(slot, proc->mm->region.index,
-						      lxp_slot_resume_view(lxp_slot_ref_at(slot)),
-						      stop_r0);
+			/* Masked CONT stays pending but cannot keep this task stopped. */
+			complete_with_pending_signal(slot, proc, stop_r0);
 		}
 		/* A non-ready task without a typed wait is parked by another
 		 * lifecycle owner (notably a vfork child). Do not violate that
@@ -302,22 +313,6 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 	}
 
 	return 1;
-}
-
-/* A synchronous match commits the return value. Deliver any remaining
- * actionable signal over it before the guest can run again. */
-static void complete_sigtimedwait(int slot, lxp_proc_t *proc, int match)
-{
-	(void)lxp_wait_complete(proc, LXP_WAIT_SIGSUSPEND);
-	int sig;
-	while ((sig = lxp_signal_take_parked(proc, 0)) != 0) {
-		if (lxp_sig_swallowed(proc, sig) ||
-		    (lxp_sig_stops_proc(proc, sig) && lxp_stop_discarded(proc, sig)))
-			continue;
-		lxp_deliver_signal_parked(slot, proc, sig, match);
-		return;
-	}
-	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), match);
 }
 
 static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_blocked_scan *scan)
@@ -335,7 +330,8 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 				int match =
 					lxp_signal_take_matching(proc, proc->wait.data.signal.set);
 				if (match) {
-					complete_sigtimedwait(slot, proc, match);
+					(void)lxp_wait_complete(proc, LXP_WAIT_SIGSUSPEND);
+					complete_with_pending_signal(slot, proc, match);
 					scan->progress = 1;
 					return 1;
 				}
@@ -471,7 +467,7 @@ static void lxp_blocked_retry_device(int slot, lxp_proc_t *proc, struct lxp_bloc
 	long rc = lxp_dev_retry(proc);
 	if (rc != -LXP_EAGAIN) {
 		(void)lxp_wait_complete(proc, LXP_WAIT_DEVICE);
-		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), rc);
+		complete_with_pending_signal(slot, proc, rc);
 		scan->progress = 1;
 	}
 }
@@ -733,9 +729,9 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 			}
 			view_active = 1;
 		}
-		if (lxp_blocked_handle_stopped(slot, proc, &scan)) {
-			if (view_active)
-				lxp_guest_view_end(&view);
+		/* A running task may have published a stop but still await primary park. */
+		if (view_active && lxp_blocked_handle_stopped(slot, proc, &scan)) {
+			lxp_guest_view_end(&view);
 			continue;
 		}
 		if (lxp_slot_runnable_load(slot))

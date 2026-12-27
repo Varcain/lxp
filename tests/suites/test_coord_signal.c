@@ -884,7 +884,7 @@ static void test_hostfs_open_replay_handoff_to_netfs(void **state)
 #endif
 
 #if LXP_ENABLE_DEV
-/* A device whose reads stay in flight until cancelled. */
+static int g_dev_ready;
 static int g_dev_cancels;
 static long pending_dev_read(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p, void *buf,
 			     size_t len)
@@ -893,8 +893,7 @@ static long pending_dev_read(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc
 	(void)o;
 	(void)p;
 	(void)buf;
-	(void)len;
-	return -LXP_EAGAIN;
+	return g_dev_ready ? (long)len : -LXP_EAGAIN;
 }
 static void pending_dev_cancel(struct lxp_dev *d, struct lxp_dev_open *o, lxp_proc_t *p)
 {
@@ -906,13 +905,13 @@ static void pending_dev_cancel(struct lxp_dev *d, struct lxp_dev_open *o, lxp_pr
 static const struct lxp_dev_ops g_pending_dev_ops = {.read = pending_dev_read,
 						     .cancel = pending_dev_cancel};
 
-/* SIGKILL to a task stopped in a device wait (^Z, then kill -9). */
-static void test_device_wait_exit_cancels_request(void **state)
+static int park_device_read(unsigned mode)
 {
-	(void)state;
 	static char buf[4];
+	g_dev_ready = 0;
 	g_lxp_rt.cfg = &g_mock_cfg;
-	const struct lxp_dev dev = {.path = "/dev/pending", .ops = &g_pending_dev_ops};
+	const struct lxp_dev dev = {
+		.path = "/dev/pending", .ops = &g_pending_dev_ops, .mode = mode};
 	assert_int_equal(lxp_dev_register(&dev), 0);
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
@@ -921,6 +920,59 @@ static void test_device_wait_exit_cancels_request(void **state)
 	assert_int_equal(lxp_dev_read(proc, (int)oi, buf, sizeof(buf)), 0);
 	assert_int_equal(proc->wait.kind, LXP_WAIT_DEVICE);
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	return (int)oi;
+}
+
+static void check_raw_read_result(int result)
+{
+	int oi = park_device_read(LXP_S_IFBLK);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGUSR1] = 0x1234;
+	proc->sighand->restorer = 0x5678;
+	proc->sighand->restart = lxp_sig_bit(LXP_SIGUSR1);
+	g_lxp_rt.slots[0].resume.pc = 0x2221;
+	g_lxp_rt.slots[0].resume.r4_11[3] = LXP_NR_read;
+	lxp_signal_latch(proc, LXP_SIGUSR1);
+	(void)lxp_scan_blocked(1);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_DEVICE);
+	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGUSR1));
+
+	if (result < 0)
+		lxp_dev_close(oi);
+	else
+		g_dev_ready = 1;
+	assert_true(lxp_scan_blocked(1).progress);
+	if (result >= 0)
+		lxp_dev_close(oi);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, result);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].pc, 0x2221);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(proc->pending_sigs, 0);
+	assert_null(proc->guest_view);
+}
+
+static void test_raw_read_handler(void **state)
+{
+	(void)state;
+	check_raw_read_result(4);
+}
+
+static void test_raw_read_closed_handler(void **state)
+{
+	(void)state;
+	check_raw_read_result(-LXP_EBADF);
+}
+
+/* SIGKILL to a task stopped in a device wait (^Z, then kill -9). */
+static void test_device_wait_exit_cancels_request(void **state)
+{
+	(void)state;
+	int oi = park_device_read(0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
 	proc->stopped = 1;
 	proc->stop_kind = LXP_STOP_PARKED;
 	proc->stop_sig = LXP_SIGTSTP;
@@ -1279,6 +1331,14 @@ static void test_running_stop_parks_at_boundary_and_continues(void **state)
 	struct lxp_claimed_event claimed = lxp_coordinator_claim_event(&cursor);
 	assert_int_equal(claimed.slot, 0);
 	assert_int_equal(claimed.type, LXP_EV_STOP);
+	lxp_signal_latch(proc, LXP_SIGSTOP);
+	lxp_signal_latch(proc, LXP_SIGTSTP);
+	lxp_signal_latch(proc, LXP_SIGCONT);
+	/* The primary event has been claimed, but the native task is still running. */
+	(void)lxp_scan_blocked(1);
+	assert_true(proc->stopped);
+	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGCONT));
+	assert_int_equal(g_mock.resume_calls, 0);
 	int next_pid = 8;
 	struct lxp_primary_result primary = lxp_handle_primary_event(
 		claimed.slot, claimed.type, &next_pid);
@@ -1287,9 +1347,6 @@ static void test_running_stop_parks_at_boundary_and_continues(void **state)
 	assert_int_equal(g_lxp_rt.slots[0].host_state, SLOT_PARKED);
 	assert_false(g_lxp_rt.slots[0].runnable);
 
-	lxp_signal_latch(proc, LXP_SIGSTOP);
-	lxp_signal_latch(proc, LXP_SIGTSTP);
-	lxp_signal_latch(proc, LXP_SIGCONT);
 	struct lxp_blocked_scan scan = lxp_scan_blocked(1);
 	assert_true(scan.progress);
 	assert_false(proc->stopped);
@@ -1491,6 +1548,33 @@ static void test_blocked_caught_sigcont_resumes_boundary_but_stays_pending(void 
 	assert_int_equal(g_mock.resume_r0, proc->pid);
 	assert_int_equal(g_lxp_rt.slots[0].resume.pc, 0x1111u);
 	assert_int_equal(g_lxp_sig_save[0].depth, 0);
+}
+
+static void test_masked_cont_delivers_other_signal(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+	proc->sighand->handler[LXP_SIGCONT] = 0x1234;
+	proc->sighand->handler[LXP_SIGINT] = LXP_SIG_IGN;
+	proc->sighand->handler[LXP_SIGUSR1] = 0x3456;
+	proc->sighand->restorer = 0x5678;
+	proc->sig_blocked = lxp_sig_bit(LXP_SIGCONT);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	proc->stopped = 1;
+	proc->stop_kind = LXP_STOP_READY;
+	proc->stop_r0 = 7;
+	lxp_signal_latch(proc, LXP_SIGINT);
+	lxp_signal_latch_from(proc, LXP_SIGUSR1, (struct lxp_signal_source){.pid = 42});
+	lxp_signal_latch(proc, LXP_SIGCONT);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_false(proc->stopped);
+	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGCONT));
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 42);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 7);
 }
 
 static void test_blocked_caught_sigcont_keeps_parked_wait(void **state)
@@ -3013,6 +3097,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(
 			test_blocked_caught_sigcont_resumes_boundary_but_stays_pending,
 			reset_state),
+		cmocka_unit_test_setup(test_masked_cont_delivers_other_signal, reset_state),
 		cmocka_unit_test_setup(test_blocked_caught_sigcont_keeps_parked_wait, reset_state),
 		cmocka_unit_test_setup(test_caught_sigcont_does_not_resume_vfork_owned_park,
 				       reset_state),
@@ -3077,6 +3162,8 @@ int test_coord_signal_run(void)
 #endif
 #endif
 #if LXP_ENABLE_DEV
+		cmocka_unit_test_setup(test_raw_read_handler, reset_state),
+		cmocka_unit_test_setup(test_raw_read_closed_handler, reset_state),
 		cmocka_unit_test_setup(test_device_wait_exit_cancels_request, reset_state),
 #endif
 		cmocka_unit_test_setup(test_pending_deliverable, reset_state),
