@@ -987,11 +987,20 @@ static void test_conf_poll_mask(void **state)
 		ts[1] = 50000000;
 		p.console_poll = mode == 3 ? console_has_key : NULL;
 		long timeout = mode == 1 || mode == 2 ? (long)ts : 0;
+		uint64_t before = 0, after = 0;
+		lxp_time_us(&before);
 		assert_int_equal(SC(&p, LXP_NR_ppoll_time64, (long)pf, mode >= 2, timeout,
 				    (long)mask, 8, 0),
 				 0);
+		lxp_time_us(&after);
 		assert_int_equal(p.wait.kind, LXP_WAIT_POLL);
 		assert_int_equal(p.sig_blocked, 1);
+		if (timeout) {
+			assert_true(p.wait.data.poll.deadline_us >= before + 50000);
+			assert_true(p.wait.data.poll.deadline_us <= after + 50000);
+			/* Test readiness even if the host pauses before retry. */
+			p.wait.data.poll.deadline_us = UINT64_MAX;
+		}
 		assert_int_equal(lxp_poll_retry(&p), -LXP_EAGAIN);
 		assert_int_equal(SC(&p, LXP_NR_ppoll_time64, 0, 0, 0, (long)ts, 8, 0), -LXP_EAGAIN);
 		assert_int_equal(p.sig_blocked, 1);
