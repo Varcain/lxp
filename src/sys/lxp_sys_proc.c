@@ -441,7 +441,8 @@ static long wait_child(lxp_proc_t *proc, struct lxp_child_wait child)
 		if (!lxp_wait_sees(&child, pid, pgid, group->child_clone[i]))
 			continue;
 		int code = group->child_status[i];
-		lxp_child_record_drop(group, i);
+		if (!(child.options & LXP_WNOWAIT))
+			lxp_child_record_drop(group, i);
 		return child_result(proc, &child, pid, kind, code);
 	}
 	if (child.options & LXP_WCONTINUED) {
@@ -483,7 +484,7 @@ long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 long lxp_sys_waitid(lxp_proc_t *proc, const long a[6])
 {
 	int type = (int)a[0], id = (int)a[1], options = (int)a[3];
-	if (a[4] || ((uint32_t)options & ~(WAIT_FLAGS | LXP_WEXITED)) ||
+	if (a[4] || ((uint32_t)options & ~(WAIT_FLAGS | LXP_WEXITED | LXP_WNOWAIT)) ||
 	    !(options & (LXP_WEXITED | LXP_WSTOPPED | LXP_WCONTINUED)))
 		return -LXP_EINVAL;
 	struct lxp_child_wait child = {

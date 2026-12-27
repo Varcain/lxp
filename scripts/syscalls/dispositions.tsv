@@ -110,7 +110,7 @@ rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
 pause	implemented	parks until a signal runs a handler or terminates; returns -EINTR
 rt_sigtimedwait_time64	implemented	waits for a matching signal or timeout; returns the signal number without writing siginfo
 wait4	implemented	reaps / blocks by PID, any child (-1), caller process group (0) or specified group (< -1); INT_MIN returns ESRCH; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL; __WNOTHREAD accepted but ignored (child ownership is per thread group); other bits return EINVAL
-waitid	implemented	P_ALL, P_PID and P_PGID (0 selects caller group); WEXITED, WSTOPPED, WCONTINUED, WNOHANG and wait4 clone filters; validates optional 128-byte siginfo before consuming, writes six words; P_PIDFD, WNOWAIT and non-null raw rusage return EINVAL
+waitid	implemented	P_ALL, P_PID and P_PGID (0 selects caller group); WEXITED, WSTOPPED, WCONTINUED, WNOHANG, WNOWAIT and wait4 clone filters; validates optional 128-byte siginfo before waiting, writes six words; P_PIDFD and non-null raw rusage return EINVAL
 execve	implemented	captured; the run loop loads the image; a full slot class (ENOMEM) is reported through on_no_slot
 exit	implemented
 exit_group	implemented

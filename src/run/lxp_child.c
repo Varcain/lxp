@@ -126,7 +126,7 @@ static int child_event_notifies(const lxp_proc_t *parent, const struct lxp_child
 				  !lxp_sig_nocldstop(parent)));
 }
 
-/* Returns 1 when a parked wait4 took the event. */
+/* Returns 1 when a parked waiter consumed the event. */
 static int child_event_publish(int ppid, const struct lxp_child_event *event)
 {
 	lxp_proc_t *parent = parent_task_for_child(ppid, event);
@@ -154,16 +154,29 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 		return 0;
 	}
 
+	/* Let every matching WNOWAIT task observe the event before one waiter
+	 * consumes it. Only the first matching task gets the notification. */
+	int notify = child_event_notifies(parent, event) ? event->notify : 0;
+	lxp_proc_t *consumer = NULL;
 	if (child_wait_accepts(parent, event)) {
-		int notify = child_event_notifies(parent, event) ? event->notify : 0;
-		child_wait_finish(parent, event, notify);
-		if (event->kind == LXP_CHILD_EXITED)
-			child_waiters_echild(ppid);
-		return 1;
+		for (int slot = 0; slot < LXP_NSLOT; slot++) {
+			lxp_proc_t *proc = lxp_slot_proc(slot);
+			if (!proc || !proc->alive || proc->group != parent->group ||
+			    !child_wait_accepts(proc, event))
+				continue;
+			if (proc->wait.data.child.options & LXP_WNOWAIT)
+				child_wait_finish(proc, event, proc == parent ? notify : 0);
+			else if (!consumer)
+				consumer = proc;
+		}
+		if (consumer)
+			child_wait_finish(consumer, event, consumer == parent ? notify : 0);
+	} else if (notify) {
+		lxp_signal_latch(parent, notify);
 	}
 
 	/* A continue stays in the child (lxp_notify_parent_continued) and is never queued. */
-	if (event->kind != LXP_CHILD_CONTINUED && parent->group->child_count >= 0 &&
+	if (!consumer && event->kind != LXP_CHILD_CONTINUED && parent->group->child_count >= 0 &&
 	    parent->group->child_count < LXP_MAX_CHILD) {
 		int index = parent->group->child_count++;
 		parent->group->child_pid[index] = event->pid;
@@ -172,12 +185,10 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 		parent->group->child_kind[index] = event->kind;
 		parent->group->child_clone[index] = event->clone;
 	}
-	if (child_event_notifies(parent, event))
-		lxp_signal_latch(parent, event->notify);
 	/* After exec, a child may no longer match a parked __WCLONE wait. */
 	if (event->kind == LXP_CHILD_EXITED)
 		child_waiters_echild(ppid);
-	return 0;
+	return consumer != NULL;
 }
 
 void lxp_reap_to_parent(int ppid, int cpid, int pgid, int status, int exit_signal, int adopted,
@@ -278,7 +289,8 @@ int lxp_child_take_continued(const lxp_proc_t *parent, const struct lxp_child_wa
 		    p->group->ppid == parent->group->tgid && !p->group->adopted &&
 		    lxp_wait_sees(wait, p->pid, p->group->pgid,
 				  p->group->exit_signal != LXP_SIGCHLD)) {
-			p->continued = 0;
+			if (!(wait->options & LXP_WNOWAIT))
+				p->continued = 0;
 			return p->pid;
 		}
 	}

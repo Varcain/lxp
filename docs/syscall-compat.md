@@ -123,7 +123,7 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 266 | statfs64 | implemented | writable overlay and provider capacity, synthetic for other namespaces |
 | 267 | fstatfs64 | implemented | validates descriptor and reports overlay or provider capacity, synthetic otherwise |
 | 268 | tgkill | run-loop-handled | signals the task with that tid in thread group tgid; init: ESRCH |
-| 280 | waitid | implemented | P_ALL, P_PID and P_PGID (0 selects caller group); WEXITED, WSTOPPED, WCONTINUED, WNOHANG and wait4 clone filters; validates optional 128-byte siginfo before consuming, writes six words; P_PIDFD, WNOWAIT and non-null raw rusage return EINVAL |
+| 280 | waitid | implemented | P_ALL, P_PID and P_PGID (0 selects caller group); WEXITED, WSTOPPED, WCONTINUED, WNOHANG, WNOWAIT and wait4 clone filters; validates optional 128-byte siginfo before waiting, writes six words; P_PIDFD and non-null raw rusage return EINVAL |
 | 281 | socket | implemented | NET-gated |
 | 282 | bind | implemented | NET-gated |
 | 283 | connect | implemented | NET-gated |
