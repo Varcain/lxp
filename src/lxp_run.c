@@ -64,6 +64,12 @@
 
 struct lxp_runtime g_lxp_rt;
 
+struct lxp_signal_sources *lxp_signal_sources(const lxp_proc_t *proc)
+{
+	int slot = lxp_slot_of(proc);
+	return slot < 0 ? NULL : &g_lxp_rt.slots[slot].sources;
+}
+
 int lxp_slot_runnable_load(int slot)
 {
 	return __atomic_load_n(&g_lxp_rt.slots[slot].runnable, __ATOMIC_ACQUIRE) != 0;
@@ -840,7 +846,7 @@ void lxp_execute_deferred(int slot)
 		return;
 	}
 
-	int psig = lxp_pending_take(proc);
+	int psig = lxp_signal_take_parked(proc, 0);
 	if (psig) {
 		lxp_deliver_signal_parked(slot, proc, psig, r);
 		lxp_guest_view_end(&view);

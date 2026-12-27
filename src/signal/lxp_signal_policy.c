@@ -6,9 +6,8 @@
  *
  * Per-process signal policy: which pending signal is delivered next, what a disposition
  * means (ignore, stop, handler or terminate), publishing a pending signal, and recording a
- * signal termination. It needs only the process record, so the syscall layer, the file
- * layer and the coordinator share one implementation; delivering a signal over a trap
- * frame is src/lxp_signal.c.
+ * signal termination. The syscall layer, file layer and coordinator share this policy.
+ * Delivery over a trap frame lives in src/lxp_signal.c.
  */
 #include "signal/lxp_signal_policy.h"
 
@@ -29,9 +28,27 @@ int lxp_pending_deliverable(const lxp_proc_t *p)
 /* Take the signal lxp_pending_deliverable() names: clear it and return it (0 if none). */
 int lxp_pending_take(lxp_proc_t *p)
 {
-	int sig = lxp_pending_deliverable(p);
-	if (sig)
-		p->pending_sigs &= ~lxp_sig_bit(sig);
+	return lxp_signal_take(p, lxp_pending_deliverable(p));
+}
+
+/* Snapshot before clearing the bit. A new arrival may reuse the entry
+ * before the coordinator has switched back to the handler's image. */
+int lxp_signal_take(lxp_proc_t *p, int sig)
+{
+	uint64_t bit = lxp_sig_bit(sig);
+	if (!(p->pending_sigs & bit))
+		return 0;
+	struct lxp_signal_sources *sources = lxp_signal_sources(p);
+	if (sources) {
+		int i = sig - 1;
+		uint8_t code = sources->code[i];
+		sources->taken = (struct lxp_signal_source){
+			.pid = sources->pid[i],
+			.code = code == (uint8_t)LXP_SI_TKILL ? LXP_SI_TKILL : code,
+			.status = sources->status[i],
+		};
+	}
+	p->pending_sigs &= ~bit;
 	return sig;
 }
 
@@ -92,9 +109,21 @@ void lxp_signal_discard(lxp_proc_t *proc, int sig)
  * use this owner so the last generated action wins. */
 void lxp_signal_latch(lxp_proc_t *proc, int sig)
 {
+	lxp_signal_latch_from(proc, sig, (struct lxp_signal_source){.code = LXP_SI_KERNEL});
+}
+
+void lxp_signal_latch_from(lxp_proc_t *proc, int sig, struct lxp_signal_source source)
+{
 	if (!proc || sig <= 0 || sig >= LXP_NSIG)
 		return;
 	uint64_t pending = proc->pending_sigs;
+	struct lxp_signal_sources *sources = lxp_signal_sources(proc);
+	if (sources && !(pending & lxp_sig_bit(sig))) {
+		int i = sig - 1;
+		sources->pid[i] = source.pid;
+		sources->code[i] = (uint8_t)source.code;
+		sources->status[i] = source.status;
+	}
 	const uint64_t stop_mask = lxp_sig_bit(LXP_SIGSTOP) | lxp_sig_bit(LXP_SIGTSTP) |
 				   lxp_sig_bit(LXP_SIGTTIN) | lxp_sig_bit(LXP_SIGTTOU);
 	if (sig == LXP_SIGCONT)

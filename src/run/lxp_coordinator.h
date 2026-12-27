@@ -166,10 +166,13 @@ int lxp_device_map_index(const lxp_proc_t *proc, uintptr_t addr, size_t len);
 void lxp_console_signal_fg(int sig);
 void lxp_capture_vec(const char **ptrs, const char *src_buf, const uint16_t *offsets, int count);
 /* Where a signal goes (src/run/lxp_signal_route.c). lxp_signal_send latches @p sig on every
- * live process except init and @p skip that matches: the one with @p pid when it is
+ * live process except init and @p sender that matches: the one with @p pid when it is
  * positive, else the members of process group @p pgid when it is positive, else every
  * process. It wakes the coordinator and returns how many were signalled. */
-int lxp_signal_send(const lxp_proc_t *skip, int pid, int pgid, int sig);
+int lxp_signal_send(const lxp_proc_t *sender, int pid, int pgid, int sig, int code);
+/* Coordinator-only operations. A zero sig on take selects the first deliverable signal. */
+void lxp_signal_post(lxp_proc_t *proc, int sig, struct lxp_signal_source source);
+int lxp_signal_take_parked(lxp_proc_t *proc, int sig);
 /* Deliver @p sig to the parked proc in @p slot, whose call returns @p ret. -LXP_ERESTARTSYS
  * (Linux's ERESTARTSYS, never seen by the guest) marks a call the signal interrupted that
  * may be restarted: a handler with SA_RESTART returns into its svc to issue it again, any

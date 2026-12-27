@@ -133,6 +133,16 @@ static long sched_call(lxp_proc_t *proc, long nr, const struct lxp_frame *f)
 	return -LXP_EINVAL;
 }
 
+static void signal_self(struct lxp_frame *f, lxp_proc_t *proc, int sig, int code)
+{
+	f->r[0] = 0;
+	if (!sig)
+		return;
+	lxp_signal_latch_from(proc, sig, lxp_user_source(proc, code));
+	if (!lxp_sig_blocked(proc, sig) && lxp_signal_take(proc, sig))
+		lxp_deliver_signal(f, proc, sig, 0);
+}
+
 void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 {
 	long nr = (long)(int32_t)f->r[7];
@@ -204,14 +214,11 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 			return;
 		}
 		if (t != proc) {
-			f->r[0] = lxp_signal_send(proc, tid, 0, sig) ? 0 : -LXP_ESRCH;
+			f->r[0] = lxp_signal_send(proc, tid, 0, sig, LXP_SI_TKILL) ? 0 : -LXP_ESRCH;
 			return;
 		}
 		/* A task signalling itself (LinuxThreads raise()) takes it inline. */
-		if (sig == 0)
-			f->r[0] = 0;
-		else
-			lxp_deliver_signal(f, proc, sig, 0);
+		signal_self(f, proc, sig, LXP_SI_TKILL);
 		return;
 	}
 	if (nr == LXP_NR_kill) {
@@ -235,10 +242,7 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		/* A kill to the caller's own pid is delivered inline. Signal 0 only probes
 		 * that the target exists, and the caller does. */
 		if (target == proc->pid) {
-			if (sig == 0)
-				f->r[0] = 0;
-			else
-				lxp_deliver_signal(f, proc, sig, 0);
+			signal_self(f, proc, sig, LXP_SI_USER);
 			return;
 		}
 		/* Latch a cross-process signal on the target proc(s); it is
@@ -247,15 +251,13 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		 * the caller's process group; pid<-1 = process group |pid|; pid==-1 = broadcast to
 		 * all (but init). Skips the sender + init; an explicit self-signal took the inline
 		 * path above. */
-		int recipients = lxp_signal_send(proc, target > 0 ? target : 0, want_pgid, sig);
+		int recipients =
+			lxp_signal_send(proc, target > 0 ? target : 0, want_pgid, sig, LXP_SI_USER);
 		/* A process-group target includes the caller when it belongs to that group, as on
 		 * Linux; only the kill(-1) broadcast leaves the caller out. The other members
 		 * were latched above; the caller takes its signal here, inline. */
 		if (target <= 0 && target != -1 && proc->group && proc->group->pgid == want_pgid) {
-			if (sig == 0)
-				f->r[0] = 0;
-			else
-				lxp_deliver_signal(f, proc, sig, 0);
+			signal_self(f, proc, sig, LXP_SI_USER);
 			return;
 		}
 		f->r[0] = recipients ? 0 : -LXP_ESRCH;

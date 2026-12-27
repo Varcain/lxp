@@ -286,6 +286,9 @@
 
 /* Linux signal numbers and mask operations. */
 #define LXP_NSIG 65
+#define LXP_SI_USER 0
+#define LXP_SI_TKILL (-6)
+#define LXP_SI_KERNEL 128
 #define LXP_SIG_DFL 0
 #define LXP_SIG_IGN 1
 /* struct sigaction sa_flags kept by rt_sigaction */

@@ -13,6 +13,30 @@
 
 #include "proc/lxp_proc.h"
 
+struct lxp_signal_source {
+	int32_t pid;
+	int16_t code;
+	uint8_t status;
+};
+
+static inline struct lxp_signal_source lxp_user_source(const lxp_proc_t *sender, int code)
+{
+	return (struct lxp_signal_source){.pid = sender->group ? sender->group->tgid : sender->pid,
+					  .code = code};
+}
+
+/* A pending bit owns its entry. Slot storage survives same-slot exec and is
+ * never cloned with a signal frame or copied into a transient image. */
+struct lxp_signal_sources {
+	int32_t pid[LXP_NSIG - 1];
+	uint8_t code[LXP_NSIG - 1];
+	uint8_t status[LXP_NSIG - 1];
+	struct lxp_signal_source taken;
+};
+struct lxp_signal_sources *lxp_signal_sources(const lxp_proc_t *proc);
+void lxp_signal_latch_from(lxp_proc_t *proc, int sig, struct lxp_signal_source source);
+int lxp_signal_take(lxp_proc_t *proc, int sig);
+
 /* The lowest-numbered pending signal @p proc does not block, or 0; lxp_pending_take() also
  * clears it. */
 int lxp_pending_deliverable(const lxp_proc_t *proc);

@@ -56,7 +56,7 @@ void lxp_complete_child_pid(lxp_slot_ref_t ref, int result, int notify)
 		return;
 	while (!parent->stopped && (parent->pending_sigs & lxp_sig_bit(notify)) &&
 	       !lxp_sig_blocked(parent, notify)) {
-		int sig = lxp_pending_take(parent);
+		int sig = lxp_signal_take_parked(parent, 0);
 		if (!sig)
 			break;
 		if (lxp_sig_swallowed(parent, sig))
@@ -72,6 +72,14 @@ void lxp_complete_child_pid(lxp_slot_ref_t ref, int result, int notify)
 		return;
 	}
 	(void)lxp_coordinator_complete_slot(ref, result);
+}
+
+static void child_notify(lxp_proc_t *parent, const struct lxp_child_event *event)
+{
+	struct lxp_child_info info = lxp_make_child_info(event->pid, event->kind, event->value);
+	lxp_signal_post(parent, event->notify,
+			(struct lxp_signal_source){
+				.pid = info.pid, .code = info.code, .status = info.status});
 }
 
 static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *event, int notify)
@@ -100,7 +108,7 @@ static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *
 		}
 	}
 	if (notify)
-		lxp_signal_latch(parent, notify);
+		child_notify(parent, event);
 	lxp_complete_child_pid(lxp_slot_ref_at(slot), result, notify);
 }
 
@@ -136,7 +144,7 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	 * its bounded child budget or crowd out its own children's records. */
 	if (event->adopted) {
 		if (child_event_notifies(parent, event))
-			lxp_signal_latch(parent, event->notify);
+			child_notify(parent, event);
 		return 0;
 	}
 	if (event->kind == LXP_CHILD_EXITED && parent->group->live_children > 0)
@@ -150,7 +158,7 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	    (handler == LXP_SIG_IGN || lxp_sig_nocldwait(parent))) {
 		child_waiters_echild(ppid);
 		if (event->notify && handler != LXP_SIG_IGN)
-			lxp_signal_latch(parent, event->notify);
+			child_notify(parent, event);
 		return 0;
 	}
 
@@ -172,7 +180,7 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 		if (consumer)
 			child_wait_finish(consumer, event, consumer == parent ? notify : 0);
 	} else if (notify) {
-		lxp_signal_latch(parent, notify);
+		child_notify(parent, event);
 	}
 
 	/* A continue stays in the child (lxp_notify_parent_continued) and is never queued. */

@@ -17,6 +17,7 @@
 #include "proc/lxp_proc.h"
 #include "lxp/lxp_seam.h"
 #include "run/lxp_diag.h"
+#include "signal/lxp_signal_policy.h"
 
 struct deferred_req {
 	uint32_t a0;
@@ -31,6 +32,7 @@ struct deferred_req {
 /* One core-owned record is the authority for a slot incarnation. */
 struct lxp_slot_runtime {
 	lxp_proc_t proc;
+	struct lxp_signal_sources sources;
 	struct lxp_resume_ctx resume;
 	struct deferred_req deferred;
 	/* r0 the parked syscall was issued with (its first argument): what an SA_RESTART

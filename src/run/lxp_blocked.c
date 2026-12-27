@@ -247,7 +247,7 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 	else if (pending || proc->resume_pending)
 		fatal = lxp_blocked_pending_fatal(proc);
 	if (fatal) {
-		proc->pending_sigs &= ~lxp_sig_bit(fatal);
+		lxp_signal_take_parked(proc, fatal);
 		lxp_blocked_clear_stop(proc);
 		if (fatal != LXP_SIGKILL)
 			lxp_notify_parent_continued(proc);
@@ -268,8 +268,9 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		int defer_stateful = caught && !blocked && typed_wait &&
 				     lxp_blocked_defer_stateful_signal(proc, LXP_SIGCONT);
 		int can_deliver = caught && !blocked && (ready || typed_wait) && !defer_stateful;
-		if (!match && (!caught || can_deliver))
-			proc->pending_sigs &= ~lxp_sig_bit(LXP_SIGCONT);
+		if (pending && !match && (!caught || can_deliver) &&
+		    !lxp_signal_take_parked(proc, LXP_SIGCONT))
+			return 1;
 		lxp_blocked_clear_stop(proc);
 		lxp_notify_parent_continued(proc);
 		if (can_deliver) {
@@ -306,7 +307,7 @@ static void complete_sigtimedwait(int slot, lxp_proc_t *proc, int match)
 {
 	(void)lxp_wait_complete(proc, LXP_WAIT_SIGSUSPEND);
 	int sig;
-	while ((sig = lxp_pending_take(proc)) != 0) {
+	while ((sig = lxp_signal_take_parked(proc, 0)) != 0) {
 		if (lxp_sig_swallowed(proc, sig) ||
 		    (lxp_sig_stops_proc(proc, sig) && lxp_stop_discarded(proc, sig)))
 			continue;
@@ -340,7 +341,8 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 		if (!sig)
 			return 0;
 		if (lxp_sig_stops_proc(proc, sig)) {
-			proc->pending_sigs &= ~lxp_sig_bit(sig);
+			if (!lxp_signal_take_parked(proc, sig))
+				continue;
 			if (lxp_stop_discarded(proc, sig)) {
 				if (proc->wait.kind == LXP_WAIT_NONE)
 					return 0;
@@ -365,7 +367,8 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 			if (!sig)
 				return 0;
 		}
-		proc->pending_sigs &= ~lxp_sig_bit(sig);
+		if (!lxp_signal_take_parked(proc, sig))
+			continue;
 		if (lxp_sig_swallowed(proc, sig))
 			continue;
 		long ret = lxp_blocked_interrupted_result(proc->wait.kind);
@@ -495,9 +498,8 @@ static void lxp_blocked_retry_hostfs(int slot, lxp_proc_t *proc, struct lxp_bloc
 	 * request uncollected; release it. No-op once collected. */
 	lxp_hostfs_cancel(proc);
 	(void)lxp_wait_complete(proc, LXP_WAIT_HOSTFS);
-	int sig = lxp_pending_deliverable(proc);
+	int sig = lxp_signal_take_parked(proc, 0);
 	if (sig) {
-		proc->pending_sigs &= ~lxp_sig_bit(sig);
 		lxp_deliver_signal_parked(slot, proc, sig, rc);
 	} else {
 		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), rc);
@@ -537,7 +539,7 @@ static void lxp_blocked_retry_poll(int slot, lxp_proc_t *proc, struct lxp_blocke
 		if (proc->sigsuspend_active) {
 			proc->sig_blocked = proc->sigsuspend_saved_mask;
 			proc->sigsuspend_active = 0;
-			sig = lxp_pending_take(proc);
+			sig = lxp_signal_take_parked(proc, 0);
 		}
 		if (sig)
 			lxp_deliver_signal_parked(slot, proc, sig, rc);
@@ -748,7 +750,8 @@ struct lxp_blocked_scan lxp_scan_blocked(uint64_t now)
 				uint64_t next = interval ? proc->alarm_deadline_us + interval : 0;
 				if (next && next <= now)
 					next += (now - next) / interval * interval + interval;
-				lxp_signal_latch(proc, LXP_SIGALRM);
+				lxp_signal_post(proc, LXP_SIGALRM,
+						(struct lxp_signal_source){.code = LXP_SI_KERNEL});
 				proc->alarm_deadline_us = next;
 			}
 			lxp_blocked_note_deadline(&scan, proc->alarm_deadline_us);

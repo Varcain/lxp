@@ -12,16 +12,40 @@
 #include "run/lxp_coordinator.h"
 #include "run/lxp_runtime_store.h"
 
-int lxp_signal_send(const lxp_proc_t *skip, int pid, int pgid, int sig)
+/* Only coordinator callers need to exclude SVC while changing pending bits
+ * and their sources. The SVC paths already run uninterrupted. */
+void lxp_signal_post(lxp_proc_t *proc, int sig, struct lxp_signal_source source)
+{
+	lxp_critical_token_t token = g_lxp_os_ops->core.crit_enter();
+	lxp_signal_latch_from(proc, sig, source);
+	g_lxp_os_ops->core.crit_exit(token);
+}
+
+int lxp_signal_take_parked(lxp_proc_t *proc, int sig)
+{
+	if (!sig)
+		sig = lxp_pending_deliverable(proc);
+	if (!sig)
+		return 0;
+	lxp_critical_token_t token = g_lxp_os_ops->core.crit_enter();
+	int taken = lxp_signal_take(proc, sig);
+	g_lxp_os_ops->core.crit_exit(token);
+	return taken;
+}
+
+int lxp_signal_send(const lxp_proc_t *sender, int pid, int pgid, int sig, int code)
 {
 	int recipients = 0;
 	for (int s = 0; s < LXP_NSLOT; s++) {
 		lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
-		if (!p->alive || p == skip || p->pid <= 1)
+		if (!p->alive || p == sender || p->pid <= 1)
 			continue;
 		if (pid > 0 ? p->pid != pid : pgid > 0 && (!p->group || p->group->pgid != pgid))
 			continue;
-		lxp_signal_latch(p, sig);
+		if (sender)
+			lxp_signal_latch_from(p, sig, lxp_user_source(sender, code));
+		else
+			lxp_signal_post(p, sig, (struct lxp_signal_source){.code = code});
 		recipients++;
 	}
 	/* Wake the coordinator now so it delivers the signal at once (the LinuxThreads
@@ -87,7 +111,7 @@ int lxp_signal_process_group(int pgid, int sig)
 {
 	if (pgid <= 0 || sig <= 0 || sig >= LXP_NSIG)
 		return 0;
-	return lxp_signal_send(NULL, 0, pgid, sig);
+	return lxp_signal_send(NULL, 0, pgid, sig, LXP_SI_KERNEL);
 }
 
 /* Deliver `sig` to a proc PARKED in rt_sigsuspend (the LinuxThreads restart). There is no live

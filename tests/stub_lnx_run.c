@@ -173,6 +173,12 @@ void lxp_signal_discard_group(lxp_proc_t *proc, int sig)
 	lxp_signal_discard(proc, sig);
 }
 
+struct lxp_signal_sources *lxp_signal_sources(const lxp_proc_t *proc)
+{
+	(void)proc;
+	return NULL;
+}
+
 int lxp_signal_process_group(int pgid, int sig)
 {
 	g_lxp_test_signal_calls++;

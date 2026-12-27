@@ -1666,6 +1666,7 @@ static void test_setpgid_after_child_exec(void **state)
 	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc, *child = &g_lxp_rt.slots[1].proc;
 	child->group->ppid = parent->group->tgid;
 	assert_int_equal(lxp_syscall(parent, LXP_NR_setpgid, 2, 1, 0, 0, 0, 0), 0);
+	lxp_signal_latch_from(child, 64, (struct lxp_signal_source){.pid = 76543});
 
 	uint8_t image[128];
 	struct exec_txn tx;
@@ -1686,6 +1687,8 @@ static void test_setpgid_after_child_exec(void **state)
 	lxp_exec_txn_adopt_old_resources(&tx);
 	assert_int_equal(lxp_image_txn_publish(&tx.image), LXP_OK);
 	assert_int_equal(lxp_image_txn_start(&tx.image), LXP_OK);
+	assert_int_equal(lxp_pending_take(child), 64);
+	assert_int_equal(g_lxp_rt.slots[1].sources.taken.pid, 76543);
 
 	assert_int_equal(lxp_syscall(parent, LXP_NR_setpgid, 2, 0, 0, 0, 0, 0), -LXP_EACCES);
 	assert_int_equal(child->group->pgid, 1);
@@ -1889,6 +1892,8 @@ static void test_nocldwait_leaves_no_zombie_but_signals(void **state)
 	assert_int_equal(parent->group->child_count, 0);
 	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
 	assert_int_equal(wait_nohang(parent, -1, 0), -LXP_ECHILD);
+	assert_int_equal(lxp_pending_take(parent), LXP_SIGCHLD);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 21);
 }
 
 /* Explicit SIG_IGN auto-reaps the vfork child without notification. */
@@ -2063,6 +2068,10 @@ static void test_wait_clone_notification(void **state)
 		assert_int_equal(g_mock.resume_r0, 7 + i);
 		assert_int_equal(parent->pending_sigs, lxp_sig_bit(signals[i]));
 	}
+	parent->sig_blocked = 0;
+	assert_int_equal(lxp_pending_take(parent), LXP_SIGUSR1);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 8);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, 1);
 }
 
 static void kill_slot(int slot)
@@ -2226,6 +2235,7 @@ static void test_waitid_parked(void **state)
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
 	lxp_reap_to_parent(1, 21, 1, 7 << 8, LXP_SIGCHLD, 0, 0);
 	check_child_info(out, 1, 21, 7);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, 7);
 	assert_int_equal(g_mock.resume_r0, LXP_SIGCHLD);
 	lxp_sig_restore(&frame, p);
 	assert_int_equal(frame.r[0], 0);
@@ -2281,6 +2291,9 @@ static void test_waitid_peek(void **state)
 	assert_int_equal(wait_id(p, LXP_P_PID, 21, out, LXP_WEXITED | LXP_WNOWAIT), 0);
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
 	exit_slot(lxp_slot_of(job), 37);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 21);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, 1);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, 37);
 	assert_int_equal(g_mock.resume_r0, LXP_SIGCHLD);
 	struct lxp_frame frame = {0};
 	lxp_sig_restore(&frame, p);
@@ -2444,9 +2457,14 @@ static void test_wait_reports_continue_once(void **state)
 	lxp_proc_t *shell = shell_with_job(&job);
 	for (int i = 0; i <= LXP_MAX_CHILD; i++) {
 		scan_signal(job, LXP_SIGSTOP);
-		shell->pending_sigs = 0;
+		assert_int_equal(lxp_pending_take(shell), LXP_SIGCHLD);
+		assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, 5);
+		assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, LXP_SIGSTOP);
 		scan_signal(job, LXP_SIGCONT);
 		assert_true(shell->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+		assert_int_equal(lxp_pending_take(shell), LXP_SIGCHLD);
+		assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, 6);
+		assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, LXP_SIGCONT);
 	}
 	assert_int_equal(shell->group->child_count, 0);
 	assert_true(lxp_fork_capacity_available(shell));
@@ -2881,6 +2899,8 @@ static void test_adopted_clone_child_raises_sigchld_in_init(void **state)
 	lxp_primary_slot_clear(m);
 	(void)lxp_handle_exit(m);
 	assert_true(init->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(lxp_pending_take(init), LXP_SIGCHLD);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 20);
 }
 
 /* exec resets the exit signal to SIGCHLD, as Linux does; a failure after the commit
@@ -2919,6 +2939,8 @@ static void test_exec_resets_exit_signal(void **state)
 	assert_int_equal(parent->group->live_children, 0);
 	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
 	assert_false(parent->pending_sigs & lxp_sig_bit(33));
+	assert_int_equal(lxp_pending_take(parent), LXP_SIGCHLD);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, 127);
 	assert_int_equal(parent->group->child_count, 1);
 	assert_int_equal(parent->group->child_status[0], 127 << 8);
 	assert_int_equal(wait_nohang(parent, -1, LXP_WCLONE), -LXP_ECHILD);

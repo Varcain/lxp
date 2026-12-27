@@ -214,7 +214,7 @@ static void test_futex_untimed_wait_alone_parks(void **state)
 	int posts = g_mock.event_posts;
 	p->pid = 2; /* kill(2) never targets init */
 	/* still killable, and the kill wakes the coordinator */
-	assert_int_equal(lxp_signal_send(NULL, 2, 0, LXP_SIGINT), 1);
+	assert_int_equal(lxp_signal_send(NULL, 2, 0, LXP_SIGINT, LXP_SI_KERNEL), 1);
 	assert_int_equal(g_mock.event_posts, posts + 1);
 	assert_true(lxp_scan_blocked(UINT64_C(1) << 40).progress);
 	assert_int_equal(p->intent.kind, LXP_INTENT_EXIT);
