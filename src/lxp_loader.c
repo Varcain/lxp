@@ -887,7 +887,8 @@ static int fdpic_layout_parse(const void *image, size_t image_size, size_t regio
 		    (uint64_t)vaddr + memsz > UINT32_MAX)
 			return LXP_ERR_INVALID_PARAM;
 		if (le32(ph + 24) & ELF_PF_X) {
-			if (filesz != memsz)
+			/* Staged loads share one reserved text area. */
+			if (filesz != memsz || (copy_text && have_text))
 				return LXP_ERR_INVALID_PARAM;
 			text_sz = memsz;
 			text_off = off;
@@ -975,13 +976,31 @@ int lxp_loader_validate_fdpic(const void *image, size_t image_size, size_t regio
 	return fdpic_layout_parse(image, image_size, region_size, copy_text, &layout);
 }
 
-const char *lxp_loader_fdpic_interp(const void *image, size_t image_size)
+int lxp_loader_fdpic_interp(const void *image, size_t image_size, const char **interp)
 {
 	struct fdpic_layout layout;
-	if (fdpic_layout_parse(image, image_size, SIZE_MAX, 0, &layout) != LXP_OK || !layout.needed)
-		return NULL;
-	return layout.interp_size ? (const char *)image + layout.interp_off
-				  : LXP_FDPIC_DEFAULT_INTERP;
+	*interp = NULL;
+	if (fdpic_layout_parse(image, image_size, SIZE_MAX, 0, &layout) != LXP_OK ||
+	    !layout.dyn_vaddr || !layout.dyn_size)
+		return LXP_OK;
+
+	/* The parser found one file-backed table. Another mapping could change DT_NEEDED
+	 * after guest permission checks, even when the file appeared static. */
+	int mappings = 0;
+	for (uint16_t i = 0; i < layout.phnum; i++) {
+		const uint8_t *ph =
+			(const uint8_t *)image + layout.phoff + (size_t)i * layout.phentsize;
+		if (le32(ph) != ELF_PT_LOAD)
+			continue;
+		uint32_t start = le32(ph + 8), size = le32(ph + 20);
+		if (size && start < layout.dyn_vaddr + layout.dyn_size &&
+		    layout.dyn_vaddr < start + size && ++mappings > 1)
+			return LXP_ERR_INVALID_PARAM;
+	}
+	if (layout.needed)
+		*interp = layout.interp_size ? (const char *)image + layout.interp_off
+					     : LXP_FDPIC_DEFAULT_INTERP;
+	return LXP_OK;
 }
 
 int lxp_loader_load_fdpic(lxp_flat_t *prog, const void *image, size_t image_size, void *region,

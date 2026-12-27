@@ -81,11 +81,8 @@ int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint
 			  uint32_t requested, int effective);
 long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective);
 
-/* Any execute bit suffices for a regular file, independent of guest UID. */
-static inline int lxp_overlay_executable(uint32_t mode)
-{
-	return (mode & LXP_S_IFMT) == LXP_S_IFREG && (mode & 0111u);
-}
+/** Whether the guest's effective IDs permit executing this resolved rootfs file. */
+int lxp_rootfs_executable(const lxp_proc_t *p, const lxp_file_t *file);
 
 /** The target of the symlink at @p path when the overlay cannot follow it itself (a tmpfs
  *  link, or a rootfs link leading out of the rootfs), written to @p out without a NUL:

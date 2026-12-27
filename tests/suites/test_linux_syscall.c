@@ -19,6 +19,7 @@
 #include "fs/lxp_stat.h"
 #include "fs/lxp_tmpfs.h"
 #include "fs/lxp_tty.h"
+#include "proc/lxp_exec_stage.h"
 #include "../framework/lxp_mock_fdpic.h"
 
 #include <stdio.h>
@@ -2068,6 +2069,66 @@ static void test_lnx_exec_checks_interpreter(void **state)
 	fs[8].path = "/lib/ld-uClibc.so.0";
 	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), 0);
 	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+
+	/* Real root cannot lend an owner the other execute bit at any exec step. */
+	p.group->uid.effective = 0x10001;
+	p.group->uid.saved = 7;
+	p.exec_file_idx = LXP_EXEC_STAGED;
+	const long self = (long)(uintptr_t) "/proc/self/exe";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, self, vec, 0, 0, 0, 0), -LXP_ENOENT);
+	p.exec_file_idx = 0;
+	fs[3].mode = LXP_S_IFREG | 0755u;
+	const long script_path = (long)(uintptr_t) "/bin/script";
+	const struct {
+		long path;
+		int denied;
+	} cases[] = {
+		{dyn_path, 0}, {self, 0},	 {script_path, 11}, {script_path, 0},
+		{dyn_path, 3}, {script_path, 3}, {dflt_path, 3},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		long path = cases[i].path;
+		fs[8].path = path == dflt_path ? "/lib/ld-uClibc.so.0" : "/lib/ld-x.so";
+		lxp_file_t *target = &fs[cases[i].denied];
+		target->uid = p.group->uid.effective;
+		target->mode = LXP_S_IFREG | 0001u;
+		assert_int_equal(lxp_syscall(&p, LXP_NR_execve, path, vec, 0, 0, 0, 0),
+				 -LXP_EACCES);
+		assert_int_equal(p.intent.kind, LXP_INTENT_NONE);
+		assert_int_equal(p.exec_file_idx, 0);
+		assert_uids(&p, 0, 0x10001, 7);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, pfd[1], LXP_F_GETFD, 0, 0, 0, 0),
+				 LXP_FD_CLOEXEC);
+		if (path == script_path && cases[i].denied != 3)
+			assert_string_equal(EXEC_ARG(p, 0), "dyn");
+		target->uid = 0;
+		target->mode = LXP_S_IFREG | 0755u;
+	}
+
+	/* A supplementary group grants execute-only access to the default loader. */
+	fs[8].path = "/lib/ld-uClibc.so.0";
+	fs[3].mode = LXP_S_IFREG | 0010u;
+	fs[3].gid = p.group->groups[0] = 0x20002;
+	p.group->ngroups = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+
+	/* A second data segment may abut PT_DYNAMIC, but cannot cover part of it. */
+	for (int needed = 0; needed <= 1; needed++) {
+		lxp_mock_fdpic_dynamic(dflt, NULL, needed);
+		lxp_mock_fdpic_put(dflt, 44, 4, 2);
+		memcpy(dflt + 148, dflt + 84, 32);
+		lxp_mock_fdpic_put(dflt, 156, 0x1010, 4);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), 0);
+		assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
+		lxp_mock_fdpic_put(dflt, 156, 0x1008, 4);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0),
+				 -LXP_ENOEXEC);
+		assert_int_equal(p.intent.kind, LXP_INTENT_NONE);
+		assert_int_equal(p.exec_file_idx, 0);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, pfd[1], LXP_F_GETFD, 0, 0, 0, 0),
+				 LXP_FD_CLOEXEC);
+	}
 	(void)lxp_syscall(&p, LXP_NR_close, pfd[0], 0, 0, 0, 0, 0);
 	(void)lxp_syscall(&p, LXP_NR_close, pfd[1], 0, 0, 0, 0, 0);
 }

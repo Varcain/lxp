@@ -800,8 +800,8 @@ static void test_exec_from_tmpfs(void **state)
 	lxp_conf_t *fx = world_begin(&g_proc);
 	assert_non_null(fx);
 	g_proc.alive = 1; /* a process calling execve is running */
-	uint8_t prog[LXP_MOCK_FDPIC_SIZE];
-	lxp_mock_fdpic(prog);
+	uint8_t prog[LXP_MOCK_FDPIC_DYN_SIZE];
+	lxp_mock_fdpic_dynamic(prog, NULL, 0);
 	int wi = lxp_wfs_create("/tmp/prog", LXP_S_IFREG | 0644u);
 	assert_true(wi >= 0);
 	assert_int_equal(lxp_wfs_reserve(wi, sizeof(prog)), 0);
@@ -817,10 +817,22 @@ static void test_exec_from_tmpfs(void **state)
 	assert_int_equal(g_proc.intent.kind, LXP_INTENT_NONE);
 	assert_int_equal(call(&g_proc, LXP_NR_chmod, path, 0001, 0, 0), 0);
 	assert_int_equal(call(&g_proc, LXP_NR_access, path, 1, 0, 0), 0);
+
+	/* A staged image has room for only one executable PT_LOAD. */
+	uint8_t *file = lxp_wnode_at(wi)->data;
+	memcpy(file + 148, file + 52, 32);
+	lxp_mock_fdpic_put(file, 152, 180, 4);	  /* file offset */
+	lxp_mock_fdpic_put(file, 156, 0x2000, 4); /* vaddr */
+	lxp_mock_fdpic_put(file, 44, 4, 2);	  /* phnum */
+	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), E(NOEXEC));
+	assert_int_equal(g_proc.intent.kind, LXP_INTENT_NONE);
+	size_t size = 0;
+	assert_null(lxp_exec_stage_image(&size));
+
+	memcpy(file, prog, sizeof(prog));
 	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), 0);
 	assert_int_equal(g_proc.intent.kind, LXP_INTENT_EXEC);
 	assert_int_equal(g_proc.intent.data.exec.file_idx, LXP_EXEC_STAGED);
-	size_t size = 0;
 	const uint8_t *image = lxp_exec_stage_image(&size);
 	assert_int_equal(size, sizeof(prog));
 	assert_memory_equal(image, prog, sizeof(prog));
@@ -832,6 +844,19 @@ static void test_exec_from_tmpfs(void **state)
 	assert_int_equal(lxp_exec_stage_claim(&other, &stage, &cap), -LXP_EAGAIN);
 	assert_int_equal(lxp_intent_complete(&g_proc, LXP_INTENT_EXEC), 0); /* the commit */
 	assert_int_equal(lxp_exec_stage_claim(&other, &stage, &cap), 0);
+
+	/* Effective group membership excludes the other execute bit. */
+	g_proc.group->uid.effective = 1;
+	g_proc.group->gid.effective = lxp_wnode_at(wi)->gid = 0x20002;
+	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), E(ACCES));
+	assert_int_equal(g_proc.intent.kind, LXP_INTENT_NONE);
+	assert_null(lxp_exec_stage_image(&size));
+	lxp_wnode_at(wi)->mode = LXP_S_IFREG | 0010u;
+	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), 0);
+	image = lxp_exec_stage_image(&size);
+	assert_int_equal(size, sizeof(prog));
+	assert_memory_equal(image, prog, sizeof(prog));
+	assert_int_equal(lxp_intent_complete(&g_proc, LXP_INTENT_EXEC), 0);
 	g_proc.alive = 0;
 	world_end(&g_proc);
 }

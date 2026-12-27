@@ -75,9 +75,16 @@ read-only and `O_CREAT` cannot replace an existing rootfs name.
 Opening an existing local file checks effective IDs. `O_TRUNC` also
 requires write permission, even on a read-only open. A new file's mode
 applies to subsequent opens. Credential changes leave open descriptors'
-rights intact. These checks cover final objects only. They do not enforce
-directory traversal, name changes or guest execution by identity, and
-provide no cross-user isolation.
+rights intact.
+
+Guest `execve` checks effective IDs on rootfs and tmpfs programs and
+scripts, including rootfs re-execution via `/proc/self/exe`. Script
+interpreters and dynamic loaders must also be executable regular files
+on rootfs. Execute permission alone suffices, and even root needs at
+least one execute bit.
+
+These checks cover final objects only. They do not enforce directory
+traversal or name changes by identity and provide no cross-user isolation.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports

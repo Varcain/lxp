@@ -218,11 +218,9 @@ int lxp_loader_validate_fdpic(const void *image, size_t image_size, size_t regio
 /** The interpreter of a dynamic FDPIC image whose PT_INTERP names none. */
 #define LXP_FDPIC_DEFAULT_INTERP "/lib/ld-uClibc.so.0"
 
-/**
- * @brief The interpreter a dynamic (DT_NEEDED) FDPIC image runs under: its PT_INTERP path,
- * @ref LXP_FDPIC_DEFAULT_INTERP when it names none, or NULL for a static or rejected image.
- */
-const char *lxp_loader_fdpic_interp(const void *image, size_t image_size);
+/** Select the guest interpreter (explicit or default), or NULL if none is needed.
+ *  Reject ambiguous PT_DYNAMIC mappings. Other image errors remain for normal validation. */
+int lxp_loader_fdpic_interp(const void *image, size_t image_size, const char **interp);
 
 /**
  * @brief Report whether an ELF image's float ABI is incompatible with the soft-float guest.

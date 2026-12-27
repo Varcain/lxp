@@ -161,7 +161,9 @@ static long exec_stage_copy(lxp_proc_t *p, const uint8_t *image, size_t size)
  * rootfs, so look it up there. */
 long lxp_sys_exec_interp_check(const lxp_proc_t *p, const uint8_t *image, size_t size)
 {
-	const char *interp = lxp_loader_fdpic_interp(image, size);
+	const char *interp;
+	if (lxp_loader_fdpic_interp(image, size, &interp) != LXP_OK)
+		return -LXP_ENOEXEC;
 	if (!interp)
 		return 0;
 	int idx = lxp_fs_follow(p, lxp_fs_lookup(p, interp));
@@ -170,7 +172,7 @@ long lxp_sys_exec_interp_check(const lxp_proc_t *p, const uint8_t *image, size_t
 	const lxp_file_t *ld = &p->fs[idx];
 	if ((lxp_file_mode(ld) & LXP_S_IFMT) == LXP_S_IFLNK) /* out of symlink hops */
 		return -LXP_ELOOP;
-	if (!ld->data || !lxp_overlay_executable(lxp_file_mode(ld)))
+	if (!ld->data || !lxp_rootfs_executable(p, ld))
 		return -LXP_EACCES;
 	if (lxp_loader_validate_fdpic(ld->data, ld->size, LXP_PROG_REGION_SIZE, 0) != LXP_OK)
 		return -LXP_ELIBBAD;
@@ -215,7 +217,7 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 		idx = p->exec_file_idx;
 		if (idx < 0 || idx >= p->fs_count)
 			return -LXP_ENOENT;
-		if (!lxp_overlay_executable(lxp_file_mode(&p->fs[idx])))
+		if (!lxp_rootfs_executable(p, &p->fs[idx]))
 			return -LXP_EACCES;
 		image = p->fs[idx].data;
 		image_size = p->fs[idx].size;
@@ -254,7 +256,7 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 		int interp_idx = lxp_fs_follow(p, lxp_fs_lookup(p, interpabs));
 		if (interp_idx < 0)
 			return -LXP_ENOENT;
-		if (!lxp_overlay_executable(lxp_file_mode(&p->fs[interp_idx])))
+		if (!lxp_rootfs_executable(p, &p->fs[interp_idx]))
 			return -LXP_EACCES;
 		long ar = exec_rewrite_script_argv(cap, raw_argc, raw_argbytes, script.interpreter,
 						   script.argument, script.has_argument, execabs,

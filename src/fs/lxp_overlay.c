@@ -70,7 +70,8 @@ int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint
 	const lxp_thread_group_t *group = p->group;
 	uint32_t user = effective ? group->uid.effective : group->uid.real;
 	if (user == 0)
-		return !(requested & 1u) || is_dir(mode) || lxp_overlay_executable(mode);
+		return !(requested & 1u) || is_dir(mode) ||
+		       ((mode & LXP_S_IFMT) == LXP_S_IFREG && (mode & 0111u));
 
 	if (user == uid) {
 		mode >>= 6;
@@ -392,16 +393,25 @@ static long overlay_chdir(lxp_proc_t *p, const char *path)
 	return 0;
 }
 
+int lxp_rootfs_executable(const lxp_proc_t *p, const lxp_file_t *file)
+{
+	uint32_t mode = lxp_file_mode(file);
+	return (mode & LXP_S_IFMT) == LXP_S_IFREG &&
+	       lxp_overlay_permitted(p, mode, file->uid, file->gid, 1, 1);
+}
+
 /* A rootfs program is loaded in place; a tmpfs one is copied out first. */
 static long overlay_exec(lxp_proc_t *p, const char *path, const uint8_t **data, size_t *size,
 			 int *rootfs_index)
 {
 	int wi = lxp_wfs_find(path);
 	if (wi >= 0) {
-		if (!lxp_overlay_executable(lxp_wnode_at(wi)->mode))
+		const lxp_wnode_t *node = lxp_wnode_at(wi);
+		if ((node->mode & LXP_S_IFMT) != LXP_S_IFREG ||
+		    !lxp_overlay_permitted(p, node->mode, node->uid, node->gid, 1, 1))
 			return -LXP_EACCES;
-		*data = lxp_wnode_at(wi)->data;
-		*size = lxp_wnode_at(wi)->size;
+		*data = node->data;
+		*size = node->size;
 		*rootfs_index = -1;
 		return 0;
 	}
@@ -409,7 +419,7 @@ static long overlay_exec(lxp_proc_t *p, const char *path, const uint8_t **data, 
 	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path));
 	if (fi < 0)
 		return -LXP_ENOENT;
-	if (!lxp_overlay_executable(lxp_file_mode(&p->fs[fi])))
+	if (!lxp_rootfs_executable(p, &p->fs[fi]))
 		return -LXP_EACCES;
 	*data = p->fs[fi].data;
 	*size = p->fs[fi].size;
