@@ -176,12 +176,15 @@ static void lxp_blocked_clear_stop(lxp_proc_t *proc)
 	proc->stop_r0 = 0;
 }
 
-/* What a call parked in a wait of @p kind returns when a caught signal interrupts it: one
- * that reads, writes or reaps may be restarted (SA_RESTART); a sleep, poll, sigsuspend or
- * futex wait returns EINTR whatever the handler's flags, as on Linux. */
-static long lxp_blocked_interrupted_result(lxp_wait_kind_t kind)
+/* A caught handler with SA_RESTART can reissue an untimed futex wait. A timed wait
+ * returns EINTR so the original timeout is never started over. */
+static long lxp_blocked_interrupted_result(const lxp_wait_t *wait)
 {
-	switch (kind) {
+	switch (wait->kind) {
+	case LXP_WAIT_FUTEX:
+		if (wait->data.futex.woken)
+			return 0; /* WAKE already counted this waiter */
+		return wait->data.futex.deadline_us ? -LXP_EINTR : -LXP_ERESTARTSYS;
 	case LXP_WAIT_CHILD:
 	case LXP_WAIT_PIPE:
 	case LXP_WAIT_CONSOLE:
@@ -278,7 +281,7 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 			lxp_coord_map(proc->mm->region.index);
 			long ret = stop_r0;
 			if (!ready) {
-				ret = lxp_blocked_interrupted_result(proc->wait.kind);
+				ret = lxp_blocked_interrupted_result(&proc->wait);
 				lxp_blocked_interrupt_wait(proc);
 			}
 			lxp_deliver_signal_parked(slot, proc, LXP_SIGCONT, ret);
@@ -371,7 +374,7 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 			continue;
 		if (lxp_sig_swallowed(proc, sig))
 			continue;
-		long ret = lxp_blocked_interrupted_result(proc->wait.kind);
+		long ret = lxp_blocked_interrupted_result(&proc->wait);
 		lxp_blocked_interrupt_wait(proc);
 		lxp_deliver_signal_parked(slot, proc, sig, ret);
 		scan->progress = 1;

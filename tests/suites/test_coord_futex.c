@@ -4,8 +4,7 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * Coordinator tests for futex waits, FUTEX_WAKE bookkeeping and signal delivery at a futex
- * call that does not park.
+ * Coordinator tests for futex waits, FUTEX_WAKE bookkeeping and signal delivery.
  */
 #include <setjmp.h> /* cmocka ordering */
 #include <stdarg.h>
@@ -354,9 +353,102 @@ static void test_futex_without_park_runs_handler_with_result(void **state)
 	assert_int_not_equal(f.r[15], 0x1234u);
 }
 
+/* Interrupt a trapped WAIT, or a time64 WAIT_BITSET for the stopped SIGCONT path. */
+static void interrupt_futex(int sig, int restart, int timed, int wake)
+{
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	m[0] = 5;
+	m[4] = 1; /* timeout in seconds */
+	p->sighand->handler[sig] = 0x1234u;
+	p->sighand->restorer = 0x5678u;
+	if (restart)
+		p->sighand->restart |= lxp_sig_bit(sig);
+
+	uint32_t addr = (uint32_t)(uintptr_t)m;
+	uint32_t op = sig == LXP_SIGCONT ? 9 | 128 : 128;
+	uint32_t nr = sig == LXP_SIGCONT ? LXP_NR_futex_time64 : LXP_NR_futex;
+	struct lxp_frame f = {0};
+	f.r[0] = addr;
+	f.r[1] = op;
+	f.r[2] = 5;
+	f.r[3] = timed ? (uint32_t)(uintptr_t)(m + 4) : 0;
+	f.r[5] = 0xffffffff;
+	f.r[7] = nr;
+	f.r[15] = 0x2220u;
+	lxp_trap_dispatch(&f, p);
+	assert_int_equal(p->wait.kind, LXP_WAIT_FUTEX);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	if (sig == LXP_SIGCONT) {
+		lxp_signal_latch(p, LXP_SIGSTOP);
+		assert_true(lxp_scan_blocked(1).progress);
+		assert_true(p->stopped);
+	}
+	if (wake) {
+		struct lxp_frame w = {.r = {addr, 1 | 128, 1}};
+		lxp_futex(&w, &g_lxp_rt.slots[1].proc, 0);
+		assert_int_equal(w.r[0], 1);
+	}
+	lxp_signal_latch(p, sig);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mock.resume_r0, sig);
+	assert_int_equal(g_lxp_rt.slots[0].resume.pc, 0x1235u);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	const struct sig_save_s *sv = &g_lxp_sig_save[0].frame[0];
+	if (wake || timed || !restart) {
+		assert_int_equal((int32_t)sv->r0, wake ? 0 : -LXP_EINTR);
+		assert_int_equal(sv->pc, 0x2221u);
+	} else {
+		assert_int_equal(sv->r0, addr);
+		assert_int_equal(sv->r1, op);
+		assert_int_equal(sv->r2, 5);
+		assert_int_equal(sv->r3, 0);
+		assert_int_equal(g_lxp_rt.slots[0].resume.r4_11[1], 0xffffffffu);
+		assert_int_equal(sv->r7, nr);
+		assert_int_equal(sv->pc, 0x221fu);
+	}
+}
+
+static void test_futex_restart(void **state)
+{
+	(void)state;
+	interrupt_futex(LXP_SIGUSR1, 1, 0, 0);
+}
+
+static void test_futex_restart_after_stop(void **state)
+{
+	(void)state;
+	interrupt_futex(LXP_SIGCONT, 1, 0, 0);
+}
+
+static void test_futex_interrupt_without_restart(void **state)
+{
+	(void)state;
+	interrupt_futex(LXP_SIGUSR1, 0, 0, 0);
+}
+
+static void test_futex_interrupt_with_timeout(void **state)
+{
+	(void)state;
+	interrupt_futex(LXP_SIGUSR1, 1, 1, 0);
+}
+
+static void test_futex_interrupt_after_wake(void **state)
+{
+	(void)state;
+	interrupt_futex(LXP_SIGUSR1, 1, 0, 1);
+}
+
 int test_coord_futex_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test_setup(test_futex_restart, reset_state),
+		cmocka_unit_test_setup(test_futex_restart_after_stop, reset_state),
+		cmocka_unit_test_setup(test_futex_interrupt_without_restart, reset_state),
+		cmocka_unit_test_setup(test_futex_interrupt_with_timeout, reset_state),
+		cmocka_unit_test_setup(test_futex_interrupt_after_wake, reset_state),
 		cmocka_unit_test_setup(test_futex_wake_marks_waiters, reset_state),
 		cmocka_unit_test_setup(test_futex_unsupported_ops_enosys, reset_state),
 		cmocka_unit_test_setup(test_futex_wait_alone_without_parking, reset_state),

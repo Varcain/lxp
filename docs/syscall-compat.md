@@ -113,7 +113,7 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 221 | fcntl64 | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 224 | gettid | implemented | single-threaded: tid == pid |
 | 238 | tkill | run-loop-handled | signals the task with that tid; init: ESRCH |
-| 240 | futex | run-loop-handled | WAIT parks until a WAKE, its timeout or a signal, even with no other thread (as Linux); WAIT_BITSET uses absolute monotonic time or CLOCK_REALTIME sampled at entry; WAKE and WAKE_BITSET resume waiters (lxp_futex); other ops -ENOSYS |
+| 240 | futex | run-loop-handled | WAIT parks until a WAKE, its timeout or a signal, even with no other thread (as Linux); caught signals restart only untimed waits with SA_RESTART and preserve counted wakes; WAIT_BITSET uses absolute monotonic time or CLOCK_REALTIME sampled at entry; WAKE and WAKE_BITSET resume waiters (lxp_futex); other ops -ENOSYS |
 | 248 | exit_group | implemented |  |
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
 | 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
