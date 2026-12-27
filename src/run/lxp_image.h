@@ -31,8 +31,8 @@ struct image_txn {
 void lxp_image_txn_init(struct image_txn *tx, int slot, lxp_region_ref_t region,
 			lxp_slot_ref_t owner);
 int lxp_image_txn_prepare(struct image_txn *tx, const uint8_t *data, size_t len, int pid, int ppid,
-		      int argc, const char *const argv[], const char *const envp[],
-		      int remote_exec);
+			  int argc, const char *const argv[], const char *const envp[],
+			  int remote_exec, const lxp_thread_group_t *group);
 int lxp_image_txn_publish(struct image_txn *tx);
 int lxp_image_txn_start(struct image_txn *tx);
 int lxp_image_txn_abort(struct image_txn *tx);

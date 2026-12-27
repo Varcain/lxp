@@ -30,10 +30,15 @@ int lxp_cpio_to_rootfs(const uint8_t *cpio, size_t len, lxp_file_t *out,
 #define LXP_AT_PAGESZ 6
 #define LXP_AT_BASE 7
 #define LXP_AT_ENTRY 9
+#define LXP_AT_UID 11
+#define LXP_AT_EUID 12
+#define LXP_AT_GID 13
+#define LXP_AT_EGID 14
+#define LXP_AT_SECURE 23
 #define LXP_AT_RANDOM 25
 
 /**
- * Build the initial uClinux/FDPIC process stack. Returns the aligned initial
+ * Build the initial uClinux/FDPIC process stack for root. Returns the aligned initial
  * stack pointer, or NULL for invalid input, insufficient room, or unavailable
  * host entropy.
  */

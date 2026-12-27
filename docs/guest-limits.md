@@ -30,6 +30,11 @@ its own copy, even with `CLONE_VM`. Successful `exec` preserves the limits,
 supplementary groups and real and effective IDs, then copies each
 effective ID to its saved ID. Executable mode bits never grant privilege.
 
+The bFLT and FDPIC startup vectors record the real and effective IDs
+in `AT_UID`, `AT_EUID`, `AT_GID` and `AT_EGID`. `AT_SECURE` is one if the
+real and effective UIDs or GIDs differ, zero otherwise. Changing IDs
+later leaves this snapshot intact until the next successful `exec`.
+
 Only effective UID zero may replace or clear the supplementary groups.
 `setgroups32` accepts up to four GIDs, sorts them and retains duplicates.
 Changing the primary GID leaves this list alone. uClibc's `initgroups`

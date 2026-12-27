@@ -12,7 +12,7 @@
 
 #include "../framework/lxp_test.h"
 #include "lxp_arena.h"
-#include "lxp/lxp_bootstrap.h"
+#include "lxp_bootstrap_internal.h"
 #include "lxp_guest.h"
 #include "lxp_syscall.h"
 #include "fs/lxp_pipe.h"
@@ -610,6 +610,58 @@ static void test_lnx_console_termios_roundtrip(void **state)
 	lxp_tty_init(lxp_console_tty());
 }
 
+static void assert_stack_aux(const uintptr_t *aux, uint32_t uid, uint32_t euid, uint32_t gid,
+			     uint32_t egid, int secure)
+{
+	assert_int_equal(aux[0], LXP_AT_PAGESZ);
+	assert_int_equal(aux[1], 4096);
+	assert_int_equal(aux[2], LXP_AT_RANDOM);
+	assert_non_null((void *)aux[3]);
+	for (int i = 0; i < 16; i++)
+		assert_int_equal(((const uint8_t *)aux[3])[i], (uint8_t)(0xa5u ^ (uint8_t)i));
+
+	const uintptr_t ids[] = {11, uid, 12, euid, 13, gid, 14, egid, 23, (uintptr_t)secure, 0, 0};
+	for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+		assert_int_equal(aux[4 + i], ids[i]);
+}
+
+static void test_lnx_stack_bounds(void **state)
+{
+	(void)state;
+	static uint8_t stk[512] __attribute__((aligned(8)));
+	const char *const argv[] = {"x", NULL};
+	for (int fdpic = 0; fdpic <= 1; fdpic++) {
+		/* One string, 16 random bytes, argv and empty envp, 8 or 13 auxv pairs. */
+		size_t bytes = 2 + 16 + (fdpic ? 4 + 26 : 6 + 16) * sizeof(uintptr_t);
+		assert_null(lxp_setup_stack(stk, bytes - 1, 1, argv, NULL, fdpic, 0, 0, 0, 0));
+		uintptr_t *sp = lxp_setup_stack(stk, bytes, 1, argv, NULL, fdpic, 0, 0, 0, 0);
+		assert_ptr_equal(sp, stk);
+		assert_stack_aux(sp + (fdpic ? 14 : 6), 0, 0, 0, 0, 0);
+	}
+}
+
+static void test_lnx_stack_ids(void **state)
+{
+	(void)state;
+	static uint8_t stk[512] __attribute__((aligned(8)));
+	const char *const argv[] = {"x", NULL};
+	for (int fdpic = 0; fdpic <= 1; fdpic++) {
+		for (int mask = 0; mask < 4; mask++) {
+			uint32_t euid = (mask & 1) ? 1001 : 1000;
+			uint32_t egid = (mask & 2) ? 2001 : 2000;
+			lxp_thread_group_t group = {
+				.uid = {1000, euid, 0},
+				.gid = {2000, egid, 0},
+			};
+			uintptr_t *sp = lxp_setup_group_stack(stk, sizeof(stk), 1, argv, NULL,
+							      fdpic, 0, 0, 0, 0, &group);
+			assert_non_null(sp);
+			assert_int_equal((uintptr_t)sp & 7u, 0);
+			assert_stack_aux(sp + (fdpic ? 14 : 6), 1000, euid, 2000, egid, mask != 0);
+		}
+	}
+}
+
 static void test_lnx_setup_stack(void **state)
 {
 	(void)state;
@@ -634,13 +686,7 @@ static void test_lnx_setup_stack(void **state)
 
 	/* auxv follows the envp array's NULL (envc=2 -> at ev[3]). */
 	const uintptr_t *aux = (const uintptr_t *)&ev[3];
-	assert_int_equal(aux[0], LXP_AT_PAGESZ);
-	assert_int_equal(aux[1], 4096);
-	assert_int_equal(aux[2], LXP_AT_RANDOM);
-	assert_non_null((void *)aux[3]); /* AT_RANDOM points into the stack */
-	for (int i = 0; i < 16; i++)
-		assert_int_equal(((const uint8_t *)aux[3])[i], (uint8_t)(0xa5u ^ (uint8_t)i));
-	assert_int_equal(aux[4], LXP_AT_NULL);
+	assert_stack_aux(aux, 0, 0, 0, 0, 0);
 
 	/* FDPIC inline layout: sp -> argc, argv[] inline, NULL, envp[] inline, NULL, auxv.
 	 * The crt reads envp as &argv[argc+1], so the env must be laid out here too. */
@@ -654,6 +700,8 @@ static void test_lnx_setup_stack(void **state)
 	assert_string_equal((char *)fsp[5], "HOME=/");
 	assert_null((void *)fsp[6]);	       /* envp terminator */
 	assert_int_equal(fsp[7], LXP_AT_PHDR); /* auxv begins right after the envp NULL */
+
+	assert_stack_aux(fsp + 17, 0, 0, 0, 0, 0);
 
 	/* A NULL environment is accepted (empty envp). */
 	uintptr_t *sp2 = lxp_setup_stack(stk, sizeof(stk), 1, argv, NULL, 0, 0, 0, 0, 0);
@@ -2649,6 +2697,8 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_mmap),
 		cmocka_unit_test(test_lnx_init_stubs),
 		cmocka_unit_test(test_lnx_console_termios_roundtrip),
+		cmocka_unit_test(test_lnx_stack_bounds),
+		cmocka_unit_test(test_lnx_stack_ids),
 		cmocka_unit_test(test_lnx_setup_stack),
 		cmocka_unit_test(test_lnx_setup_stack_full_vectors),
 		cmocka_unit_test(test_lnx_file),

@@ -356,7 +356,7 @@ void lxp_handle_exec(int slot)
 	tx.image_initialized = 1;
 	tx.image.busybox_reexec = busybox_reexec;
 	rc = lxp_image_txn_prepare(&tx.image, image, image_size, tx.pid, tx.ppid, argc,
-			       scratch->argv, scratch->envp, remote_exec);
+				   scratch->argv, scratch->envp, remote_exec, tx.saved_group);
 	if (rc == LXP_OK && lxp_lifecycle_failpoint_hit(LXP_FAIL_EXEC_IMAGE_PREPARED))
 		rc = -LXP_EIO;
 	if (rc != LXP_OK) {

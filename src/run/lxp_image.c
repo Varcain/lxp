@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#include "lxp/lxp_bootstrap.h"
+#include "lxp_bootstrap_internal.h"
 #include "lxp_errno.h"
 #include "lxp_loader.h"
 #include "run/lxp_coordinator.h"
@@ -34,7 +34,8 @@ void lxp_image_txn_init(struct image_txn *tx, int slot, lxp_region_ref_t region,
  * slot or starting a native task. @p remote_exec means executable text is
  * copied from a RAM staging buffer into the region. */
 int lxp_image_txn_prepare(struct image_txn *tx, const uint8_t *data, size_t len, int pid, int ppid,
-		      int argc, const char *const argv[], const char *const envp[], int remote_exec)
+			  int argc, const char *const argv[], const char *const envp[],
+			  int remote_exec, const lxp_thread_group_t *group)
 {
 	const lxp_run_config_t *cfg = g_lxp_rt.cfg;
 	int slot = tx->slot;
@@ -149,9 +150,9 @@ int lxp_image_txn_prepare(struct image_txn *tx, const uint8_t *data, size_t len,
 	tx->proc.comm[comm_len] = '\0';
 
 	lxp_proc_set_rootfs(&tx->proc, cfg->rootfs, cfg->rootfs_count);
-	void *sp = lxp_setup_stack(stack_lo, (size_t)(rw_end - stack_lo), argc, argv, envp,
-				   tx->prog.is_fdpic, tx->prog.phdr, tx->prog.phnum, at_entry,
-				   at_base);
+	void *sp = lxp_setup_group_stack(stack_lo, (size_t)(rw_end - stack_lo), argc, argv, envp,
+					 tx->prog.is_fdpic, tx->prog.phdr, tx->prog.phnum, at_entry,
+					 at_base, group);
 	if (!sp)
 		return -LXP_ENOMEM;
 	tx->debug.text_base = tx->prog.text_base;
@@ -269,7 +270,8 @@ int lxp_image_launch(int slot, lxp_slot_ref_t owner, const uint8_t *data, size_t
 	const uint64_t soft = lxp_region_class(0);
 	struct image_txn tx;
 	lxp_image_txn_init(&tx, slot, lxp_region_reserve(lxp_region_pick(soft), owner), owner);
-	int rc = lxp_image_txn_prepare(&tx, data, len, pid, ppid, argc, argv, envp, remote_exec);
+	int rc = lxp_image_txn_prepare(&tx, data, len, pid, ppid, argc, argv, envp, remote_exec,
+				       NULL);
 	if (rc == LXP_OK) {
 		if (soft) /* a build without dynamic pools keeps the unlimited default */
 			tx.proc.group->rlim_data[0] = soft;
