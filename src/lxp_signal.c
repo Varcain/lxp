@@ -250,8 +250,11 @@ void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc)
 	 * to nested handlers that were left by longjmp. */
 	while (stack->depth && stack->frame[stack->depth - 1u].sp < f->r[13])
 		stack->depth--;
-	if (stack->depth == 0)
+	if (stack->depth == 0) {
+		lxp_signal_terminate(proc, LXP_SIGSEGV, LXP_EXIT_REASON_SIGNAL_DEPTH, 0, 0);
+		lxp_park_frame(f, proc);
 		return;
+	}
 	struct sig_save_s *sv = &stack->frame[stack->depth - 1u];
 	proc->sig_blocked =
 		sv->saved_mask; /* undo the handler self-block (+ any handler-local mask) */

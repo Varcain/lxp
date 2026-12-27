@@ -61,7 +61,7 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 114 | wait4 | implemented | reaps / blocks by PID, any child (-1), caller process group (0) or specified group (< -1); INT_MIN returns ESRCH; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL; __WNOTHREAD accepted but ignored (child ownership is per thread group); other bits return EINVAL |
 | 116 | sysinfo | implemented | uptime plus live-process and free slot/region capacity |
 | 118 | fsync | implemented | provider-backed files and block devices flush durable state |
-| 119 | sigreturn | run-loop-handled | restores the pre-signal frame |
+| 119 | sigreturn | run-loop-handled | restores the pre-signal frame or terminates the task with SIGSEGV if none remains |
 | 120 | clone | run-loop-handled | CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops and continues are reported per thread) |
 | 122 | uname | implemented | Linux identity plus current RTOS, RTOS version, oveRTOS revision, and lxp revision |
 | 125 | mprotect | benign-stub | no-op (NOMMU: no page protection) |
@@ -80,7 +80,7 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 162 | nanosleep | implemented | relative timer rounded up to us, deadline saturates at INT64_MAX us, no EINTR remainder |
 | 168 | poll | implemented |  |
 | 172 | prctl | benign-stub | accepted (inert) |
-| 173 | rt_sigreturn | run-loop-handled | restores the pre-signal frame |
+| 173 | rt_sigreturn | run-loop-handled | restores the pre-signal frame or terminates the task with SIGSEGV if none remains |
 | 174 | rt_sigaction | implemented | records disposition, sa_mask, SA_RESTART, SA_SIGINFO and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP. SA_SIGINFO supplies sender or child details and an informational ARM context |
 | 175 | rt_sigprocmask | implemented | maintains the per-proc blocked mask; honored at delivery |
 | 179 | rt_sigsuspend | implemented | LinuxThreads suspend(): parks, returns -EINTR |

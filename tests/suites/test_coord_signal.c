@@ -2821,6 +2821,33 @@ static void test_parked_longjmp_frames_do_not_accumulate(void **state)
 	assert_int_equal(g_lxp_sig_save[0].depth, 2);
 }
 
+static void test_invalid_sigreturn_parks_for_exit(void **state)
+{
+	const uint32_t calls[] = {LXP_NR_sigreturn, LXP_NR_rt_sigreturn};
+	for (unsigned i = 0; i < 2; i++) {
+		reset_state(state);
+		g_lxp_rt.cfg = &g_mock_cfg;
+		make_valid_running_slot(1, 1);
+		struct lxp_frame f = {0};
+		f.r[7] = calls[i];
+		f.r[13] = 0x20008000u;
+		f.r[15] = 0x2220u;
+		if (calls[i] == LXP_NR_rt_sigreturn) {
+			/* A longjmp left the only saved frame below the current SP. */
+			g_lxp_sig_save[1].depth = 1;
+			g_lxp_sig_save[1].frame[0].sp = f.r[13] - 0x100u;
+		}
+
+		assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(1), &f), LXP_OK);
+		assert_int_equal(g_lxp_sig_save[1].depth, 0);
+		assert_int_equal(f.r[15], (uint32_t)(uintptr_t)g_lxp_os_ops->task.park_entry & ~1u);
+		unsigned cursor = 0;
+		struct lxp_claimed_event event = lxp_coordinator_claim_event(&cursor);
+		assert_int_equal(event.slot, 1);
+		assert_int_equal(event.type, LXP_EV_EXIT);
+	}
+}
+
 /* The handler entered from a parked wait returns at the parked stack pointer,
  * and rt_sigreturn restores the parked context. */
 static void test_parked_handler_returns_to_parked_context(void **state)
@@ -2871,6 +2898,7 @@ int test_coord_signal_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_sa_restart_does_not_restart_a_sleep, reset_state),
 		cmocka_unit_test_setup(test_parked_longjmp_frames_do_not_accumulate, reset_state),
+		cmocka_unit_test(test_invalid_sigreturn_parks_for_exit),
 		cmocka_unit_test_setup(test_parked_handler_returns_to_parked_context, reset_state),
 		cmocka_unit_test_setup(
 			test_blocked_caught_sigcont_resumes_boundary_but_stays_pending,

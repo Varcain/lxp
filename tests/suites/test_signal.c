@@ -245,21 +245,21 @@ static void test_deliver_and_restore(void **st)
 	assert_int_equal(g_lxp_sig_save[0].depth, 0);
 }
 
-/* A spurious rt_sigreturn (no signal frame in flight) is a safe no-op — it must not corrupt
- * the interrupted context. */
-static void test_sig_restore_noop(void **st)
+static void test_sig_restore_missing_frame(void **st)
 {
 	(void)st;
 	lxp_proc_t p;
 	setup_signal_proc(&p);
-	struct lxp_frame f;
-	memset(&f, 0, sizeof(f));
-	f.r[0] = 0x1234;
-	f.r[15] = 0x5678;
+	p.sig_blocked = lxp_sig_bit(LXP_SIGSEGV);
+	struct lxp_frame f = {0};
 	g_lxp_sig_save[0].depth = 0;
+	g_park_calls = 0;
+
 	lxp_sig_restore(&f, &p);
-	assert_int_equal(f.r[0], 0x1234); /* untouched */
-	assert_int_equal(f.r[15], 0x5678);
+	assert_int_equal(p.intent.kind, LXP_INTENT_EXIT);
+	assert_int_equal(p.exit_signal, LXP_SIGSEGV);
+	assert_int_equal(p.exit_status, 128 + LXP_SIGSEGV);
+	assert_int_equal(g_park_calls, 1);
 }
 
 /* Different unblocked signals may interrupt an active handler. Their core, FDPIC
@@ -545,7 +545,7 @@ int test_signal_run(void)
 		cmocka_unit_test(test_deliver_sigchld_swallowed),
 		cmocka_unit_test(test_deliver_sigcont_swallowed),
 		cmocka_unit_test(test_deliver_and_restore),
-		cmocka_unit_test(test_sig_restore_noop),
+		cmocka_unit_test(test_sig_restore_missing_frame),
 		cmocka_unit_test(test_nested_delivery_restores_lifo),
 		cmocka_unit_test(test_nested_sigsuspend_mask_restore),
 		cmocka_unit_test(test_signal_depth_overflow_is_contained),
