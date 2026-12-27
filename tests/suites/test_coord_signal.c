@@ -342,6 +342,7 @@ static int g_netfs_sock_dummy;
 static uint8_t g_netfs_last_tx;
 static uint32_t g_netfs_newfid;
 static int g_netfs_eof;
+static int g_netfs_delay_attach;
 
 static int mock_netfs_sock_open(lxp_af_t af, lxp_sock_type_t type, int proto, lxp_socket_t *out)
 {
@@ -413,6 +414,10 @@ static int mock_netfs_sock_recv(lxp_socket_t s, void *b, size_t n, size_t *got, 
 		len = sizeof(rversion);
 		break;
 	case 104: /* Tattach */
+		if (g_netfs_delay_attach) {
+			g_netfs_delay_attach = 0;
+			return LXP_ERR_TIMEOUT;
+		}
 		reply = rattach;
 		len = sizeof(rattach);
 		break;
@@ -481,6 +486,7 @@ static void init_mock_netfs(void)
 	g_lxp_rt.cfg = &g_mock_cfg;
 	g_netfs_last_tx = 0;
 	g_netfs_newfid = 0;
+	g_netfs_delay_attach = 0;
 	g_netfs_eof = 0;
 	lxp_async_gate_init(&g_fs_gate);
 	lxp_providers_publish(&g_mock_netfs_net_ops, NULL, &g_fs_redirect_ops, NULL);
@@ -582,6 +588,47 @@ static int complete_mock_open(lxp_proc_t *p, int fd)
 	assert_int_equal(rc, fd);
 	assert_int_equal(lxp_wait_complete(p, LXP_WAIT_NETFS), 0);
 	return oi;
+}
+
+static void test_netfs_disconnect_discards_queued_clunk(void **state)
+{
+	(void)state;
+	init_mock_netfs();
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	lxp_guest_view_t view;
+	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
+	complete_mock_open(p, 3);
+	uint32_t old_fid = g_netfs_newfid;
+	assert_true(old_fid > 0);
+	assert_int_equal(lxp_syscall(p, LXP_NR_close, 3, 0, 0, 0, 0, 0), 0);
+	assert_true(lxp_netfs_busy());
+
+	/* Guest work runs ahead of the queued Tclunk. Drop the connection mid-walk. */
+	assert_int_equal(lxp_netfs_open(p, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	assert_int_equal(lxp_netfs_retry(p), -LXP_EAGAIN);
+	assert_int_equal(g_netfs_last_tx, 110);
+	assert_int_not_equal(g_netfs_newfid, old_fid);
+	g_netfs_eof = 1;
+	assert_int_equal(lxp_netfs_retry(p), -LXP_EIO);
+	assert_int_equal(lxp_wait_complete(p, LXP_WAIT_NETFS), 0);
+
+	/* Queue the replacement before Rattach so it reuses the fid first. */
+	g_netfs_delay_attach = 1;
+	lxp_netfs_tick(3000000);
+	assert_int_equal(g_netfs_last_tx, 104);
+	complete_mock_open(p, 3);
+	assert_int_equal(g_netfs_newfid, old_fid);
+	assert_int_equal(g_netfs_last_tx, 0);
+	assert_false(lxp_netfs_busy());
+
+	assert_int_equal(lxp_syscall(p, LXP_NR_close, 3, 0, 0, 0, 0, 0), 0);
+	assert_true(lxp_netfs_busy());
+	lxp_netfs_tick(3000001);
+	assert_int_equal(g_netfs_last_tx, 120); /* Tclunk for the live close */
+	lxp_guest_view_end(&view);
+	lxp_netfs_shutdown();
+	lxp_providers_clear();
 }
 
 static void test_netfs_disconnect_releases_pending_opens(void **state)
@@ -2390,6 +2437,7 @@ int test_coord_signal_run(void)
 #if LXP_ENABLE_NETFS
 		cmocka_unit_test_setup(test_queued_netfs_owner_exit, reset_state),
 		cmocka_unit_test_setup(test_inflight_netfs_owner_exit, reset_state),
+		cmocka_unit_test_setup(test_netfs_disconnect_discards_queued_clunk, reset_state),
 		cmocka_unit_test_setup(test_netfs_disconnect_releases_pending_opens, reset_state),
 		cmocka_unit_test_setup(test_hostfs_open_replay_handoff_to_netfs, reset_state),
 #endif

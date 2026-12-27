@@ -410,6 +410,7 @@ static void conn_drop(void)
 	g_conn = CONN_DOWN;
 	g_conn_deadline_us = 0;
 	g_txlen = g_txoff = g_rxlen = 0;
+	g_clunk_head = g_clunk_tail = 0; /* Queued fids belong to the dropped connection. */
 	/* Fail every outstanding request; opens become stale. A cancelled request (owner
 	 * detached) has no proc to retrieve its result, so reclaim it rather than leak the slot. */
 	for (int i = 0; i < NETFS_NREQ; i++)
