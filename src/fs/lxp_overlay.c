@@ -309,11 +309,15 @@ long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t
 static long overlay_access(lxp_proc_t *p, const char *path, int mode)
 {
 	struct lxp_stat st;
-	long rc = overlay_stat(p, path, 0, &st);
+	/* W_OK checks the name itself and already denies rootfs links. */
+	int follow = (mode & 1) && !(mode & 2);
+	long rc = overlay_stat(p, path, follow, &st);
 	if (rc < 0)
 		return rc;
 	if ((mode & 2) && lxp_wfs_find(path) < 0 && !is_dir(st.mode))
 		return -LXP_EROFS;
+	if ((mode & 1) && !is_dir(st.mode) && !lxp_overlay_executable(st.mode))
+		return -LXP_EACCES;
 	return 0;
 }
 
@@ -346,7 +350,7 @@ static long overlay_exec(lxp_proc_t *p, const char *path, const uint8_t **data, 
 {
 	int wi = lxp_wfs_find(path);
 	if (wi >= 0) {
-		if (is_dir(lxp_wnode_at(wi)->mode))
+		if (!lxp_overlay_executable(lxp_wnode_at(wi)->mode))
 			return -LXP_EACCES;
 		*data = lxp_wnode_at(wi)->data;
 		*size = lxp_wnode_at(wi)->size;
@@ -357,7 +361,7 @@ static long overlay_exec(lxp_proc_t *p, const char *path, const uint8_t **data, 
 	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path));
 	if (fi < 0)
 		return -LXP_ENOENT;
-	if (is_dir(lxp_file_mode(&p->fs[fi])))
+	if (!lxp_overlay_executable(lxp_file_mode(&p->fs[fi])))
 		return -LXP_EACCES;
 	*data = p->fs[fi].data;
 	*size = p->fs[fi].size;

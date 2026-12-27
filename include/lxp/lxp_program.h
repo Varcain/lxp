@@ -76,6 +76,8 @@ typedef struct lxp_file {
 	const char *path;
 	const uint8_t *data;
 	size_t size;
+	/** File type and permissions. Zero defaults to a regular file with mode 0644.
+	 * Guest execve requires a regular file with at least one execute bit set. */
 	uint32_t mode;
 } lxp_file_t;
 

@@ -206,6 +206,7 @@ static const lxp_file_t g_rootfs[] = {
 	ROOTFS_DIR("/etc"),
 	ROOTFS_FILE("/etc/hosts", g_hosts, LXP_S_IFREG | 0644u),
 	ROOTFS_LINK("/etclink", "etc"),
+	ROOTFS_LINK("/hosts", "etc/hosts"),
 	ROOTFS_LINK("/etc/tmplink", "../tmp/target"),
 	ROOTFS_DIR("/mnt"),
 	ROOTFS_DIR("/mnt/pi"),
@@ -550,9 +551,10 @@ static const struct row6 g_lookup[] = {
 	{"/dev/rtest", {E(INVAL), 0,        0,        E(ACCES), E(NOTDIR), E(ACCES)}},
 	{"/mnt/pi",    {E(INVAL), NET,      E(ROFS),  NET,      NET,       NET}},
 	{"/mnt/pi/f",  {E(INVAL), NET,      E(ROFS),  NET,      NET,       NET}},
-	{"/tmp/w",     {E(INVAL), 0,        0,        0,        E(NOTDIR), E(NOEXEC)}},
+	{"/tmp/w",     {E(INVAL), 0,        0,        E(ACCES), E(NOTDIR), E(ACCES)}},
 	{"/tmp/wd",    {E(INVAL), 0,        0,        0,        0,         E(ACCES)}},
-	{"/etc/hosts", {E(INVAL), 0,        E(ROFS),  0,        E(NOTDIR), SKIP}},
+	{"/etc/hosts", {E(INVAL), 0,        E(ROFS),  E(ACCES), E(NOTDIR), E(ACCES)}},
+	{"/hosts",     {9,        0,        E(ROFS),  E(ACCES), E(NOTDIR), E(ACCES)}},
 	{"/bin/sh",    {7,        0,        E(ROFS),  0,        E(NOTDIR), SKIP}},
 	{"/etclink",   {3,        0,        E(ROFS),  0,        0,         E(ACCES)}},
 	{"/nope",      {E(NOENT), E(NOENT), E(NOENT), E(NOENT), E(NOENT),  E(NOENT)}},
@@ -798,13 +800,21 @@ static void test_exec_from_tmpfs(void **state)
 	g_proc.alive = 1; /* a process calling execve is running */
 	uint8_t prog[LXP_MOCK_FDPIC_SIZE];
 	lxp_mock_fdpic(prog);
-	int wi = lxp_wfs_create("/tmp/prog", LXP_S_IFREG | 0755u);
+	int wi = lxp_wfs_create("/tmp/prog", LXP_S_IFREG | 0644u);
 	assert_true(wi >= 0);
 	assert_int_equal(lxp_wfs_reserve(wi, sizeof(prog)), 0);
 	memcpy(lxp_wnode_at(wi)->data, prog, sizeof(prog));
 	lxp_wnode_at(wi)->size = sizeof(prog);
 
+	long text = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/w");
+	assert_int_equal(call(&g_proc, LXP_NR_chmod, text, 0700, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_execve, text, 0, 0, 0), E(NOEXEC));
+
 	long path = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/prog");
+	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), E(ACCES));
+	assert_int_equal(g_proc.intent.kind, LXP_INTENT_NONE);
+	assert_int_equal(call(&g_proc, LXP_NR_chmod, path, 0001, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_access, path, 1, 0, 0), 0);
 	assert_int_equal(call(&g_proc, LXP_NR_execve, path, 0, 0, 0), 0);
 	assert_int_equal(g_proc.intent.kind, LXP_INTENT_EXEC);
 	assert_int_equal(g_proc.intent.data.exec.file_idx, LXP_EXEC_STAGED);

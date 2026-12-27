@@ -76,6 +76,12 @@ const lxp_mount_ops_t *lxp_mount_of(const lxp_proc_t *p, const char *path);
  *  them while keeping the name the caller used. */
 long lxp_mount_follow(lxp_proc_t *p, char *abspath);
 
+/* The guest runs as root, so any execute bit suffices for a regular file. */
+static inline int lxp_overlay_executable(uint32_t mode)
+{
+	return (mode & LXP_S_IFMT) == LXP_S_IFREG && (mode & 0111u);
+}
+
 /** The target of the symlink at @p path when the overlay cannot follow it itself (a tmpfs
  *  link, or a rootfs link leading out of the rootfs), written to @p out without a NUL:
  *  its length, or 0 for any other name. (src/fs/lxp_overlay.c) */

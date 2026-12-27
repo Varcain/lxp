@@ -489,8 +489,8 @@ static const lxp_file_t k_rootfs[] = {
 	{"/etc", NULL, 0, LXP_S_IFDIR},
 	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0},
 	{"/bin", NULL, 0, LXP_S_IFDIR},
-	{"/bin/sh", k_elf, sizeof(k_elf), 0},
-	{"/bin/script", k_script, sizeof(k_script) - 1, 0},
+	{"/bin/sh", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u},
+	{"/bin/script", k_script, sizeof(k_script) - 1, LXP_S_IFREG | 0755u},
 	{"/tmp", NULL, 0, LXP_S_IFDIR},
 };
 #define K_ROOTFS_N ((int)(sizeof(k_rootfs) / sizeof(k_rootfs[0])))
@@ -505,11 +505,11 @@ static const uint8_t k_rcs[] = "#!/bin/sh\necho rcS\n";
 static const lxp_file_t k_lnkfs[] = {
 	{"/", NULL, 0, LXP_S_IFDIR},
 	{"/bin", NULL, 0, LXP_S_IFDIR},
-	{"/bin/busybox", k_bb_elf, sizeof(k_bb_elf), 0},
+	{"/bin/busybox", k_bb_elf, sizeof(k_bb_elf), LXP_S_IFREG | 0755u},
 	{"/bin/sh", (const uint8_t *)"busybox", 7, LXP_S_IFLNK},
 	{"/etc", NULL, 0, LXP_S_IFDIR},
 	{"/etc/init.d", NULL, 0, LXP_S_IFDIR},
-	{"/etc/init.d/rcS", k_rcs, sizeof(k_rcs) - 1, 0},
+	{"/etc/init.d/rcS", k_rcs, sizeof(k_rcs) - 1, LXP_S_IFREG | 0755u},
 };
 #define K_LNKFS_N ((int)(sizeof(k_lnkfs) / sizeof(k_lnkfs[0])))
 
@@ -1669,6 +1669,12 @@ static void test_lnx_execve(void **state)
 	assert_int_equal(p.exec_capture->envc, 0);
 	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
 
+	/* A mode-zero rootfs entry defaults to 0644, even for re-exec. */
+	p.exec_file_idx = 2; /* /etc/motd */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t) "/proc/self/exe",
+				     (long)(uintptr_t)argv, 0, 0, 0, 0),
+			 -LXP_EACCES);
+
 	/* A missing path is -ENOENT; exec'ing a directory is -EACCES. */
 	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t)"/nope",
 				     (long)(uintptr_t)argv, 0, 0, 0, 0),
@@ -1693,18 +1699,18 @@ static void test_lnx_exec_checks_interpreter(void **state)
 	static const uint8_t to_loop[] = "loop", to_ldx[] = "ld-x.so", script[] = "#!/bin/dyn\n";
 	/* Each case renames one of fs[6..9] to /lib/ld-x.so. */
 	lxp_file_t fs[] = {
-		{.path = "/bin/dyn", .data = dyn, .size = sizeof(dyn)},
-		{.path = "/bin/dflt", .data = dflt, .size = sizeof(dflt)},
-		{.path = "/bin/stat", .data = stat, .size = sizeof(stat)},
-		{.path = "/lib/ld-real.so", .data = ld, .size = sizeof(ld)},
-		{.path = "/lib/ld-bad.so", .data = k_elf, .size = sizeof(k_elf)},
+		{"/bin/dyn", dyn, sizeof(dyn), LXP_S_IFREG | 0755u},
+		{"/bin/dflt", dflt, sizeof(dflt), LXP_S_IFREG | 0755u},
+		{"/bin/stat", stat, sizeof(stat), LXP_S_IFREG | 0755u},
+		{"/lib/ld-real.so", ld, sizeof(ld), LXP_S_IFREG | 0755u},
+		{"/lib/ld-bad.so", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u},
 		{.path = "/lib", .mode = LXP_S_IFDIR},
 		{.path = "/lib/ld-x.so", .mode = LXP_S_IFDIR},
 		{.path = "/lib/unused", .data = to_bad, .size = 9, .mode = LXP_S_IFLNK},
 		{.path = "/lib/unused", .data = to_real, .size = 10, .mode = LXP_S_IFLNK},
 		{.path = "/lib/unused", .data = to_loop, .size = 4, .mode = LXP_S_IFLNK},
 		{.path = "/lib/loop", .data = to_ldx, .size = 7, .mode = LXP_S_IFLNK},
-		{.path = "/bin/script", .data = script, .size = sizeof(script) - 1},
+		{"/bin/script", script, sizeof(script) - 1, LXP_S_IFREG | 0755u},
 	};
 	lxp_arena_t arena;
 	lxp_proc_t p;
@@ -1727,6 +1733,11 @@ static void test_lnx_exec_checks_interpreter(void **state)
 	/* Naming no interpreter means the default one, which is missing too. */
 	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dflt_path, vec, 0, 0, 0, 0), -LXP_ENOENT);
 	/* A #! script is checked against the program it runs. */
+	fs[0].mode = LXP_S_IFREG | 0644u;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t) "/bin/script", vec, 0, 0,
+				     0, 0),
+			 -LXP_EACCES);
+	fs[0].mode = LXP_S_IFREG | 0755u;
 	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t) "/bin/script", vec, 0, 0,
 				     0, 0),
 			 -LXP_ENOENT);
@@ -1742,6 +1753,9 @@ static void test_lnx_exec_checks_interpreter(void **state)
 	/* Symlinks to a loadable interpreter, as on target. */
 	fs[7].path = "/lib/unused";
 	fs[8].path = "/lib/ld-x.so";
+	fs[3].mode = LXP_S_IFREG | 0644u;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_EACCES);
+	fs[3].mode = LXP_S_IFREG | 0010u;
 	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), 0);
 	assert_int_equal(lxp_intent_complete(&p, LXP_INTENT_EXEC), 0);
 	fs[8].path = "/lib/ld-uClibc.so.0";

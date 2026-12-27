@@ -94,7 +94,7 @@ static const lxp_file_t k_rootfs[] = {
 	{"/etc/hostname", k_host, sizeof(k_host) - 1, 0},	     /* idx 3 -> ino 4 */
 	{"/etc/self", (const uint8_t *)"/etc/motd", 9, LXP_S_IFLNK}, /* symlink -> /etc/motd */
 	{"/bin", NULL, 0, LXP_S_IFDIR},
-	{"/bin/sh", k_elf, sizeof(k_elf), 0},
+	{"/bin/sh", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u},
 	{"/tmp", NULL, 0, LXP_S_IFDIR},
 };
 #define K_ROOTFS_N ((int)(sizeof(k_rootfs) / sizeof(k_rootfs[0])))
