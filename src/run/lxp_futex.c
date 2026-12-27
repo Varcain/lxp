@@ -13,6 +13,7 @@
 #include "lxp_run_internal.h"
 #include "run/lxp_coordinator.h"
 #include "run/lxp_runtime_store.h"
+#include "sys/lxp_sys.h"
 
 /* futex(2): a uaddr-keyed wait/wake. FUTEX_WAIT parks the caller when *uaddr still equals
  * the expected value (else -EAGAIN), even with no other thread to wake it, as on Linux: a
@@ -34,8 +35,8 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 
 	if (op == 0 || op == 9) { /* FUTEX_WAIT / FUTEX_WAIT_BITSET */
 		/* Optional timeout (arg4), read and checked first as on Linux: FUTEX_WAIT is
-		 * relative, FUTEX_WAIT_BITSET absolute (against our monotonic clock; a
-		 * CLOCK_REALTIME absolute is approximated). Without it the wait is infinite. */
+		 * relative, FUTEX_WAIT_BITSET absolute on monotonic or CLOCK_REALTIME.
+		 * Without it the wait is infinite. */
 		uintptr_t utimeout = (uintptr_t)f->r[3];
 		int64_t sec = 0, nsec = 0;
 		if (utimeout) {
@@ -75,9 +76,14 @@ void lxp_futex(struct lxp_frame *f, lxp_proc_t *proc, int is_time64)
 		uint64_t deadline = 0;
 		if (utimeout) {
 			uint64_t now = 0;
-			lxp_time_us(&now);
-			uint64_t ts_us = (uint64_t)sec * 1000000ull + (uint64_t)nsec / 1000ull;
-			deadline = (op == 0) ? now + ts_us : ts_us;
+			if (f->r[1] & 256u) { /* CLOCK_REALTIME */
+				deadline = lxp_absolute_deadline_us(0, (int64_t[2]){sec, nsec});
+			} else {
+				lxp_time_us(&now);
+				uint64_t ts_us =
+					(uint64_t)sec * 1000000ull + (uint64_t)nsec / 1000ull;
+				deadline = (op == 0) ? now + ts_us : ts_us;
+			}
 			if (deadline <= now) {
 				f->r[0] = (uint32_t)-LXP_ETIMEDOUT;
 				return;

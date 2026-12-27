@@ -16,6 +16,7 @@
 #include "lxp_run_internal.h"
 #include "lxp_syscall.h"
 #include "signal/lxp_signal_policy.h"
+#include "sys/lxp_sys.h"
 #include "../framework/lxp_coord_fixture.h"
 #include "../framework/lxp_lowbuf.h"
 #include "../framework/lxp_mock_engine.h"
@@ -167,6 +168,61 @@ static void test_futex_wait_alone_without_parking(void **state)
 	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
 }
 
+static void test_futex_realtime_expired(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	int32_t *ts = (int32_t *)(m + 4);
+	assert_int_equal(lxp_sys_clock_gettime(p, (long[6]){0, (long)ts}), 0);
+	assert_int_equal(futex_wait(p, 9 | 256, m, ts, 0), -LXP_EAGAIN);
+	m[0] = 5;
+	assert_int_equal(futex_wait(p, 9 | 256, m, ts, 0), -LXP_ETIMEDOUT);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+}
+
+static void test_futex_realtime_deadline(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	m[0] = 5;
+	const long saved[6] = {0, (long)(m + 8)};
+	assert_int_equal(lxp_sys_clock_gettime64(p, saved), 0);
+	int64_t *ts = (int64_t *)(m + 4);
+	ts[0] = 100;
+	ts[1] = 950000000;
+	assert_int_equal(lxp_sys_clock_settime64(p, (long[6]){0, (long)ts}), 0);
+	ts[0] = 101;
+	ts[1] = 50000001; /* 100 ms + 1 ns ahead, rounded up to 100001 us */
+	long result = futex_wait(p, 9 | 256, m, ts, 1);
+	assert_int_equal(lxp_sys_clock_settime64(p, saved), 0);
+	assert_int_equal(result, 1);
+	assert_int_equal(p->wait.data.futex.deadline_us, 100002);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	assert_false(lxp_scan_blocked(100001).progress);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_true(lxp_scan_blocked(100002).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, -LXP_ETIMEDOUT);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+}
+
+static void test_futex_realtime_saturates(void **state)
+{
+	(void)state;
+	g_lxp_rt.cfg = &g_mock_cfg;
+	lxp_proc_t *p;
+	uint32_t *m = futex_guest(&p);
+	m[0] = 5;
+	int64_t *ts = (int64_t *)(m + 4);
+	ts[0] = INT64_C(1) << 58; /* wraps to zero if converted directly to us */
+	assert_int_equal(futex_wait(p, 9 | 256, m, ts, 1), 1);
+	assert_int_equal(p->wait.data.futex.deadline_us, INT64_MAX);
+}
+
 /* A single-threaded timed wait parks until its deadline and then returns -ETIMEDOUT
  * (rather than -EAGAIN at once, which made a timed semaphore wait spin). */
 static void test_futex_timed_wait_alone_times_out(void **state)
@@ -304,6 +360,9 @@ int test_coord_futex_run(void)
 		cmocka_unit_test_setup(test_futex_wake_marks_waiters, reset_state),
 		cmocka_unit_test_setup(test_futex_unsupported_ops_enosys, reset_state),
 		cmocka_unit_test_setup(test_futex_wait_alone_without_parking, reset_state),
+		cmocka_unit_test_setup(test_futex_realtime_expired, reset_state),
+		cmocka_unit_test_setup(test_futex_realtime_deadline, reset_state),
+		cmocka_unit_test_setup(test_futex_realtime_saturates, reset_state),
 		cmocka_unit_test_setup(test_futex_timed_wait_alone_times_out, reset_state),
 		cmocka_unit_test_setup(test_futex_untimed_wait_alone_parks, reset_state),
 		cmocka_unit_test_setup(test_futex_time64_ignores_nsec_padding, reset_state),

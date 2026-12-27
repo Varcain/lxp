@@ -67,7 +67,23 @@ uint64_t lxp_relative_deadline_us(const int64_t ts[2])
 	return deadline;
 }
 
-/* Convert an absolute target once, then park on the coordinator's uptime clock. */
+/* Sample a supported clock once. Zero means the target has already been reached. */
+uint64_t lxp_absolute_deadline_us(int clockid, const int64_t ts[2])
+{
+	uint64_t sec;
+	uint32_t nsec;
+	if (now_sec_nsec(clockid, &sec, &nsec) != 0)
+		return 0;
+	int64_t remaining[2] = {ts[0] - (int64_t)sec, ts[1] - nsec};
+	if (remaining[1] < 0) {
+		remaining[0]--;
+		remaining[1] += LXP_NS_PER_SEC;
+	}
+	if (remaining[0] < 0 || (remaining[0] == 0 && remaining[1] == 0))
+		return 0;
+	return lxp_relative_deadline_us(remaining);
+}
+
 static long sleep_for(lxp_proc_t *proc, int clockid, int flags, uintptr_t reqp, int time64)
 {
 	if (clockid == -6) /* uClibc encodes CLOCK_PROCESS_CPUTIME_ID this way */
@@ -93,23 +109,18 @@ static long sleep_for(lxp_proc_t *proc, int clockid, int flags, uintptr_t reqp, 
 	if (clockid == 8 || clockid == 9) /* no RTC for alarm clocks */
 		return -LXP_EOPNOTSUPP;
 
+	uint64_t deadline;
 	if (flags & 1) { /* TIMER_ABSTIME */
-		uint64_t sec;
-		uint32_t nsec;
-		(void)now_sec_nsec(clockid, &sec, &nsec);
-		ts[0] -= (int64_t)sec;
-		ts[1] -= nsec;
-		if (ts[1] < 0) {
-			ts[0]--;
-			ts[1] += LXP_NS_PER_SEC;
-		}
-		if (ts[0] < 0 || (ts[0] == 0 && ts[1] == 0))
+		deadline = lxp_absolute_deadline_us(clockid, ts);
+		if (!deadline)
 			return 0;
+	} else {
+		deadline = lxp_relative_deadline_us(ts);
 	}
 
 	lxp_wait_t wait = {
 		.kind = LXP_WAIT_TIMER,
-		.data.timer.deadline_us = lxp_relative_deadline_us(ts),
+		.data.timer.deadline_us = deadline,
 	};
 	return lxp_wait_park(proc, &wait);
 }
