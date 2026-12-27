@@ -3533,6 +3533,59 @@ static void test_exec_reports_a_full_class(void **state)
 	assert_int_equal(g_no_slot_calls, 1);
 }
 
+static void check_exec_name(int idx, const char *path, const char *arg0, const char *want)
+{
+	static uint8_t image[128];
+	build_coord_fdpic(image);
+	static const lxp_file_t rootfs[] = {
+		{.path = "/bin/busybox", .data = image, .size = sizeof(image), .mode = 0100755},
+		{.path = "/bin/other", .data = image, .size = sizeof(image), .mode = 0100755},
+	};
+	lxp_run_config_t cfg = {.rootfs = rootfs, .rootfs_count = 2};
+	reset_state(NULL);
+	g_lxp_rt.cfg = &cfg;
+	make_clone_parent(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	lxp_proc_set_rootfs(p, rootfs, 2);
+	lxp_proc_bind_exec_capture(p, &g_mock_exec_captures[0]);
+	p->exec_file_idx = idx;
+	char *mem = (char *)g_mock_regions[0];
+	strcpy(mem, path);
+	char **argv = (char **)(void *)(mem + 64);
+	argv[0] = strcpy(mem + 32, arg0);
+	argv[1] = NULL;
+	assert_int_equal(lxp_syscall(p, LXP_NR_execve, (long)(uintptr_t)mem, (long)(uintptr_t)argv,
+				     0, 0, 0, 0),
+			 0);
+	(void)lxp_handle_primary_event(0, LXP_EV_EXEC, NULL);
+	assert_int_equal(g_mock.launch_calls, 1);
+	assert_true(p->alive);
+	assert_int_equal(p->exec_file_idx, idx);
+	/* With no environment the sole argv string ends at the top of the guest stack. */
+	assert_string_equal((const char *)p->mm->region_hi - strlen(arg0) - 1, arg0);
+	assert_string_equal(p->comm, want);
+	char buf[32];
+	size_t n = strlen(want) + 1;
+	assert_int_equal(lxp_proc_gen("/proc/1/cmdline", p, buf, sizeof(buf)), n);
+	assert_memory_equal(buf, want, n);
+	assert_int_equal(lxp_proc_gen("/proc/1/comm", p, buf, sizeof(buf)), n);
+	assert_memory_equal(buf, want, n - 1);
+	assert_int_equal(buf[n - 1], '\n');
+}
+
+static void test_busybox_reexec_name(void **state)
+{
+	(void)state;
+	check_exec_name(1, "/proc/self/exe", "\xe8ttpd", "\xe8ttpd");
+	check_exec_name(0, "/bin/busybox", "\xe8ttpd", "\xe8ttpd");
+	check_exec_name(0, "/proc/self/exe", "httpd", "httpd");
+	check_exec_name(0, "/proc/self/exe", "\xafusr/\xc3\xa9", "\xc3\xa9");
+	check_exec_name(0, "/proc/self/exe", "\xe8ttpd", "httpd");
+	check_exec_name(0, "/proc/self/exe", "\xadlong-applet-name", "long-applet-nam");
+	check_exec_name(0, "/proc/self/exe", "\xadhttpd", "httpd");
+	check_exec_name(0, "/proc/self/exe", "\xafhttpd", "httpd");
+}
+
 /* As on Linux, an exec refused before its commit leaves the caller's close-on-exec fds,
  * shared fd table and /proc/self/exe alone; a commit closes those fds in a private table. */
 static void test_refused_exec_keeps_the_caller_intact(void **state)
@@ -3872,6 +3925,7 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_shared_cpu_usage, reset_state),
 		cmocka_unit_test_setup(test_exit_updates_snapshot_after_abort_succeeds,
 				       reset_state),
+		cmocka_unit_test(test_busybox_reexec_name),
 		cmocka_unit_test_setup(test_refused_exec_keeps_the_caller_intact, reset_state),
 		cmocka_unit_test_setup(test_exec_single_pool_size_takes_first_free_region,
 				       reset_state),

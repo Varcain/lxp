@@ -306,6 +306,7 @@ void lxp_handle_exec(int slot)
 	if (lxp_coordinator_park_slot(slot) != LXP_OK)
 		return;
 	int image_index = proc->intent.data.exec.file_idx;
+	uint8_t busybox_reexec = proc->intent.data.exec.busybox_reexec;
 	(void)lxp_intent_complete(proc, LXP_INTENT_EXEC);
 	lxp_exec_capture_t *capture = proc->exec_capture;
 	if (!capture) {
@@ -351,6 +352,7 @@ void lxp_handle_exec(int slot)
 
 	lxp_image_txn_init(&tx.image, slot, tx.region, tx.new_ref);
 	tx.image_initialized = 1;
+	tx.image.busybox_reexec = busybox_reexec;
 	rc = lxp_image_txn_prepare(&tx.image, image, image_size, tx.pid, tx.ppid, argc,
 			       scratch->argv, scratch->envp, remote_exec);
 	if (rc == LXP_OK && lxp_lifecycle_failpoint_hit(LXP_FAIL_EXEC_IMAGE_PREPARED))

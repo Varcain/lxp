@@ -131,16 +131,21 @@ int lxp_image_txn_prepare(struct image_txn *tx, const uint8_t *data, size_t len,
 
 	/* comm is argv[0]'s basename, without a login-shell leading dash. */
 	const char *arg0 = (argc > 0 && argv && argv[0]) ? argv[0] : "?";
-	if (arg0[0] == '-')
-		arg0++;
-	const char *base = arg0;
-	for (const char *scan = arg0; *scan; scan++)
+	/* Decode the NOMMU BusyBox marker before dropping a dash or slash.
+	 * The guest needs the original byte on its startup stack. */
+	char first = arg0[0];
+	if (tx->busybox_reexec)
+		first &= 0x7f;
+	const char *base = (first == '-' || first == '/') ? arg0 + 1 : arg0;
+	for (const char *scan = base; *scan; scan++)
 		if (*scan == '/')
 			base = scan + 1;
 	size_t comm_len = strlen(base);
 	if (comm_len >= sizeof(tx->proc.comm))
 		comm_len = sizeof(tx->proc.comm) - 1;
 	memcpy(tx->proc.comm, base, comm_len);
+	if (base == arg0)
+		tx->proc.comm[0] = first;
 	tx->proc.comm[comm_len] = '\0';
 
 	lxp_proc_set_rootfs(&tx->proc, cfg->rootfs, cfg->rootfs_count);

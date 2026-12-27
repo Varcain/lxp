@@ -20,6 +20,7 @@ struct image_txn {
 	lxp_region_ref_t region;
 	lxp_guest_launch_t launch;
 	int slot;
+	uint8_t busybox_reexec;
 	uint8_t prepared;
 	uint8_t executable_published;
 	uint8_t published;

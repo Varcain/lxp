@@ -223,6 +223,7 @@ typedef struct lxp_intent {
 		} fork;
 		struct {
 			int file_idx; /* the program to run: a rootfs index or LXP_EXEC_STAGED */
+			uint8_t busybox_reexec;
 		} exec;
 		struct {
 			uint8_t group;

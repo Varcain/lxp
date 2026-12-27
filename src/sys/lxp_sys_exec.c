@@ -206,6 +206,7 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 	const uint8_t *image;
 	size_t image_size;
 	int idx;
+	uint8_t busybox_reexec = 0;
 	if (strcmp(execabs, "/proc/self/exe") == 0) {
 		/* BusyBox re-execs its own image via execv("/proc/self/exe", argv) on NOMMU
 		 * — httpd (and any vfork+re-exec server) does this per connection. Re-run the
@@ -216,6 +217,7 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 			return -LXP_ENOENT;
 		image = p->fs[idx].data;
 		image_size = p->fs[idx].size;
+		busybox_reexec = p->fs[idx].path && strcmp(p->fs[idx].path, "/bin/busybox") == 0;
 	} else {
 		/* The argv (argv[0] = "echo") is kept when the path is a symlink to busybox,
 		 * so busybox runs that applet. */
@@ -277,6 +279,7 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 	/* The coordinator may still refuse; fds and exec_file_idx change at its commit. */
 	cap->argc = argc;
 	lxp_intent_t intent = {.kind = LXP_INTENT_EXEC, .data.exec.file_idx = idx};
+	intent.data.exec.busybox_reexec = busybox_reexec;
 	if (lxp_intent_begin(p, &intent) != 0)
 		return -LXP_EAGAIN;
 	return 0;
