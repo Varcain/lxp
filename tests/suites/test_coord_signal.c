@@ -1672,6 +1672,32 @@ static void test_pause_waits_for_a_caught_signal(void **state)
 
 #define RESTART_SIG 32 /* LinuxThreads' restart signal, __SIGRTMIN */
 
+/* An ignored signal and a dropped stop must not let an expired timer beat a handler. */
+static void test_pending_handler_precedes_timer_expiry(void **state)
+{
+	(void)state;
+	lxp_proc_t *init;
+	lxp_proc_t *proc = orphaned_group(&init);
+	lxp_wait_t wait = {.kind = LXP_WAIT_TIMER, .data.timer.deadline_us = 1000};
+	assert_int_equal(lxp_wait_begin(proc, &wait), LXP_OK);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	proc->sighand->handler[RESTART_SIG] = 0x1234u;
+	proc->sighand->restorer = 0x5678u;
+	proc->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
+	lxp_signal_latch(proc, LXP_SIGUSR1);
+	lxp_signal_latch(proc, LXP_SIGCHLD);
+	lxp_signal_latch(proc, LXP_SIGTSTP);
+	lxp_signal_latch(proc, RESTART_SIG);
+	lxp_signal_latch(proc, 64);
+
+	assert_true(lxp_scan_blocked(1000).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, RESTART_SIG);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, -LXP_EINTR);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGUSR1) | lxp_sig_bit(64));
+}
+
 /* Running slot 0 with a handler for @p sig. */
 static lxp_proc_t *catching_task(int sig)
 {
@@ -1901,8 +1927,7 @@ static void test_poll_mask_exposes_pending_signal(void **state)
 				assert_int_equal(g_mock.resume_r0, 1);
 				assert_int_equal(p->pending_sigs, old);
 			} else {
-				for (int i = 0; i < 2 && !g_mock.resume_calls; i++)
-					(void)lxp_scan_blocked(UINT64_MAX);
+				assert_true(lxp_scan_blocked(UINT64_MAX).progress);
 				assert_int_equal(g_mock.resume_r0, RESTART_SIG);
 				assert_int_equal(p->sig_blocked, a->mask |
 									 lxp_sig_bit(RESTART_SIG) |
@@ -1994,8 +2019,7 @@ static void sigsuspend_with_pending(lxp_proc_t *proc, int sig, uint64_t blocked)
  * restores @p blocked. */
 static void assert_sigsuspend_handler(lxp_proc_t *proc, int sig, uint64_t blocked)
 {
-	for (int i = 0; i < 2 && g_mock.resume_calls == 0; i++)
-		(void)lxp_scan_blocked(1);
+	assert_true(lxp_scan_blocked(1).progress);
 	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, sig);
@@ -2332,6 +2356,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_at_boundary, reset_state),
 		cmocka_unit_test_setup(test_orphaned_group_ignores_stop_in_wait, reset_state),
 		cmocka_unit_test_setup(test_pause_waits_for_a_caught_signal, reset_state),
+		cmocka_unit_test_setup(test_pending_handler_precedes_timer_expiry, reset_state),
 		cmocka_unit_test_setup(test_action_mask_during_nested_delivery, reset_state),
 		cmocka_unit_test_setup(test_console_interrupt_at_entry, reset_state),
 		cmocka_unit_test_setup(test_console_interrupt_while_parked, reset_state),

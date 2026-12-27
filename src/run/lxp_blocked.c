@@ -281,22 +281,31 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 
 static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_blocked_scan *scan)
 {
-	int sig = !lxp_slot_runnable_load(slot) ? lxp_pending_deliverable(proc) : 0;
-	if (sig && lxp_sig_stops_proc(proc, sig)) {
-		proc->pending_sigs &= ~lxp_sig_bit(sig);
-		if (lxp_stop_discarded(proc, sig))
-			return 0; /* dropped like an ignored signal: the wait goes on */
-		proc->stopped = 1;
-		proc->continued = 0;
-		proc->stop_kind = LXP_STOP_PARKED;
-		proc->stop_sig = (uint8_t)sig;
-		proc->stop_r0 = 0;
-		lxp_notify_parent_stopped(proc->group->ppid, proc->pid, sig, proc->group->adopted,
-					  proc->group->exit_signal != LXP_SIGCHLD);
-		scan->progress = 1;
-		return 1;
-	}
-	if (sig && proc->wait.kind != LXP_WAIT_NONE) {
+	/* Each discard clears a bit. Reach the first actionable signal before retrying the wait. */
+	while (!lxp_slot_runnable_load(slot)) {
+		int sig = lxp_pending_deliverable(proc);
+		if (!sig)
+			return 0;
+		if (lxp_sig_stops_proc(proc, sig)) {
+			proc->pending_sigs &= ~lxp_sig_bit(sig);
+			if (lxp_stop_discarded(proc, sig)) {
+				if (proc->wait.kind == LXP_WAIT_NONE)
+					return 0;
+				continue;
+			}
+			proc->stopped = 1;
+			proc->continued = 0;
+			proc->stop_kind = LXP_STOP_PARKED;
+			proc->stop_sig = (uint8_t)sig;
+			proc->stop_r0 = 0;
+			lxp_notify_parent_stopped(proc->group->ppid, proc->pid, sig,
+						  proc->group->adopted,
+						  proc->group->exit_signal != LXP_SIGCHLD);
+			scan->progress = 1;
+			return 1;
+		}
+		if (proc->wait.kind == LXP_WAIT_NONE)
+			return 0;
 		if (lxp_blocked_defer_stateful_signal(proc, sig)) {
 			/* A held handler must not hide a fatal signal. */
 			sig = lxp_blocked_pending_fatal(proc);
@@ -304,12 +313,13 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 				return 0;
 		}
 		proc->pending_sigs &= ~lxp_sig_bit(sig);
-		if (!lxp_sig_swallowed(proc, sig)) {
-			long ret = lxp_blocked_interrupted_result(proc->wait.kind);
-			lxp_blocked_interrupt_wait(proc);
-			lxp_deliver_signal_parked(slot, proc, sig, ret);
-			scan->progress = 1;
-		}
+		if (lxp_sig_swallowed(proc, sig))
+			continue;
+		long ret = lxp_blocked_interrupted_result(proc->wait.kind);
+		lxp_blocked_interrupt_wait(proc);
+		lxp_deliver_signal_parked(slot, proc, sig, ret);
+		scan->progress = 1;
+		return 0;
 	}
 	return 0;
 }
@@ -456,7 +466,7 @@ static void lxp_blocked_retry_poll(int slot, lxp_proc_t *proc, struct lxp_blocke
 {
 	if (proc->wait.kind != LXP_WAIT_POLL || lxp_slot_runnable_load(slot))
 		return;
-	/* An ignored signal may have preceded another unblocked by the wait.
+	/* A signal may arrive between the signal scan and an evented retry.
 	 * Give it a scan before an expired poll can restore the old mask. */
 	if (proc->sigsuspend_active && lxp_pending_deliverable(proc)) {
 		scan->progress = 1;
