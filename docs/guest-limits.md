@@ -57,6 +57,13 @@ and renames. An open descriptor retains them after unlink. The read-only
 rootfs still reports UID and GID zero. Guest IDs do not enforce filesystem
 access or provide cross-user isolation.
 
+Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
+IDs (the effective IDs again), plus supplementary groups. Path stat reports
+the task's current effective UID and GID for its directory and files.
+Open descriptors retain their original owners and generated contents even
+after credential changes or task exit. Native threads and synthetic entries
+report root ownership.
+
 ## Why can a launch fail with free RAM?
 
 LXP preallocates `LXP_NSLOT` task slots and `LXP_NREG` program regions.

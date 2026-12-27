@@ -7,10 +7,9 @@
  *
  * Unified process/CPU snapshot for the Linux personality's synthetic /proc
  * (ps/top). The run-loop thread builds it each refresh from the live Linux slots
- * plus the host's @c lxp_os_ops_t.services.thread_list snapshot; the
- * /proc generator (svc-handler context) only READS it via the accessors. Holding
- * the table here (rather than reaching into the run loop) keeps the engine-agnostic
- * syscall layer free of run-loop symbols, so the host syscall tests link cleanly.
+ * plus the host's @c lxp_os_ops_t.services.thread_list snapshot. Procfs reads
+ * these rows via the accessors and borrows live guest credentials separately
+ * while the coordinator handles the path or open request.
  */
 
 #ifndef LXP_STATS_H

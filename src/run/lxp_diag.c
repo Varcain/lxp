@@ -36,6 +36,16 @@ static int diag_native_census_current(void)
 	       g_lxp_rt.diag.native_epoch == g_lxp_rt.diag.lifecycle_epoch;
 }
 
+const struct lxp_thread_group *lxp_task_group(int tid)
+{
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		const lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
+		if (p->alive && p->pid == tid)
+			return p->group;
+	}
+	return NULL;
+}
+
 static int add_guest_rows(void)
 {
 	int overflow = 0;

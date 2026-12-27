@@ -14,6 +14,8 @@
 
 #include <cmocka.h>
 
+#include "fs/lxp_mount.h"
+#include "fs/lxp_vfs.h"
 #include "lxp_internal.h"
 #include "lxp_run_internal.h"
 #include "lxp_stats.h"
@@ -492,6 +494,38 @@ static void test_proc_groups_before_refresh(void **state)
 	check_proc_text(p, "/proc/1/stat", ") S 0 1 ");
 }
 
+static void test_proc_task_identity(void **state)
+{
+	(void)state;
+	lxp_stats_reset();
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *reader = &g_lxp_rt.slots[1].proc;
+	reader->group->uid.effective = 41;
+	check_proc_text(reader, "/proc/1/status",
+			"Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t\n");
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *target = &g_lxp_rt.slots[0].proc;
+	target->group->uid = (struct lxp_ids){10, 11, 12};
+	target->group->gid = (struct lxp_ids){20, 21, 22};
+	check_proc_text(reader, "/proc/1/status", "Uid:\t10\t11\t12\t11\n");
+	target->pid = 42;
+	lxp_diag_refresh();
+	target->group->uid.effective = 13;
+	check_proc_text(reader, "/proc/42/status", "Uid:\t10\t13\t12\t13\nGid:\t20\t21\t22\t21\n");
+	struct lxp_stat st;
+	assert_int_equal(lxp_procfs_mount_ops.stat(reader, "/proc/42", 1, &st), 0);
+	assert_int_equal(st.uid, 13);
+	assert_int_equal(st.gid, 21);
+	int fd = lxp_procfs_open(reader, "/proc/42", 0);
+	assert_true(fd >= 0);
+	target->alive = 0;
+	lxp_diag_refresh();
+	assert_int_equal(lxp_procfs_fops.fstat(reader, lxp_fd_description(reader, fd), &st), 0);
+	assert_int_equal(st.uid, 13);
+	assert_int_equal(st.gid, 21);
+	assert_int_equal(lxp_fd_close(reader, fd), 0);
+}
+
 static void test_refresh_records_process_group(void **state)
 {
 	(void)state;
@@ -569,6 +603,7 @@ static void test_refresh_records_process_memory(void **state)
 	assert_true(r > 0);
 	out[r] = '\0';
 	assert_non_null(strstr(out, "Name:\tkthread\n"));
+	assert_non_null(strstr(out, "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t\n"));
 	assert_null(strstr(out, "VmSize"));
 }
 
@@ -601,6 +636,7 @@ int test_coord_diag_run(void)
 		cmocka_unit_test_setup(test_proc_mounts_without_provider, reset_state),
 		cmocka_unit_test_setup(test_proc_partitions_without_block, reset_state),
 		cmocka_unit_test_setup(test_proc_groups_before_refresh, reset_state),
+		cmocka_unit_test_setup(test_proc_task_identity, reset_state),
 		cmocka_unit_test_setup(test_refresh_records_process_group, reset_state),
 		cmocka_unit_test_setup(test_refresh_records_stopped_task, reset_state),
 		cmocka_unit_test_setup(test_refresh_records_process_memory, reset_state),

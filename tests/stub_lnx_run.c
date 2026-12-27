@@ -193,6 +193,12 @@ int lxp_signal_process_group(int pgid, int sig)
 	return 1;
 }
 
+const struct lxp_thread_group *lxp_task_group(int tid)
+{
+	(void)tid;
+	return NULL;
+}
+
 int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid)
 {
 	(void)parent;

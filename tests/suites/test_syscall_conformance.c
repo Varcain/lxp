@@ -688,6 +688,49 @@ static void check_owner(lxp_stat_view_t st, uint32_t uid, uint32_t gid)
 	assert_int_equal(st.gid, gid);
 }
 
+static void test_conf_proc_owner(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	uint8_t *buf = lxp_conf_alloc(fx, 512);
+	long out = (long)(uintptr_t)buf;
+	long self = (long)(uintptr_t)lxp_conf_str(fx, "/proc/self");
+	long status = (long)(uintptr_t)lxp_conf_str(fx, "/proc/self/status");
+	const uint32_t uid = 4294967294u, gid = 3000000000u;
+	p.group->uid = (struct lxp_ids){11, uid, 13};
+	p.group->gid = (struct lxp_ids){21, gid, 23};
+	p.group->ngroups = 4;
+	memcpy(p.group->groups, (uint32_t[]){7, 22, 22, gid}, sizeof(p.group->groups));
+	assert_int_equal(SC(&p, LXP_NR_lstat64, self, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), 0, 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, self, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
+	long fd = SC(&p, LXP_NR_open, status, 0, 0, 0, 0, 0);
+	assert_true(fd >= 3);
+	p.group->uid.effective = 31;
+	p.group->gid.effective = 32;
+	assert_int_equal(SC(&p, LXP_NR_statx, LXP_AT_FDCWD, status, 0, 0, out, 0), 0);
+	check_owner(lxp_view_statx(buf), 31, 32);
+	long n = SC(&p, LXP_NR_read, fd, out, 511, 0, 0, 0);
+	assert_true(n > 0);
+	buf[n] = 0;
+	assert_non_null(strstr((char *)buf, "Uid:\t11\t4294967294\t13\t4294967294\n"
+					    "Gid:\t21\t3000000000\t23\t3000000000\n"
+					    "Groups:\t7 22 22 3000000000\n"));
+	lxp_stat_view_t k, x;
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	check_owner(k, uid, gid);
+	check_owner(x, uid, gid);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	long version = (long)(uintptr_t)lxp_conf_str(fx, "/proc/version");
+	fd = SC(&p, LXP_NR_open, version, 0, 0, 0, 0, 0);
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	check_owner(k, 0, 0);
+	check_owner(x, 0, 0);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_conf_tmpfs_owner(void **state)
 {
 	(void)state;
@@ -2476,6 +2519,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_access_mode),
 		cmocka_unit_test(test_conf_fcntl_locks),
 		cmocka_unit_test(test_conf_stat_kinds),
+		cmocka_unit_test(test_conf_proc_owner),
 		cmocka_unit_test(test_conf_tmpfs_owner),
 		cmocka_unit_test(test_conf_select_console),
 		cmocka_unit_test(test_conf_select_console_masked),

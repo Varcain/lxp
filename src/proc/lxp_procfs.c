@@ -150,6 +150,34 @@ uint32_t lxp_proc_mode(const char *abs, const lxp_proc_t *p)
 	return 0;
 }
 
+static const lxp_thread_group_t *proc_group(const lxp_proc_t *p, int pid)
+{
+	if (pid <= 0)
+		return NULL;
+	return pid == p->pid ? p->group : lxp_task_group(pid);
+}
+
+static const lxp_thread_group_t *path_group(const lxp_proc_t *p, const char *path)
+{
+	const char *file;
+	return proc_group(p, lxp_proc_pid(path, p, &file));
+}
+
+static void status_ids(lxp_text_t *text, const struct lxp_ids *ids)
+{
+	if (!ids) {
+		lxp_text_puts(text, "0\t0\t0\t0");
+		return;
+	}
+	lxp_text_u64(text, ids->real);
+	lxp_text_putc(text, '\t');
+	lxp_text_u64(text, ids->effective);
+	lxp_text_putc(text, '\t');
+	lxp_text_u64(text, ids->saved);
+	lxp_text_putc(text, '\t');
+	lxp_text_u64(text, ids->effective);
+}
+
 /* Generate the content of a /proc FILE into buf[cap]; returns length, or -1. */
 long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 {
@@ -246,6 +274,17 @@ long lxp_proc_gen(const char *abs, const lxp_proc_t *p, char *buf, size_t cap)
 			lxp_text_u64(&text, (uint64_t)pid);
 			lxp_text_puts(&text, "\nPPid:\t");
 			lxp_text_u64(&text, (uint64_t)ppid);
+			const lxp_thread_group_t *group = proc_group(p, pid);
+			lxp_text_puts(&text, "\nUid:\t");
+			status_ids(&text, group ? &group->uid : NULL);
+			lxp_text_puts(&text, "\nGid:\t");
+			status_ids(&text, group ? &group->gid : NULL);
+			lxp_text_puts(&text, "\nGroups:\t");
+			for (uint32_t i = 0; group && i < group->ngroups; i++) {
+				if (i)
+					lxp_text_putc(&text, ' ');
+				lxp_text_u64(&text, group->groups[i]);
+			}
 			lxp_text_puts(&text, "\nNice:\t");
 			lxp_text_s64(&text, nice);
 			lxp_text_puts(&text, "\n");
@@ -488,6 +527,7 @@ uint32_t lxp_procfs_child_inode(const char *dir, const char *name)
 #define LXP_NPROCF 12
 #define LXP_PROCBUF 1024
 #define LXP_PROCPATH 64 /* /proc paths are short ("/proc/<pid>/status"); not LXP_PATH_MAX */
+LXP_STATIC_ASSERT(LXP_PROCBUF <= UINT16_MAX, "proc content length must fit");
 struct proc_listing {
 	int count;
 	int pids[LXP_MAX_PENT + 2]; /* room for init and self before the first refresh */
@@ -499,9 +539,9 @@ static struct {
 		char buf[LXP_PROCBUF];
 		struct proc_listing listing;
 	};
-	size_t len;
-	int is_dir;
-	int used;
+	uint32_t uid, gid;
+	uint16_t len;
+	uint8_t is_dir, used;
 } g_procf[LXP_NPROCF];
 
 void lxp_procfs_runtime_reset(void)
@@ -526,8 +566,11 @@ long lxp_procfs_open(lxp_proc_t *p, const char *abs, int flags)
 		if (dir)
 			g_procf[i].listing.count = 0;
 		strcpy(g_procf[i].path, abs);
-		g_procf[i].len = (size_t)n;
-		g_procf[i].is_dir = dir;
+		const lxp_thread_group_t *group = path_group(p, abs);
+		g_procf[i].uid = group ? group->uid.effective : 0;
+		g_procf[i].gid = group ? group->gid.effective : 0;
+		g_procf[i].len = (uint16_t)n;
+		g_procf[i].is_dir = (uint8_t)dir;
 		g_procf[i].used = 1;
 		int fd = lxp_fd_install(p, LXP_FD_PROC, i, flags);
 		if (fd < 0)
@@ -602,6 +645,8 @@ static long fop_fstat_proc(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 	lxp_stat_init(st, lxp_procfs_inode(g_procf[s->file_idx].path),
 		      g_procf[s->file_idx].is_dir ? (LXP_S_IFDIR | 0555u) : (LXP_S_IFREG | 0444u),
 		      g_procf[s->file_idx].len);
+	st->uid = g_procf[s->file_idx].uid;
+	st->gid = g_procf[s->file_idx].gid;
 	st->dev_minor = LXP_PROC_DEV_MINOR;
 	return 0;
 }
@@ -652,6 +697,13 @@ static long procfs_mount_stat(lxp_proc_t *p, const char *path, int follow, struc
 	if (follow && (mode & LXP_S_IFMT) == LXP_S_IFLNK) /* /proc/self: the caller's pid dir */
 		mode = LXP_S_IFDIR | 0555u;
 	lxp_stat_init(st, lxp_procfs_inode(path), mode, 0);
+	if ((mode & LXP_S_IFMT) != LXP_S_IFLNK) {
+		const lxp_thread_group_t *group = path_group(p, path);
+		if (group) {
+			st->uid = group->uid.effective;
+			st->gid = group->gid.effective;
+		}
+	}
 	st->dev_minor = LXP_PROC_DEV_MINOR;
 	return 0;
 }

@@ -32,6 +32,8 @@ long lxp_random_fill_guest(void *buf, size_t count, int unavailable_errno);
 int lxp_signal_process_group(int pgid, int sig);
 int lxp_signal_take_matching(lxp_proc_t *proc, uint64_t set);
 void lxp_signal_discard_group(lxp_proc_t *proc, int sig);
+/* Borrow a live guest's group only for the current coordinator operation. */
+const struct lxp_thread_group *lxp_task_group(int tid);
 int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid);
 /* ARM siginfo_t prefix shared by waitid and signal handlers. */
 struct lxp_child_info {
