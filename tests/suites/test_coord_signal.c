@@ -2176,6 +2176,173 @@ static void assert_sigsuspend_handler(lxp_proc_t *proc, int sig, uint64_t blocke
 	assert_int_equal(proc->sigsuspend_active, 0);
 }
 
+static lxp_proc_t *start_sigtimedwait(uint64_t set, uint64_t blocked, int64_t nsec)
+{
+	static lxp_lowbuf_t buf;
+	if (!buf.base)
+		buf = lxp_lowbuf_map(64);
+	if (!buf.base || (uint64_t)(uintptr_t)buf.base + buf.cap - 1 > UINT32_MAX)
+		skip();
+	g_lxp_rt.cfg = &g_mock_cfg;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	p->mm->region_lo = (uintptr_t)buf.base;
+	p->mm->region_hi = (uintptr_t)buf.base + buf.cap;
+	p->sig_blocked = blocked;
+	uint64_t args[] = {set, 0, (uint64_t)nsec};
+	memcpy(buf.base, args, sizeof(args));
+	struct lxp_frame frame = {0};
+	frame.r[0] = (uint32_t)(uintptr_t)buf.base;
+	frame.r[2] = nsec < 0 ? 0 : frame.r[0] + 8;
+	frame.r[3] = 8;
+	frame.r[7] = LXP_NR_rt_sigtimedwait_time64;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	lxp_execute_deferred(0);
+	memset(buf.base, 0, sizeof(args));
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_SIGSUSPEND);
+	return p;
+}
+
+static void test_sigtimedwait_child(void **state)
+{
+	(void)state;
+	uint64_t blocked = lxp_sig_bit(LXP_SIGCHLD) | lxp_sig_bit(LXP_SIGUSR1);
+	lxp_proc_t *p = start_sigtimedwait(lxp_sig_bit(LXP_SIGCHLD), blocked, -1);
+	p->group->tgid = 1;
+	p->group->live_children = 1;
+	lxp_signal_latch(p, LXP_SIGUSR1);
+	struct lxp_blocked_scan scan = lxp_scan_blocked(INT64_MAX);
+	assert_false(scan.progress);
+	assert_true(scan.any_busy);
+	assert_int_equal(scan.next_deadline_us, UINT64_MAX);
+	assert_int_equal(scan.wait_policy, 0);
+	lxp_reap_to_parent(1, 7, 1, 42 << 8, LXP_SIGCHLD, 0, 0);
+	assert_true(lxp_scan_blocked(INT64_MAX).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGCHLD);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(p->pending_sigs, lxp_sig_bit(LXP_SIGUSR1));
+	assert_int_equal(p->sig_blocked, blocked);
+	assert_int_equal(p->group->child_status[0], 42 << 8);
+}
+
+static void test_sigtimedwait_deadline(void **state)
+{
+	for (int alarm = 0; alarm <= 1; alarm++) {
+		reset_state(state);
+		uint64_t before;
+		lxp_time_us(&before);
+		lxp_proc_t *p = start_sigtimedwait(lxp_sig_bit(LXP_SIGALRM), 0, 150000001);
+		p->sighand->handler[LXP_SIGALRM] = 0x1234;
+		struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+		uint64_t deadline = scan.next_deadline_us;
+		assert_true(deadline >= before + 150001);
+		assert_true(deadline <= p->wait.enqueued_us + 150001);
+		if (alarm)
+			p->alarm_deadline_us = deadline;
+		scan = lxp_scan_blocked(deadline - 1);
+		assert_false(scan.progress);
+		assert_true(scan.any_busy);
+		assert_int_equal(scan.next_deadline_us, deadline);
+		assert_true(lxp_scan_blocked(deadline).progress);
+		assert_int_equal(g_mock.resume_calls, 1);
+		assert_int_equal(g_mock.resume_r0, alarm ? LXP_SIGALRM : -LXP_EAGAIN);
+		assert_int_equal(g_lxp_sig_save[0].depth, 0);
+		assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+	}
+}
+
+static void test_sigtimedwait_interrupted(void **state)
+{
+	(void)state;
+	uint64_t blocked = lxp_sig_bit(LXP_SIGUSR1);
+	lxp_proc_t *p = start_sigtimedwait(0, blocked, -1);
+	p->sighand->handler[LXP_SIGINT] = 0x1234;
+	p->sighand->restorer = 0x5678;
+	p->sighand->restart = lxp_sig_bit(LXP_SIGINT);
+	lxp_signal_latch(p, LXP_SIGINT);
+	assert_sigsuspend_handler(p, LXP_SIGINT, blocked);
+}
+
+static void test_sigtimedwait_match_and_fatal(void **state)
+{
+	(void)state;
+	uint64_t wanted = lxp_sig_bit(LXP_SIGUSR1);
+	lxp_proc_t *p = start_sigtimedwait(wanted, wanted, -1);
+	p->sighand->handler[LXP_SIGINT] = LXP_SIG_IGN;
+	lxp_signal_latch(p, LXP_SIGINT);
+	lxp_signal_latch(p, LXP_SIGUSR1);
+	lxp_signal_latch(p, LXP_SIGTERM);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_int_equal(p->exit_signal, LXP_SIGTERM);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(p->pending_sigs, 0);
+}
+
+static void check_sigtimedwait_handler(int caught, int match)
+{
+	uint64_t wanted = lxp_sig_bit(LXP_SIGUSR1);
+	uint64_t blocked = wanted | lxp_sig_bit(LXP_SIGUSR2);
+	lxp_proc_t *p = start_sigtimedwait(wanted, blocked, -1);
+	p->sighand->handler[caught] = 0x1234;
+	p->sighand->restorer = 0x5678;
+	if (caught == LXP_SIGCONT) {
+		lxp_signal_latch(p, LXP_SIGSTOP);
+		assert_true(lxp_scan_blocked(1).progress);
+		assert_true(p->stopped);
+	}
+	if (match)
+		lxp_signal_latch(p, LXP_SIGUSR1);
+	lxp_signal_latch(p, LXP_SIGUSR2);
+	lxp_signal_latch(p, caught);
+	assert_true(lxp_scan_blocked(2).progress);
+	assert_false(p->stopped);
+	if (!g_mock.resume_calls)
+		assert_true(lxp_scan_blocked(3).progress);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, caught);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, match ? LXP_SIGUSR1 : -LXP_EINTR);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask, blocked);
+	assert_int_equal(p->pending_sigs, lxp_sig_bit(LXP_SIGUSR2));
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+}
+
+static void test_sigtimedwait_match_and_handler(void **state)
+{
+	(void)state;
+	check_sigtimedwait_handler(LXP_SIGINT, 1);
+}
+
+static void test_sigtimedwait_cont_handler(void **state)
+{
+	check_sigtimedwait_handler(LXP_SIGCONT, 1);
+	reset_state(state);
+	check_sigtimedwait_handler(LXP_SIGCONT, 0);
+}
+
+static void test_sigtimedwait_stopped(void **state)
+{
+	const int wanted[] = {LXP_SIGCONT, LXP_SIGTERM};
+	for (int i = 0; i < 2; i++) {
+		reset_state(state);
+		lxp_proc_t *p = start_sigtimedwait(lxp_sig_bit(wanted[i]), 0, -1);
+		lxp_signal_latch(p, LXP_SIGSTOP);
+		if (wanted[i] == LXP_SIGTERM)
+			lxp_signal_latch(p, LXP_SIGTERM);
+		assert_true(lxp_scan_blocked(1).progress);
+		assert_true(p->stopped);
+		lxp_signal_latch(p, LXP_SIGCONT);
+		assert_true(lxp_scan_blocked(2).progress);
+		assert_false(p->stopped);
+		assert_true(lxp_scan_blocked(3).progress);
+		assert_int_equal(g_mock.resume_calls, 1);
+		assert_int_equal(g_mock.resume_r0, wanted[i]);
+		assert_int_equal(g_lxp_sig_save[0].depth, 0);
+	}
+}
+
 /* LinuxThreads' suspend with a default-ignored SIGCHLD, or a SIG_IGN signal, pending ahead
  * of its restart signal: the ignored one is discarded and the call keeps waiting with its
  * mask until the restart's handler runs, whose frame blocks the restart again. */
@@ -2511,6 +2678,13 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_console_poll_blocked_or_raw, reset_state),
 		cmocka_unit_test_setup(test_poll_mask_exposes_pending_signal, reset_state),
 		cmocka_unit_test_setup(test_poll_mask_restored_on_completion, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_child, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_deadline, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_interrupted, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_match_and_fatal, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_match_and_handler, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_cont_handler, reset_state),
+		cmocka_unit_test_setup(test_sigtimedwait_stopped, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_waits_past_an_ignored_signal, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_waits_past_a_stop, reset_state),
 		cmocka_unit_test_setup(test_sigsuspend_leaves_no_mask_for_a_later_handler,

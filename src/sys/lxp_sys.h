@@ -113,6 +113,7 @@ long lxp_sys_set_tid_address(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_set_robust_list(lxp_proc_t *proc, const long a[6]);
 
 /* ---- time (src/sys/lxp_sys_time.c) ---- */
+uint64_t lxp_relative_deadline_us(const int64_t ts[2]);
 long lxp_sys_clock_gettime(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_clock_gettime64(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_clock_getres(lxp_proc_t *proc, const long a[6]);

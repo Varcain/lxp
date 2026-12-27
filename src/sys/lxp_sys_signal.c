@@ -4,12 +4,13 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * Signal syscalls: dispositions, the blocked mask, sigsuspend and the polling
+ * Signal syscalls: dispositions, the blocked mask, sigsuspend and
  * sigtimedwait. Delivery itself is the coordinator's (src/lxp_signal.c).
  */
 #include "sys/lxp_sys.h"
 #include "lxp_guest.h"
 #include "lxp_internal.h"
+#include "lxp_provider.h"
 #include "signal/lxp_signal_policy.h"
 #include "lxp_linux_uapi.h"
 
@@ -156,33 +157,45 @@ long lxp_sys_pause(lxp_proc_t *proc, const long a[6])
 	return lxp_wait_begin(proc, &wait) != 0 ? -LXP_EAGAIN : -LXP_EINTR;
 }
 
+/* A kill in SVC can update even a parked task's pending mask. */
+int lxp_signal_take_matching(lxp_proc_t *proc, uint64_t set)
+{
+	int lock = g_lxp_os_ops && g_lxp_os_ops->core.crit_enter;
+	lxp_critical_token_t token = lock ? g_lxp_os_ops->core.crit_enter() : 0;
+	uint64_t ready = proc->pending_sigs & set;
+	if (ready)
+		proc->pending_sigs &= ~(ready & -ready);
+	if (lock)
+		g_lxp_os_ops->core.crit_exit(token);
+	return ready ? __builtin_ctzll(ready) + 1 : 0;
+}
+
 /* (set, info, timeout, sigsetsize) */
 long lxp_sys_rt_sigtimedwait_time64(lxp_proc_t *proc, const long a[6])
 {
-	/* Poll variant: return a pending signal that is in `set` (dequeuing it), else report
-	 * a timeout. Blocking for the timeout is not modeled — this is enough for libc/shell
-	 * startup, which drains pending signals with sigtimedwait and must see -EAGAIN (not
-	 * -ENOSYS) to finish and continue to the interactive read. */
-	uintptr_t uset = (uintptr_t)a[0];
-	size_t sz = (size_t)a[3];
-	if (sz > 8)
-		return -LXP_EINVAL;
-	uint64_t set = 0;
-	if (uset) {
-		uint32_t w[2] = {0, 0};
-		if (lxp_copy_from_guest(proc, w, uset, sz) != 0)
+	uint64_t set;
+	int rc = lxp_wait_mask_read(proc, (uintptr_t)a[0], (size_t)a[3], &set);
+	if (rc)
+		return rc;
+	int64_t ts[2];
+	if (a[2]) {
+		if (lxp_guest_get_timespec64(proc, (uintptr_t)a[2], ts) != 0)
 			return -LXP_EFAULT;
-		if (sz >= 4)
-			set |= (uint64_t)w[0];
-		if (sz >= 8)
-			set |= (uint64_t)w[1] << 32;
+		if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
+			return -LXP_EINVAL;
 	}
-	uint64_t ready = proc->pending_sigs & set;
-	if (ready) {
-		int sig = __builtin_ctzll(ready) + 1; /* lowest pending signal in the set */
-		proc->pending_sigs &= ~lxp_sig_bit(sig);
-		(void)a[1]; /* siginfo output omitted; the return value carries the signo */
+
+	/* Only the signal number is returned. siginfo output is not implemented. */
+	int sig = lxp_signal_take_matching(proc, set);
+	if (sig)
 		return sig;
-	}
-	return -LXP_EAGAIN;
+	if (a[2] && !ts[0] && !ts[1])
+		return -LXP_EAGAIN;
+	lxp_wait_t wait = {
+		.kind = LXP_WAIT_SIGSUSPEND,
+		.op = LXP_SIGW_TIMED,
+		.data.signal.set = set,
+		.data.signal.deadline_us = a[2] ? lxp_relative_deadline_us(ts) : 0,
+	};
+	return lxp_wait_park(proc, &wait);
 }

@@ -143,10 +143,21 @@ static void lxp_blocked_note_deadline(struct lxp_blocked_scan *scan, uint64_t de
 		scan->next_deadline_us = deadline;
 }
 
+static int is_sigtimedwait(const lxp_proc_t *proc)
+{
+	return proc->wait.kind == LXP_WAIT_SIGSUSPEND && proc->wait.op == LXP_SIGW_TIMED;
+}
+
+static uint64_t sigtimedwait_set(const lxp_proc_t *proc)
+{
+	return is_sigtimedwait(proc) ? proc->wait.data.signal.set : 0;
+}
+
 static int lxp_blocked_pending_fatal(const lxp_proc_t *proc)
 {
 	for (int sig = 1; sig < LXP_NSIG; sig++) {
-		if (!(proc->pending_sigs & lxp_sig_bit(sig)) || lxp_sig_blocked(proc, sig))
+		if (!(proc->pending_sigs & lxp_sig_bit(sig)) || lxp_sig_blocked(proc, sig) ||
+		    (sigtimedwait_set(proc) & lxp_sig_bit(sig)))
 			continue;
 		if (sig == LXP_SIGKILL || (lxp_sig_handler_get(proc, sig) == LXP_SIG_DFL &&
 					   !lxp_sig_default_ignore(sig) && !lxp_sig_is_stop(sig)))
@@ -250,12 +261,14 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		int ready = proc->stop_kind == LXP_STOP_READY;
 		int typed_wait = proc->wait.kind != LXP_WAIT_NONE;
 		long stop_r0 = proc->stop_r0;
-		int caught = pending && !lxp_sig_swallowed(proc, LXP_SIGCONT);
+		/* Let the signal scan commit a ready match before delivering CONT. */
+		int match = (sigtimedwait_set(proc) & proc->pending_sigs) != 0;
+		int caught = pending && !match && !lxp_sig_swallowed(proc, LXP_SIGCONT);
 		int blocked = caught && lxp_sig_blocked(proc, LXP_SIGCONT);
 		int defer_stateful = caught && !blocked && typed_wait &&
 				     lxp_blocked_defer_stateful_signal(proc, LXP_SIGCONT);
 		int can_deliver = caught && !blocked && (ready || typed_wait) && !defer_stateful;
-		if (!caught || can_deliver)
+		if (!match && (!caught || can_deliver))
 			proc->pending_sigs &= ~lxp_sig_bit(LXP_SIGCONT);
 		lxp_blocked_clear_stop(proc);
 		lxp_notify_parent_continued(proc);
@@ -287,11 +300,43 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 	return 1;
 }
 
+/* A synchronous match commits the return value. Deliver any remaining
+ * actionable signal over it before the guest can run again. */
+static void complete_sigtimedwait(int slot, lxp_proc_t *proc, int match)
+{
+	(void)lxp_wait_complete(proc, LXP_WAIT_SIGSUSPEND);
+	int sig;
+	while ((sig = lxp_pending_take(proc)) != 0) {
+		if (lxp_sig_swallowed(proc, sig) ||
+		    (lxp_sig_stops_proc(proc, sig) && lxp_stop_discarded(proc, sig)))
+			continue;
+		lxp_deliver_signal_parked(slot, proc, sig, match);
+		return;
+	}
+	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), match);
+}
+
 static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_blocked_scan *scan)
 {
 	/* Each discard clears a bit. Reach the first actionable signal before retrying the wait. */
 	while (!lxp_slot_runnable_load(slot)) {
 		int sig = lxp_pending_deliverable(proc);
+		if (is_sigtimedwait(proc)) {
+			/* Uncatchable signals own the task before synchronous selection. */
+			if (proc->pending_sigs & lxp_sig_bit(LXP_SIGKILL))
+				sig = LXP_SIGKILL;
+			else if (proc->pending_sigs & lxp_sig_bit(LXP_SIGSTOP))
+				sig = LXP_SIGSTOP;
+			else {
+				int match =
+					lxp_signal_take_matching(proc, proc->wait.data.signal.set);
+				if (match) {
+					complete_sigtimedwait(slot, proc, match);
+					scan->progress = 1;
+					return 1;
+				}
+			}
+		}
 		if (!sig)
 			return 0;
 		if (lxp_sig_stops_proc(proc, sig)) {
@@ -335,13 +380,18 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 static void lxp_blocked_retry_timer(int slot, lxp_proc_t *proc,
 				    uint64_t now, struct lxp_blocked_scan *scan)
 {
-	if (proc->wait.kind != LXP_WAIT_TIMER || lxp_slot_runnable_load(slot))
+	int signals = is_sigtimedwait(proc);
+	if ((!signals && proc->wait.kind != LXP_WAIT_TIMER) || lxp_slot_runnable_load(slot))
 		return;
 	scan->any_busy = 1;
-	uint64_t deadline = proc->wait.data.timer.deadline_us;
+	uint64_t deadline = signals ? proc->wait.data.signal.deadline_us
+				    : proc->wait.data.timer.deadline_us;
+	if (signals && !deadline)
+		return;
 	if (now >= deadline) {
-		(void)lxp_wait_timeout(proc, LXP_WAIT_TIMER);
-		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), 0);
+		(void)lxp_wait_timeout(proc, proc->wait.kind);
+		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot),
+						    signals ? -LXP_EAGAIN : 0);
 		scan->progress = 1;
 	} else {
 		lxp_blocked_note_deadline(scan, deadline);

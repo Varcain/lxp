@@ -54,6 +54,19 @@ static long set_realtime(int64_t sec, int64_t nsec)
 	return 0;
 }
 
+uint64_t lxp_relative_deadline_us(const int64_t ts[2])
+{
+	/* Round up to microseconds. Leave room for the coordinator's ms rounding. */
+	uint64_t now_us = 0;
+	lxp_time_us(&now_us);
+	uint64_t fraction = (uint64_t)(ts[1] + 999) / 1000;
+	uint64_t deadline = INT64_MAX;
+	if (now_us <= deadline - fraction &&
+	    (uint64_t)ts[0] <= (deadline - fraction - now_us) / 1000000)
+		deadline = now_us + (uint64_t)ts[0] * 1000000 + fraction;
+	return deadline;
+}
+
 /* Convert an absolute target once, then park on the coordinator's uptime clock. */
 static long sleep_for(lxp_proc_t *proc, int clockid, int flags, uintptr_t reqp, int time64)
 {
@@ -94,17 +107,9 @@ static long sleep_for(lxp_proc_t *proc, int clockid, int flags, uintptr_t reqp, 
 			return 0;
 	}
 
-	/* Round up to microseconds. Leave room for the coordinator's ms rounding. */
-	uint64_t now_us = 0;
-	lxp_time_us(&now_us);
-	uint64_t fraction = (uint64_t)(ts[1] + 999) / 1000;
-	uint64_t deadline = INT64_MAX;
-	if (now_us <= deadline - fraction &&
-	    (uint64_t)ts[0] <= (deadline - fraction - now_us) / 1000000)
-		deadline = now_us + (uint64_t)ts[0] * 1000000 + fraction;
 	lxp_wait_t wait = {
 		.kind = LXP_WAIT_TIMER,
-		.data.timer.deadline_us = deadline,
+		.data.timer.deadline_us = lxp_relative_deadline_us(ts),
 	};
 	return lxp_wait_park(proc, &wait);
 }

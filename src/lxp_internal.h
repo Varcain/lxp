@@ -30,6 +30,7 @@ long lxp_random_fill_guest(void *buf, size_t count, int unavailable_errno);
  * The process table remains owned by the run core; tty subsystems use this
  * narrow operation instead of enumerating tasks. Returns recipients signalled. */
 int lxp_signal_process_group(int pgid, int sig);
+int lxp_signal_take_matching(lxp_proc_t *proc, uint64_t set);
 void lxp_signal_discard_group(lxp_proc_t *proc, int sig);
 int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid);
 struct lxp_child_wait;

@@ -168,6 +168,6 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 412 | utimensat_time64 | benign-stub | times not tracked |
 | 413 | pselect6_time64 | implemented | one fd_set word (fds below 32); temporary signal mask |
 | 414 | ppoll_time64 | implemented | temporary signal mask |
-| 421 | rt_sigtimedwait_time64 | implemented | poll only: dequeues a pending signal in the set, else -EAGAIN; does not block for the timeout |
+| 421 | rt_sigtimedwait_time64 | implemented | waits for a matching signal or timeout; returns the signal number without writing siginfo |
 | 422 | futex_time64 | run-loop-handled | same as futex |
 | 439 | faccessat2 | implemented |  |

@@ -1819,12 +1819,48 @@ static void test_conf_ignore_pending(void **state)
 
 	act[0] = LXP_SIG_IGN;
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, action, 0, 8, 0, 0), 0);
-	assert_int_equal(SC(&p, LXP_NR_rt_sigtimedwait_time64, (long)(uintptr_t)set, 0, 0, 8, 0, 0),
+	int64_t *zero = lxp_conf_alloc(fx, 16);
+	zero[0] = zero[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigtimedwait_time64, (long)set, 0, (long)zero, 8, 0, 0),
 			 -LXP_EAGAIN);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
 	assert_int_equal(p.sig_blocked, *set);
 	assert_int_equal(p.pending_sigs, other);
 	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, 64, action, 0, 8, 0, 0), 0);
 	assert_int_equal(p.pending_sigs, lxp_sig_bit(LXP_SIGTERM));
+}
+
+static void test_conf_sigtimedwait(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	uint64_t *set = lxp_conf_alloc(fx, 8);
+	int64_t *ts = lxp_conf_alloc(fx, 16);
+	long nr = LXP_NR_rt_sigtimedwait_time64;
+	uint64_t other = lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP);
+	*set = other | lxp_sig_bit(64) | lxp_sig_bit(LXP_SIGUSR1);
+	p.pending_sigs = *set;
+	assert_int_equal(SC(&p, nr, (long)set, 0, 0, 4, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, nr, 0, 0, 0, 8, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, nr, (long)set, 0, 1, 8, 0, 0), -LXP_EFAULT);
+	const int64_t invalid[][2] = {{-1, 0}, {0, -1}, {0, 1000000000}};
+	for (int i = 0; i < 3; i++) {
+		memcpy(ts, invalid[i], 16);
+		assert_int_equal(SC(&p, nr, (long)set, 0, (long)ts, 8, 0, 0), -LXP_EINVAL);
+	}
+	assert_int_equal(p.pending_sigs, *set);
+	ts[0] = 0;
+	ts[1] = INT64_C(1) << 32;
+	assert_int_equal(SC(&p, nr, (long)set, 0, (long)ts, 8, 0, 0), LXP_SIGUSR1);
+	assert_int_equal(SC(&p, nr, (long)set, 0, 0, 8, 0, 0), 64);
+	assert_int_equal(SC(&p, nr, (long)set, 0, (long)ts, 8, 0, 0), -LXP_EAGAIN);
+	assert_int_equal(p.pending_sigs, other);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+	p.pending_sigs = 0;
+	ts[0] = INT64_MAX;
+	assert_int_equal(SC(&p, nr, (long)set, 0, (long)ts, 8, 0, 0), 0);
+	assert_int_equal(p.wait.data.signal.deadline_us, INT64_MAX);
 }
 
 static void test_conf_signal(void **state)
@@ -2341,6 +2377,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_sched_priority_range),
 		cmocka_unit_test(test_conf_identity),
 		cmocka_unit_test(test_conf_ignore_pending),
+		cmocka_unit_test(test_conf_sigtimedwait),
 		cmocka_unit_test(test_conf_signal),
 		cmocka_unit_test(test_conf_variants),
 		cmocka_unit_test(test_conf_deliberate),

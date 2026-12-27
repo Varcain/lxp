@@ -249,6 +249,8 @@ typedef enum lxp_wait_kind {
 	LXP_WAIT_COUNT,
 } lxp_wait_kind_t;
 
+#define LXP_SIGW_TIMED 1
+
 typedef struct lxp_wait {
 	lxp_wait_kind_t kind;
 	uint8_t op;    /**< Subsystem-specific LXP_*W_* operation. */
@@ -259,6 +261,10 @@ typedef struct lxp_wait {
 		struct {
 			uint64_t deadline_us;
 		} timer;
+		struct {
+			uint64_t set;
+			uint64_t deadline_us; /**< Zero for an indefinite signal wait. */
+		} signal;
 		struct lxp_child_wait child;
 		struct {
 			uintptr_t uaddr;
