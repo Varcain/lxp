@@ -488,9 +488,17 @@ uint32_t lxp_procfs_child_inode(const char *dir, const char *name)
 #define LXP_NPROCF 12
 #define LXP_PROCBUF 1024
 #define LXP_PROCPATH 64 /* /proc paths are short ("/proc/<pid>/status"); not LXP_PATH_MAX */
+struct proc_listing {
+	int count;
+	int pids[LXP_MAX_PENT + 2]; /* room for init and self before the first refresh */
+};
+
 static struct {
 	char path[LXP_PROCPATH];
-	char buf[LXP_PROCBUF];
+	union {
+		char buf[LXP_PROCBUF];
+		struct proc_listing listing;
+	};
 	size_t len;
 	int is_dir;
 	int used;
@@ -515,6 +523,8 @@ long lxp_procfs_open(lxp_proc_t *p, const char *abs, int flags)
 		long n = dir ? 0 : lxp_proc_gen(abs, p, g_procf[i].buf, LXP_PROCBUF);
 		if (n < 0)
 			return -LXP_ENOENT;
+		if (dir)
+			g_procf[i].listing.count = 0;
 		strcpy(g_procf[i].path, abs);
 		g_procf[i].len = (size_t)n;
 		g_procf[i].is_dir = dir;
@@ -544,6 +554,30 @@ static long fop_read_proc(lxp_proc_t *p, lxp_ofd_t *s, void *buf, size_t len)
 	return n;
 }
 
+/* Keep ordinal directory cookies stable across process table refreshes. */
+int lxp_procfs_pids(const lxp_proc_t *p, const lxp_ofd_t *s, const int **pids)
+{
+	struct proc_listing *list = &g_procf[s->file_idx].listing;
+	*pids = list->pids;
+	if (list->count)
+		return list->count;
+
+	int np = lxp_pent_count(), seen1 = 0, seenself = 0;
+	for (int i = 0; i < np; i++) {
+		const struct lxp_pentry *e = lxp_pent_at(i);
+		if (!e)
+			break;
+		list->pids[list->count++] = e->pid;
+		seen1 |= e->pid == 1;
+		seenself |= e->pid == p->pid;
+	}
+	if (!seen1)
+		list->pids[list->count++] = 1;
+	if (!seenself && p->pid != 1)
+		list->pids[list->count++] = p->pid;
+	return list->count;
+}
+
 static long fop_getdents_proc(lxp_proc_t *p, lxp_ofd_t *s, lxp_dirent_sink_t *sink)
 {
 	if (!g_procf[s->file_idx].is_dir)
@@ -556,7 +590,10 @@ static long fop_getdents_proc(lxp_proc_t *p, lxp_ofd_t *s, lxp_dirent_sink_t *si
 static int64_t fop_lseek_proc(lxp_proc_t *p, lxp_ofd_t *s, int64_t off, int whence)
 {
 	(void)p;
-	return lxp_vfs_seek(s, (int64_t)g_procf[s->file_idx].len, off, whence);
+	int64_t pos = lxp_vfs_seek(s, (int64_t)g_procf[s->file_idx].len, off, whence);
+	if (pos == 0 && g_procf[s->file_idx].is_dir)
+		g_procf[s->file_idx].listing.count = 0;
+	return pos;
 }
 
 static long fop_fstat_proc(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)

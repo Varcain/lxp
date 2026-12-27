@@ -38,6 +38,9 @@ int lxp_proc_pid_known(const lxp_proc_t *p, int pid);
 uint32_t lxp_procfs_inode(const char *abs);
 uint32_t lxp_procfs_child_inode(const char *dir, const char *name);
 
+/* Ordered numeric names for this open /proc root, valid until rewind or close. */
+int lxp_procfs_pids(const lxp_proc_t *p, const lxp_ofd_t *s, const int **pids);
+
 /* NULL-terminated list of top-level /proc file names (for the /proc dir listing). */
 extern const char *const g_lxp_proc_files[];
 

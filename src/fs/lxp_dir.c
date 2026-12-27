@@ -15,7 +15,6 @@
 #include "fs/lxp_stat.h"
 #include "fs/lxp_tmpfs.h"
 #include "lxp/lxp_config.h"
-#include "lxp_stats.h"
 #include "lxp_internal.h"
 #include "lxp_linux_uapi.h"
 #include "lxp_text.h"
@@ -131,38 +130,20 @@ long lxp_dir_list(lxp_proc_t *p, lxp_ofd_t *s, const char *dirpath, lxp_dirent_s
 	if (!full && lxp_proc_is(dirpath)) {
 		const char *file;
 		int dpid = lxp_proc_pid(dirpath, p, &file);
-		if (strcmp(dirpath, "/proc") == 0) {
+		if (s->kind == LXP_FD_PROC && strcmp(dirpath, "/proc") == 0) {
 			for (int i = 0; g_lxp_proc_files[i] && !full; i++)
 				if (!proc_emit(sink, &pos, s, dirpath, g_lxp_proc_files[i],
 					       LXP_S_IFREG))
 					full = 1;
 			if (!full && !proc_emit(sink, &pos, s, dirpath, "self", LXP_S_IFLNK))
 				full = 1;
-			/* every live process + kernel thread from the ps/top snapshot */
-			int np = lxp_pent_count(), seen1 = 0, seenself = 0;
+			const int *pids;
+			int np = lxp_procfs_pids(p, s, &pids);
 			for (int i = 0; i < np && !full; i++) {
-				const struct lxp_pentry *e = lxp_pent_at(i);
-				if (!e)
-					break;
 				char pidstr[12];
 				lxp_text_t pid_text = lxp_text_make(pidstr, sizeof(pidstr) - 1);
-				lxp_text_u64(&pid_text, (uint64_t)e->pid);
-				size_t k = pid_text.length;
-				pidstr[k] = '\0';
-				seen1 |= (e->pid == 1);
-				seenself |= (e->pid == p->pid);
-				if (!proc_emit(sink, &pos, s, dirpath, pidstr, LXP_S_IFDIR))
-					full = 1;
-			}
-			/* fallbacks before the first snapshot refresh populates the table */
-			if (!full && !seen1 && !proc_emit(sink, &pos, s, dirpath, "1", LXP_S_IFDIR))
-				full = 1;
-			if (!full && !seenself && p->pid != 1) {
-				char pidstr[12];
-				lxp_text_t pid_text = lxp_text_make(pidstr, sizeof(pidstr) - 1);
-				lxp_text_u64(&pid_text, (uint64_t)p->pid);
-				size_t k = pid_text.length;
-				pidstr[k] = '\0';
+				lxp_text_u64(&pid_text, (uint64_t)pids[i]);
+				pidstr[pid_text.length] = '\0';
 				if (!proc_emit(sink, &pos, s, dirpath, pidstr, LXP_S_IFDIR))
 					full = 1;
 			}

@@ -26,6 +26,8 @@
 
 #include "dev/lxp_dev.h" /* lxp_guest_access_ok: assert the host canary is outside the guest ranges */
 
+#include "lxp_stats.h"
+
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
@@ -1236,6 +1238,65 @@ static void test_conf_dirent_records(void **state)
 			 -LXP_EINVAL);
 }
 
+static void check_proc_split(int insert)
+{
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	p.pid = 1;
+	uint8_t *buf = lxp_conf_alloc(fx, 1024);
+	char *path = lxp_conf_str(fx, "/proc");
+	lxp_stats_reset();
+	assert_int_equal(lxp_stats_add(1, 0, 1, "init", 'S', 0, 0, 0), LXP_OK);
+	assert_int_equal(lxp_stats_add(8, 1, 8, "sh", 'S', 0, 0, 0), LXP_OK);
+	assert_int_equal(lxp_stats_add(1002, 0, 0, "a", 'S', 0, 0, 1), LXP_OK);
+	assert_int_equal(lxp_stats_add(1003, 0, 0, "b", 'S', 0, 0, 1), LXP_OK);
+	if (insert) {
+		assert_int_equal(lxp_stats_begin_guests(1), LXP_OK);
+		assert_int_equal(lxp_stats_add(1, 0, 1, "init", 'S', 0, 0, 0), LXP_OK);
+	}
+
+	/* Measure the listing, then leave just the final 24-byte record unread. */
+	long fd = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)path, LXP_O_DIRECTORY, 0, 0,
+		     0);
+	assert_true(fd >= 3);
+	long n = SC(&p, LXP_NR_getdents64, fd, (long)(uintptr_t)buf, 1024, 0, 0, 0);
+	assert_true(n >= 48);
+	assert_string_equal((char *)buf + n - 24 + 19, "1003");
+	assert_int_equal(SC(&p, LXP_NR_lseek, fd, 0, LXP_SEEK_SET, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_getdents64, fd, (long)(uintptr_t)buf, n - 24, 0, 0, 0),
+			 n - 24);
+	assert_string_equal((char *)buf + n - 48 + 19, "1002");
+
+	/* Change the guest slot before both native rows. A dup shares the scan. */
+	assert_int_equal(lxp_stats_begin_guests(1 + insert), LXP_OK);
+	assert_int_equal(lxp_stats_add(1, 0, 1, "init", 'S', 0, 0, 0), LXP_OK);
+	if (insert)
+		assert_int_equal(lxp_stats_add(9, 1, 9, "sh", 'S', 0, 0, 0), LXP_OK);
+	long alias = SC(&p, LXP_NR_dup, fd, 0, 0, 0, 0, 0);
+	assert_true(alias >= 3);
+	assert_int_equal(SC(&p, LXP_NR_getdents, alias, (long)(uintptr_t)buf, 16, 0, 0, 0), 16);
+	assert_string_equal((char *)buf + 10, "1003");
+	assert_int_equal(SC(&p, LXP_NR_getdents64, fd, (long)(uintptr_t)buf, 1024, 0, 0, 0), 0);
+
+	assert_int_equal(SC(&p, LXP_NR_lseek, fd, 0, LXP_SEEK_END, 0, 0, 0), 0);
+	n = SC(&p, LXP_NR_getdents64, fd, (long)(uintptr_t)buf, 1024, 0, 0, 0);
+	assert_int_equal(lxp_conf_dirent_type(buf, n, "9"), insert ? LXP_DT_DIR : -1);
+	assert_int_equal(lxp_conf_dirent_type(buf, n, "8"), -1);
+	lxp_stats_reset();
+}
+
+static void test_conf_proc_insert(void **state)
+{
+	(void)state;
+	check_proc_split(1);
+}
+
+static void test_conf_proc_remove(void **state)
+{
+	(void)state;
+	check_proc_split(0);
+}
+
 /* =============================== path metadata ======================================== */
 
 static void test_conf_pathmeta(void **state)
@@ -2265,6 +2326,8 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_inode_identity),
 		cmocka_unit_test(test_conf_dirent),
 		cmocka_unit_test(test_conf_dirent_records),
+		cmocka_unit_test(test_conf_proc_insert),
+		cmocka_unit_test(test_conf_proc_remove),
 		cmocka_unit_test(test_conf_pathmeta),
 		cmocka_unit_test(test_conf_fsmutate),
 		cmocka_unit_test(test_conf_tmpfs_sparse_hole_zeroed),
