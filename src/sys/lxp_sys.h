@@ -108,6 +108,7 @@ long lxp_sys_sysinfo(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_uname(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_getrandom(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_reboot(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_waitid(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_wait4(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_set_tid_address(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_set_robust_list(lxp_proc_t *proc, const long a[6]);

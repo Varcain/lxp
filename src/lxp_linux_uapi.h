@@ -52,6 +52,7 @@
 #define LXP_NR_setpgid 57
 #define LXP_NR_getppid 64
 #define LXP_NR_wait4 114
+#define LXP_NR_waitid 280
 #define LXP_NR_uname 122
 #define LXP_NR_poll 168
 #define LXP_NR_pselect6_time64 413
@@ -335,8 +336,18 @@
 #define LXP_LOCK_EX 2
 #define LXP_LOCK_NB 4
 #define LXP_LOCK_UN 8
+#define LXP_P_ALL 0
+#define LXP_P_PID 1
+#define LXP_P_PGID 2
+#define LXP_SIGINFO_SIZE 128
+#define LXP_CLD_EXITED 1
+#define LXP_CLD_KILLED 2
+#define LXP_CLD_STOPPED 5
+#define LXP_CLD_CONTINUED 6
 #define LXP_WNOHANG 1
 #define LXP_WUNTRACED 2
+#define LXP_WSTOPPED LXP_WUNTRACED
+#define LXP_WEXITED 4
 #define LXP_WCONTINUED 8
 #define LXP_WNOTHREAD 0x20000000u
 #define LXP_WALL 0x40000000u

@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Parent-visible child events: complete an eligible wait4 or retain one
+ * Parent-visible child events: complete an eligible child wait or retain one
  * bounded status record and notify the parent with the child's exit signal.
  */
 
@@ -27,9 +27,7 @@ static int child_wait_accepts(const lxp_proc_t *proc, const struct lxp_child_eve
 {
 	return proc->wait.kind == LXP_WAIT_CHILD &&
 	       lxp_wait_sees(&proc->wait.data.child, event->pid, event->pgid, event->clone) &&
-	       (event->kind == LXP_CHILD_EXITED ||
-		(proc->wait.data.child.options &
-		 (event->kind == LXP_CHILD_STOPPED ? LXP_WUNTRACED : LXP_WCONTINUED)));
+	       lxp_wait_selects(&proc->wait.data.child, event->kind);
 }
 
 static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event *event)
@@ -47,16 +45,9 @@ static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event 
 	return fallback;
 }
 
-static int child_wait_status(const struct lxp_child_event *event)
-{
-	if (event->kind == LXP_CHILD_CONTINUED)
-		return LXP_WSTATUS_CONTINUED;
-	return event->kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(event->value) : event->value;
-}
-
 /* The parent can enter another syscall as soon as it resumes. Deliver a pending
- * notification over the completed pid, using the parent's image for FDPIC. */
-void lxp_complete_child_pid(lxp_slot_ref_t ref, int pid, int notify)
+ * notification over the completed result, using the parent's image for FDPIC. */
+void lxp_complete_child_pid(lxp_slot_ref_t ref, int result, int notify)
 {
 	if (!lxp_slot_ref_is_current(ref) || lxp_slot_host_state(ref.index) != SLOT_PARKED)
 		return;
@@ -76,17 +67,18 @@ void lxp_complete_child_pid(lxp_slot_ref_t ref, int pid, int notify)
 			lxp_guest_view_failure(ref.index, rc);
 			return;
 		}
-		lxp_deliver_signal_parked(ref.index, parent, sig, pid);
+		lxp_deliver_signal_parked(ref.index, parent, sig, result);
 		lxp_guest_view_end(&view);
 		return;
 	}
-	(void)lxp_coordinator_complete_slot(ref, pid);
+	(void)lxp_coordinator_complete_slot(ref, result);
 }
 
 static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *event, int notify)
 {
 	int slot = lxp_slot_of(parent);
 	uintptr_t status = parent->wait.data.child.status;
+	int waitid = parent->wait.data.child.waitid;
 	(void)lxp_wait_complete(parent, LXP_WAIT_CHILD);
 	if (lxp_coordinator_park_slot(slot) != LXP_OK)
 		return;
@@ -94,15 +86,22 @@ static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *
 		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), -LXP_ECHILD);
 		return;
 	}
+	int result = waitid ? 0 : event->pid;
 	if (status) {
-		/* wait4 validated this output before parking, in the parent's mapping. */
+		/* Both calls validated the output in the parent's image before parking. */
 		lxp_coord_map(parent->mm->region.index);
-		int value = child_wait_status(event);
-		memcpy((void *)status, &value, sizeof(value));
+		if (waitid) {
+			struct lxp_child_info info =
+				lxp_make_child_info(event->pid, event->kind, event->value);
+			result = lxp_copy_to_guest(parent, status, &info, sizeof(info));
+		} else {
+			int value = lxp_child_wait_status(event->kind, event->value);
+			memcpy((void *)status, &value, sizeof(value));
+		}
 	}
 	if (notify)
 		lxp_signal_latch(parent, notify);
-	lxp_complete_child_pid(lxp_slot_ref_at(slot), event->pid, notify);
+	lxp_complete_child_pid(lxp_slot_ref_at(slot), result, notify);
 }
 
 /* Linux wakes every wait4 of the parent's thread group on a child's exit: each that has

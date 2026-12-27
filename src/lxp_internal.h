@@ -33,7 +33,13 @@ int lxp_signal_process_group(int pgid, int sig);
 int lxp_signal_take_matching(lxp_proc_t *proc, uint64_t set);
 void lxp_signal_discard_group(lxp_proc_t *proc, int sig);
 int lxp_child_setpgid(const lxp_proc_t *parent, int pid, int pgid);
+/* ARM siginfo_t prefix written by waitid. */
+struct lxp_child_info {
+	int32_t signo, error, code, pid, uid, status;
+};
+struct lxp_child_info lxp_make_child_info(int pid, int kind, int value);
 struct lxp_child_wait;
+int lxp_child_wait_status(int kind, int value);
 int lxp_child_pgid(int ppid, int pid);
 int lxp_child_waitable(const lxp_proc_t *parent, const struct lxp_child_wait *wait);
 /* Take a matching continue report and return its pid, or 0. */

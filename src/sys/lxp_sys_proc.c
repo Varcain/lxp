@@ -6,7 +6,7 @@
  *
  * Process and system syscalls: exit, identity and credential stubs, niceness,
  * process groups and sessions, resource limits, sysinfo, uname, getrandom, reboot and
- * wait4.
+ * child waits.
  */
 #include "sys/lxp_sys.h"
 #include "lxp_guest.h"
@@ -380,72 +380,134 @@ long lxp_sys_reboot(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
-long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
+struct lxp_child_info lxp_make_child_info(int pid, int kind, int value)
 {
-	const uint32_t allowed = LXP_WNOHANG | LXP_WUNTRACED | LXP_WCONTINUED | LXP_WNOTHREAD |
-				 LXP_WALL | LXP_WCLONE;
-	int options = (int)a[2];
-	if ((uint32_t)options & ~allowed)
-		return -LXP_EINVAL;
-	int wpid = (int)a[0];
-	if (wpid == INT32_MIN)
-		return -LXP_ESRCH;
-	/* Validate the status output before a child state-change is consumed. */
-	if (a[1] && !lxp_guest_access_ok(proc, (void *)(uintptr_t)a[1], sizeof(int), 1))
+	struct lxp_child_info info = {.signo = LXP_SIGCHLD, .pid = pid};
+	if (kind == LXP_CHILD_STOPPED) {
+		info.code = LXP_CLD_STOPPED;
+		info.status = value;
+	} else if (kind == LXP_CHILD_CONTINUED) {
+		info.code = LXP_CLD_CONTINUED;
+		info.status = LXP_SIGCONT;
+	} else if (value & 0x7f) {
+		info.code = LXP_CLD_KILLED;
+		info.status = value & 0x7f;
+	} else {
+		info.code = LXP_CLD_EXITED;
+		info.status = (value >> 8) & 0xff;
+	}
+	return info;
+}
+
+int lxp_child_wait_status(int kind, int value)
+{
+	if (kind == LXP_CHILD_CONTINUED)
+		return LXP_WSTATUS_CONTINUED;
+	return kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(value) : value;
+}
+
+static int child_result(lxp_proc_t *proc, const struct lxp_child_wait *wait, int pid, int kind,
+			int value)
+{
+	if (wait->waitid) {
+		struct lxp_child_info info = {0};
+		if (pid)
+			info = lxp_make_child_info(pid, kind, value);
+		return wait->status ? lxp_copy_to_guest(proc, wait->status, &info, sizeof(info))
+				    : 0;
+	}
+	if (pid && wait->status)
+		(void)lxp_guest_put_u32(proc, wait->status, lxp_child_wait_status(kind, value));
+	return pid;
+}
+
+static long wait_child(lxp_proc_t *proc, struct lxp_child_wait child)
+{
+	size_t size = child.waitid ? LXP_SIGINFO_SIZE : sizeof(int);
+	if (child.status && !lxp_guest_access_ok(proc, (void *)child.status, size, 1))
 		return -LXP_EFAULT;
-	uintptr_t status = (uintptr_t)a[1];
-	/* Report the first queued child state-change this call is allowed to see (FIFO):
-	 * an exited zombie always; a STOPPED notification only with WUNTRACED (job control).
-	 * The pid or process group must match, and __WCLONE/__WALL select clone children.
-	 * A STOPPED entry leaves live_children intact — the child is alive, only the notice
-	 * is consumed. Then, with WCONTINUED, a child continued since its last stop. Else, if
-	 * a child this call can wait for is still live, block in a CHILD wait until the
-	 * coordinator observes a change. None → -ECHILD. */
 	lxp_thread_group_t *group = proc->group;
 	if (!group)
 		return -LXP_ECHILD;
-	struct lxp_child_wait child = {
-		.pid = wpid > 0 ? wpid : 0,
-		.pgid = wpid == 0 ? group->pgid : (wpid < -1 ? -wpid : 0),
-		.options = options,
-		.status = status,
-	};
+	/* Take the oldest selected record, then check live children for a continue. */
 	for (int i = 0; i < group->child_count; i++) {
+		int kind = group->child_kind[i];
+		if (!lxp_wait_selects(&child, kind))
+			continue;
 		int pid = group->child_pid[i];
 		int pgid = group->child_pgid[i];
-		if (group->child_kind[i] == LXP_CHILD_STOPPED) {
-			if (!(options & LXP_WUNTRACED))
-				continue;
-			if (child.pgid)
-				pgid = lxp_child_pgid(group->tgid, pid);
-		}
+		if (kind == LXP_CHILD_STOPPED && child.pgid)
+			pgid = lxp_child_pgid(group->tgid, pid);
 		if (!lxp_wait_sees(&child, pid, pgid, group->child_clone[i]))
 			continue;
 		int code = group->child_status[i];
-		int kind = group->child_kind[i];
 		lxp_child_record_drop(group, i);
-		if (status)
-			(void)lxp_guest_put_u32(proc, status,
-						(uint32_t)((kind == LXP_CHILD_STOPPED)
-								   ? lxp_encode_wstopped(code)
-								   : code));
-		return pid;
+		return child_result(proc, &child, pid, kind, code);
 	}
-	int cpid = (options & LXP_WCONTINUED) ? lxp_child_take_continued(proc, &child) : 0;
-	if (cpid) {
-		if (status)
-			(void)lxp_guest_put_u32(proc, status, LXP_WSTATUS_CONTINUED);
-		return cpid;
+	if (child.options & LXP_WCONTINUED) {
+		int pid = lxp_child_take_continued(proc, &child);
+		if (pid)
+			return child_result(proc, &child, pid, LXP_CHILD_CONTINUED, 0);
 	}
 	if (!lxp_child_waitable(proc, &child))
 		return -LXP_ECHILD;
-	if (options & LXP_WNOHANG) /* children live but none ready */
-		return 0;
+	if (child.options & LXP_WNOHANG)
+		return child_result(proc, &child, 0, 0, 0);
 	lxp_wait_t wait = {
 		.kind = LXP_WAIT_CHILD,
 		.data.child = child,
 	};
-	return lxp_wait_park(proc, &wait); /* dispatch parks; the coordinator's resume supplies the real r0 */
+	return lxp_wait_park(proc, &wait);
+}
+
+#define WAIT_FLAGS \
+	(LXP_WNOHANG | LXP_WUNTRACED | LXP_WCONTINUED | LXP_WNOTHREAD | LXP_WALL | LXP_WCLONE)
+
+long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
+{
+	int options = (int)a[2];
+	if ((uint32_t)options & ~WAIT_FLAGS)
+		return -LXP_EINVAL;
+	int wpid = (int)a[0];
+	if (wpid == INT32_MIN)
+		return -LXP_ESRCH;
+	struct lxp_child_wait child = {
+		.pid = wpid > 0 ? wpid : 0,
+		.pgid = wpid == 0 && proc->group ? proc->group->pgid : (wpid < -1 ? -wpid : 0),
+		.options = options,
+		.status = (uintptr_t)a[1],
+	};
+	return wait_child(proc, child);
+}
+
+long lxp_sys_waitid(lxp_proc_t *proc, const long a[6])
+{
+	int type = (int)a[0], id = (int)a[1], options = (int)a[3];
+	if (a[4] || ((uint32_t)options & ~(WAIT_FLAGS | LXP_WEXITED)) ||
+	    !(options & (LXP_WEXITED | LXP_WSTOPPED | LXP_WCONTINUED)))
+		return -LXP_EINVAL;
+	struct lxp_child_wait child = {
+		.options = options,
+		.waitid = 1,
+		.status = (uintptr_t)a[2],
+	};
+	switch (type) {
+	case LXP_P_ALL:
+		break;
+	case LXP_P_PID:
+		if (id <= 0)
+			return -LXP_EINVAL;
+		child.pid = id;
+		break;
+	case LXP_P_PGID:
+		if (id < 0)
+			return -LXP_EINVAL;
+		child.pgid = id == 0 && proc->group ? proc->group->pgid : id;
+		break;
+	default:
+		return -LXP_EINVAL;
+	}
+	return wait_child(proc, child);
 }
 
 long lxp_sys_set_tid_address(lxp_proc_t *proc, const long a[6])

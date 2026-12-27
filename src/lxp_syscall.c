@@ -161,6 +161,7 @@ static const struct lxp_sys_entry g_lxp_sys_table[LXP_SYS_TABLE_SIZE] = {
 	[LXP_NR_pselect6_time64] = {lxp_sys_pselect6_time64, 0},
 	[LXP_NR_poll] = {lxp_sys_poll, 0},
 	[LXP_NR_ppoll_time64] = {lxp_sys_ppoll_time64, 0},
+	[LXP_NR_waitid] = {lxp_sys_waitid, 0},
 	[LXP_NR_wait4] = {lxp_sys_wait4, 0},
 	[LXP_NR_getuid32] = {lxp_sys_getuid_root, LXP_SYS_FAST},
 	[LXP_NR_geteuid32] = {lxp_sys_getuid_root, LXP_SYS_FAST},

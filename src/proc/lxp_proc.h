@@ -47,8 +47,16 @@ struct lxp_child_wait {
 	int pid;
 	int pgid; /* Positive group filter, including group 1 for wait4(0). */
 	int options;
+	uint8_t waitid;
 	uintptr_t status;
 };
+
+static inline int lxp_wait_selects(const struct lxp_child_wait *wait, int kind)
+{
+	if (kind == LXP_CHILD_EXITED)
+		return !wait->waitid || (wait->options & LXP_WEXITED);
+	return wait->options & (kind == LXP_CHILD_STOPPED ? LXP_WSTOPPED : LXP_WCONTINUED);
+}
 
 static inline int lxp_wait_sees(const struct lxp_child_wait *wait, int pid, int pgid, int clone)
 {
