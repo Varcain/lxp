@@ -119,7 +119,7 @@ bind	implemented	NET-gated
 connect	implemented	NET-gated
 listen	implemented	NET-gated
 accept	implemented	NET-gated
-accept4	implemented	NET-gated
+accept4	implemented	NET-gated, preserves SOCK_NONBLOCK and SOCK_CLOEXEC across blocking waits
 getsockname	implemented	NET-gated
 getpeername	implemented	NET-gated
 send	implemented	NET-gated

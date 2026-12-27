@@ -293,6 +293,7 @@ typedef struct lxp_wait {
 		} io;
 		struct {
 			int object;
+			int accept_flags;
 			uintptr_t buffer;
 			size_t length;
 			void *src;

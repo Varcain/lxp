@@ -156,7 +156,7 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 356 | eventfd2 | implemented | curl threaded-resolver wakeup |
 | 358 | dup3 | implemented |  |
 | 359 | pipe2 | implemented |  |
-| 366 | accept4 | implemented | NET-gated |
+| 366 | accept4 | implemented | NET-gated, preserves SOCK_NONBLOCK and SOCK_CLOEXEC across blocking waits |
 | 369 | prlimit64 | implemented | caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound), the soft limit picks the pool size at exec/vfork; NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert |
 | 373 | syncfs | implemented | flushes the provider volume selected by fd |
 | 382 | renameat2 | implemented | flags ignored |

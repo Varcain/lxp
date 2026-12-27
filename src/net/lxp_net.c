@@ -375,6 +375,7 @@ long lxp_sock_accept(lxp_proc_t *p, int oi, void *uaddr, void *uaddrlen, int fla
 			.kind = LXP_WAIT_SOCKET,
 			.op = LXP_SOCKW_ACCEPT,
 			.data.socket.object = oi,
+			.data.socket.accept_flags = flags,
 			.data.socket.buffer = (uintptr_t)uaddr,
 			.data.socket.length = (size_t)(uintptr_t)uaddrlen,
 		};
@@ -906,7 +907,8 @@ long lxp_sock_retry(lxp_proc_t *p)
 		/* Re-run the mint: a new fd when a client is now pending, -EAGAIN to stay
 		 * parked, or a negative errno. The wait payload holds the user addr/len. */
 		return do_accept(p, o, (void *)p->wait.data.socket.buffer,
-				 (void *)(uintptr_t)p->wait.data.socket.length, 0);
+				 (void *)(uintptr_t)p->wait.data.socket.length,
+				 p->wait.data.socket.accept_flags);
 	default:
 		return -LXP_EINVAL;
 	}

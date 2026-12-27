@@ -1049,9 +1049,7 @@ static void test_net_raw_socket(void **state)
 	}
 }
 
-/* Server path: guest bind/listen/accept. The guest listens on loopback, a host
- * client connects, and the guest accept(2) parks then the coordinator retry mints the
- * client fd; then a bidirectional byte exchange over the accepted socket. */
+/* Exercise plain accept with a queued client and accept4 with an empty listener. */
 static void test_net_server_accept(void **state)
 {
 	(void)state;
@@ -1096,6 +1094,8 @@ static void test_net_server_accept(void **state)
 	assert_int_equal(sock_type(&p, ls), LXP_SOCK_STREAM);
 	assert_int_equal(sock_type(&p, cfd), LXP_SOCK_STREAM);
 
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, cfd, LXP_F_GETFL, 0, 0, 0, 0), LXP_O_RDWR);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, cfd, LXP_F_GETFD, 0, 0, 0, 0), 0);
 	guest_buffer(&p, cfd, LXP_SO_RCVBUF);
 #ifdef __linux__
 	uint32_t info[70], len = sizeof(info);
@@ -1122,6 +1122,30 @@ static void test_net_server_accept(void **state)
 	char hbuf[16] = {0};
 	assert_int_equal((int)recv(hc, hbuf, sizeof(hbuf), 0), 4);
 	assert_memory_equal(hbuf, "pong", 4);
+
+	close(hc);
+	lxp_syscall(&p, LXP_NR_close, cfd, 0, 0, 0, 0, 0);
+
+	/* SOCK_NONBLOCK applies to the child. The blocking listener still parks. */
+	int flags = LXP_SOCK_NONBLOCK | LXP_SOCK_CLOEXEC;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_accept4, ls, 0, 0, flags, 0, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_SOCKET);
+	assert_int_equal(lxp_sock_retry(&p), -LXP_EAGAIN);
+
+	hc = socket(AF_INET, SOCK_STREAM, 0);
+	assert_true(hc >= 0);
+	assert_int_equal(connect(hc, (struct sockaddr *)&sa, sizeof(sa)), 0);
+	cfd = lxp_sock_retry(&p);
+	assert_true(cfd >= 3);
+	assert_int_equal(lxp_wait_complete(&p, LXP_WAIT_SOCKET), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, cfd, LXP_F_GETFL, 0, 0, 0, 0),
+			 LXP_O_RDWR | LXP_O_NONBLOCK);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, cfd, LXP_F_GETFD, 0, 0, 0, 0),
+			 LXP_FD_CLOEXEC);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_recv, cfd, (long)(uintptr_t)gbuf, sizeof(gbuf), 0,
+				     0, 0),
+			 -LXP_EAGAIN);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
 
 	close(hc);
 	lxp_syscall(&p, LXP_NR_close, cfd, 0, 0, 0, 0, 0);
