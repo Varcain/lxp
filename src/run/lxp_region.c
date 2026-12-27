@@ -149,10 +149,50 @@ int lxp_region_put(lxp_region_ref_t ref)
 	return 0;
 }
 
+void lxp_signal_release_snapshots(lxp_proc_t *p)
+{
+	if (!p->sig_snapshots)
+		return;
+	lxp_coord_map(p->mm->region.index);
+	lxp_arena_free(p->mm->arena, p->sig_snapshots);
+	p->sig_snapshots = NULL;
+}
+
+/* CLONE_SIGHAND implies CLONE_VM, even across thread groups. Reserve for
+ * every potential recipient before installing an action or publishing a child.
+ * Keep earlier reservations until image teardown, including across resets. */
+int lxp_signal_reserve_snapshots(lxp_proc_t *proc)
+{
+	lxp_proc_t *added[LXP_NSLOT];
+	int count = 0;
+	lxp_coord_map(proc->mm->region.index);
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		lxp_proc_t *p = lxp_slot_proc(s);
+		if ((p != proc && (!p->alive || p->sighand != proc->sighand)) || p->sig_snapshots)
+			continue;
+		p->sig_snapshots =
+			lxp_arena_alloc(p->mm->arena, LXP_SIG_SNAPSHOT_SIZE * LXP_SIGNAL_NEST_MAX);
+		if (!p->sig_snapshots) {
+			while (count)
+				lxp_signal_release_snapshots(added[--count]);
+			return -LXP_ENOMEM;
+		}
+		added[count++] = p;
+		/* Even a nested vfork with a distinct mm can borrow this region. */
+		for (int i = 0; i < LXP_NSLOT; i++) {
+			struct vfork_snapshot_guard *guard = &g_lxp_rt.vfork_guard[i];
+			if (lxp_region_ref_equal(guard->parent_region, p->mm->region))
+				guard->sig_added[s / 8] |= 1u << (s % 8);
+		}
+	}
+	return LXP_OK;
+}
+
 void lxp_region_mm_put(lxp_proc_t *p)
 {
 	if (!p || !p->mm)
 		return;
+	lxp_signal_release_snapshots(p);
 	(void)lxp_region_put(p->mm->region);
 	lxp_proc_mm_put(p);
 }
@@ -333,6 +373,14 @@ int lxp_vfork_restore(lxp_proc_t *par, lxp_region_ref_t snapshot, lxp_slot_ref_t
 				  guard->pool_len < ds ? guard->pool_len : ds);
 	}
 	g_lxp_rt.arenas[par->mm->region.index] = g_lxp_rt.arenas[rsnap];
+	/* The restored arena discarded these blocks. After rollback or slot reuse,
+	 * a new reservation in this same region is still newer than the snapshot. */
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		lxp_proc_t *p = lxp_slot_proc(s);
+		if ((guard->sig_added[s / 8] & (1u << (s % 8))) && p->mm &&
+		    lxp_region_ref_equal(p->mm->region, guard->parent_region))
+			p->sig_snapshots = NULL;
+	}
 	lxp_vfork_guard_reset(child.index);
 	return 0;
 }

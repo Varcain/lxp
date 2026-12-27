@@ -208,6 +208,8 @@ lxp_region_ref_t lxp_region_reserve(int region, lxp_slot_ref_t owner);
 int lxp_region_get(lxp_region_ref_t region);
 int lxp_region_put(lxp_region_ref_t region);
 int lxp_region_commit_address_space(lxp_region_ref_t ref, lxp_slot_ref_t lease_owner);
+int lxp_signal_reserve_snapshots(lxp_proc_t *proc);
+void lxp_signal_release_snapshots(lxp_proc_t *proc);
 void lxp_region_mm_put(lxp_proc_t *proc);
 int lxp_region_release_if_owned(lxp_region_ref_t region, lxp_slot_ref_t owner);
 lxp_region_ref_t lxp_vfork_snapshot(lxp_proc_t *parent, lxp_slot_ref_t child, uintptr_t parent_sp);

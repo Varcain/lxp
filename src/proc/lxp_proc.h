@@ -144,6 +144,7 @@ typedef struct lxp_sighand {
 	uintptr_t restorer;
 	/** Signals whose handler has SA_RESTART, as lxp_sig_bit() masks. */
 	uint64_t restart;
+	uint64_t siginfo; /**< Caught signals requiring a guest siginfo and context. */
 } lxp_sighand_t;
 
 /** Refcounted NOMMU address-space state. CLONE_VM shares this object; a
@@ -367,6 +368,7 @@ typedef struct lxp_proc {
 	 * signal whose bit is set is deferred at delivery until unblocked; a handler blocks
 	 * its own signal for its duration (restored at rt_sigreturn). SIGKILL/SIGSTOP never. */
 	uint64_t sig_blocked;
+	uint8_t *sig_snapshots; /**< Task-owned guest storage for nested signal handlers. */
 	/* rt_sigsuspend, ppoll and pselect6 restore the caller mask on normal
 	 * completion or through the interrupting handler's signal frame. */
 	uint64_t sigsuspend_saved_mask;

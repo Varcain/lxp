@@ -3129,6 +3129,184 @@ static void retry_vfork_child_exec_abort(void)
 	(void)lxp_handle_exit(1);
 }
 
+#define SNAPSHOT_BYTES (752u * LXP_SIGNAL_NEST_MAX)
+#define SNAPSHOT_CHARGE (SNAPSHOT_BYTES + 16u)
+
+static uint8_t *signal_pool(int region, size_t *size)
+{
+	static uint8_t pools[LXP_NREG][4 * SNAPSHOT_CHARGE] __attribute__((aligned(16)));
+	if (size)
+		*size = sizeof(pools[region]);
+	return pools[region];
+}
+
+static lxp_proc_t *signal_parent(void)
+{
+	static lxp_os_ops_t ops;
+	ops = g_mock_eng;
+	ops.memory.dyn_pool = signal_pool;
+	lxp_os_publish(&ops);
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *parent = lxp_slot_proc(0);
+	parent->mm->region_lo = (uintptr_t)g_mock_regions[0];
+	parent->mm->region_hi = parent->mm->region_lo + sizeof(g_mock_regions[0]);
+	parent->stack_lo = parent->mm->region_lo + 128;
+	parent->mm->is_dynamic = 1;
+	parent->mm->arena = lxp_region_arena(0);
+	size_t size;
+	uint8_t *pool = signal_pool(0, &size);
+	assert_int_equal(lxp_arena_init(parent->mm->arena, pool, size), LXP_OK);
+	g_mock.coord_map_region = -1;
+	assert_int_equal(lxp_signal_reserve_snapshots(parent), LXP_OK);
+	assert_int_equal(g_mock.coord_map_region, 0);
+	assert_non_null(parent->sig_snapshots);
+	assert_int_equal((uintptr_t)parent->sig_snapshots % 8, 0);
+	return parent;
+}
+
+static lxp_proc_t *signal_clone(int parent, int slot, unsigned flags)
+{
+	struct fork_txn tx;
+	lxp_proc_child_discard(lxp_slot_proc(slot));
+	assert_int_equal(lxp_fork_txn_prepare(&tx, parent, slot, LXP_CLONE_VM | flags, slot + 1),
+			 LXP_OK);
+	assert_null(tx.child->sig_snapshots);
+	assert_int_equal(lxp_fork_txn_count_child(&tx), LXP_OK);
+	assert_int_equal(lxp_fork_txn_publish(&tx), LXP_OK);
+	assert_int_equal(lxp_fork_txn_commit(&tx), LXP_OK);
+	g_lxp_rt.slots[slot].host_state = SLOT_RUNNING;
+	g_lxp_rt.slots[slot].runnable = 1;
+	return tx.child;
+}
+
+static void test_signal_snapshot_peers(void **state)
+{
+	(void)state;
+	lxp_proc_t *parent = signal_parent();
+	lxp_arena_t *arena = parent->mm->arena;
+	uint8_t *kept = parent->sig_snapshots;
+	assert_false(lxp_arena_free_tracked(arena, kept, SNAPSHOT_BYTES));
+	lxp_proc_t *a = signal_clone(0, 1, LXP_CLONE_SIGHAND);
+	lxp_proc_t *b = signal_clone(0, 2, LXP_CLONE_SIGHAND);
+	lxp_proc_t *other = signal_clone(0, 3, 0);
+	assert_int_equal(lxp_arena_used(arena), SNAPSHOT_CHARGE);
+
+	/* Leave room for just one peer, then retry with room for both. */
+	void *filler = lxp_arena_alloc(arena, 2 * SNAPSHOT_CHARGE - 16u);
+	assert_non_null(filler);
+	assert_int_equal(lxp_signal_reserve_snapshots(a), -LXP_ENOMEM);
+	assert_ptr_equal(parent->sig_snapshots, kept);
+	assert_null(a->sig_snapshots);
+	assert_null(b->sig_snapshots);
+	assert_int_equal(lxp_arena_used(arena), 3 * SNAPSHOT_CHARGE);
+	lxp_arena_free(arena, filler);
+	assert_int_equal(lxp_signal_reserve_snapshots(a), LXP_OK);
+	assert_non_null(a->sig_snapshots);
+	assert_non_null(b->sig_snapshots);
+	assert_ptr_not_equal(a->sig_snapshots, b->sig_snapshots);
+	assert_ptr_not_equal(a->sig_snapshots, kept);
+	assert_null(other->sig_snapshots);
+	uint8_t *first = a->sig_snapshots;
+	assert_int_equal(lxp_signal_reserve_snapshots(parent), LXP_OK);
+	assert_ptr_equal(a->sig_snapshots, first);
+	assert_int_equal(lxp_arena_used(arena), 3 * SNAPSHOT_CHARGE);
+	g_mock.coord_map_region = -1;
+	exit_slot_127(1);
+	assert_int_equal(g_mock.coord_map_region, 0);
+	assert_null(a->sig_snapshots);
+	assert_int_equal(lxp_arena_used(arena), 2 * SNAPSHOT_CHARGE);
+}
+
+static void test_signal_snapshot_fork_abort(void **state)
+{
+	(void)state;
+	lxp_proc_t *parent = signal_parent();
+	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGCHLD);
+	struct fork_txn tx;
+	lxp_proc_child_discard(lxp_slot_proc(1));
+	assert_int_equal(lxp_fork_txn_prepare(&tx, 0, 1, LXP_CLONE_VM, 2), LXP_OK);
+	g_lxp_lifecycle_failpoint = LXP_FAIL_FORK_PUBLISHED;
+	g_mock.coord_map_region = -1;
+	assert_int_equal(lxp_fork_txn_publish(&tx), -LXP_ENOMEM);
+	assert_int_equal(g_mock.coord_map_region, 0);
+	assert_non_null(tx.child->sig_snapshots);
+	assert_ptr_not_equal(parent->sig_snapshots, tx.child->sig_snapshots);
+	g_mock.coord_map_region = -1;
+	lxp_fork_txn_abort(&tx);
+	assert_int_equal(g_mock.coord_map_region, 0);
+	assert_null(tx.child->sig_snapshots);
+	assert_int_equal(lxp_arena_used(parent->mm->arena), SNAPSHOT_CHARGE);
+}
+
+static void test_signal_snapshot_vfork(void **state)
+{
+	(void)state;
+	for (int shared = 0; shared <= 1; shared++) {
+		for (int exec = 0; exec <= 1; exec++) {
+			reset_state(NULL);
+			lxp_proc_t *parent = signal_parent();
+			parent->sighand->siginfo = lxp_sig_bit(LXP_SIGCHLD);
+			if (shared)
+				assert_non_null(
+					signal_clone(0, 2, LXP_CLONE_SIGHAND)->sig_snapshots);
+			size_t used = lxp_arena_used(parent->mm->arena);
+			parent->sig_snapshots[0] = 42;
+			vfork_child(0, 1, 2);
+			lxp_proc_t *child = lxp_slot_proc(1);
+			assert_non_null(child->sig_snapshots);
+			assert_int_equal(child->sighand->siginfo, parent->sighand->siginfo);
+			assert_int_equal(lxp_arena_used(parent->mm->arena), used + SNAPSHOT_CHARGE);
+			if (!shared)
+				parent->sig_snapshots[0] = 0;
+			if (exec)
+				fail_vfork_child_exec();
+			else
+				exit_vfork_child_127();
+			assert_null(child->sig_snapshots);
+			assert_int_equal(parent->sig_snapshots[0], 42);
+			assert_int_equal(lxp_arena_used(parent->mm->arena), used);
+		}
+	}
+}
+
+static void test_signal_snapshot_vfork_retry(void **state)
+{
+	(void)state;
+	lxp_proc_t *parent = signal_parent();
+	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGCHLD);
+	vfork_child(0, 1, 2);
+	lxp_proc_t *child = lxp_slot_proc(1);
+	uint8_t *kept = child->sig_snapshots;
+	assert_non_null(kept);
+	struct exec_txn tx;
+	uint8_t image[128];
+	assert_int_equal(lxp_coordinator_park_slot(1), LXP_OK);
+	reserve_vfork_exec(&tx, image);
+	lxp_exec_txn_abort(&tx, -LXP_ENOEXEC, LXP_EXIT_REASON_EXEC_RESOURCE);
+	assert_ptr_equal(child->sig_snapshots, kept);
+
+	lxp_proc_t *peer = signal_clone(1, 2, LXP_CLONE_SIGHAND);
+	assert_non_null(peer->sig_snapshots);
+	/* A descendant can borrow the same arena with a distinct logical mm. */
+	vfork_child(2, 3, 4);
+	assert_non_null(lxp_slot_proc(3)->sig_snapshots);
+	reserve_vfork_exec(&tx, image);
+	g_mock.abort_fail_slot = 1;
+	g_mock.abort_failures = 2;
+	assert_true(lxp_exec_txn_commit(&tx) < 0);
+	assert_null(child->sig_snapshots);
+	assert_null(peer->sig_snapshots);
+	assert_null(lxp_slot_proc(3)->sig_snapshots);
+	assert_non_null(parent->sig_snapshots);
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
+	assert_ptr_equal(lxp_arena_alloc(parent->mm->arena, SNAPSHOT_BYTES), kept);
+	lxp_primary_slot_clear(1);
+	(void)lxp_handle_exit(1);
+	exit_slot_127(3);
+	exit_slot_127(2);
+	assert_int_equal(lxp_arena_used(parent->mm->arena), 2 * SNAPSHOT_CHARGE);
+}
+
 static void test_vfork_committed_failure_delivers_sigchld(void **state)
 {
 	(void)state;
@@ -4117,6 +4295,10 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_exec_rejects_unloadable_image_without_free_region,
 				       reset_state),
 		cmocka_unit_test_setup(test_exec_stale_snapshot_contains_vfork_pair, reset_state),
+		cmocka_unit_test_setup(test_signal_snapshot_peers, reset_state),
+		cmocka_unit_test_setup(test_signal_snapshot_fork_abort, reset_state),
+		cmocka_unit_test_setup(test_signal_snapshot_vfork, reset_state),
+		cmocka_unit_test_setup(test_signal_snapshot_vfork_retry, reset_state),
 		cmocka_unit_test_setup(test_vfork_child_exec_failure_after_commit_resumes_parent,
 				       reset_state),
 		cmocka_unit_test_setup(test_vfork_child_exit_before_exec_resumes_parent,

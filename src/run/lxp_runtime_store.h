@@ -65,6 +65,7 @@ struct vfork_snapshot_guard {
 	lxp_region_ref_t parent_region;
 	lxp_region_ref_t snapshot;
 	size_t pool_len; /* dyn_pool bytes saved; the rest is the arena's free tail */
+	uint8_t sig_added[(LXP_NSLOT + 7) / 8]; /* slots reserving after this snapshot */
 	uint8_t shared;	 /* no snapshot: a peer shared the parent's memory; restore nothing */
 };
 

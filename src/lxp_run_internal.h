@@ -17,6 +17,9 @@
 #include "proc/lxp_proc.h" /* lxp_proc_t, LXP_SIG_* */
 #include "signal/lxp_signal_policy.h"
 
+/* ARM siginfo_t followed by ucontext_t, one guest record per nesting level. */
+#define LXP_SIG_SNAPSHOT_SIZE (128u + 624u)
+
 /* Context saved at signal delivery and restored at rt_sigreturn. */
 struct sig_save_s {
 	/* r7 too: the sa_restorer stub loads rt_sigreturn's number into it. */

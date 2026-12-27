@@ -120,6 +120,8 @@ int lxp_fork_txn_publish(struct fork_txn *tx)
 {
 	if (fork_txn_validate(tx) != LXP_OK)
 		return -LXP_EINVAL;
+	if (tx->child->sighand->siginfo && lxp_signal_reserve_snapshots(tx->child) != LXP_OK)
+		return -LXP_ENOMEM;
 	tx->child->alive = 1;
 	tx->phase = FORK_TXN_PUBLISHED;
 	return lxp_lifecycle_failpoint_hit(LXP_FAIL_FORK_PUBLISHED) ? -LXP_ENOMEM : LXP_OK;
@@ -136,6 +138,8 @@ void lxp_fork_txn_abort(struct fork_txn *tx)
 		(void)lxp_region_release_if_owned(tx->child->snapshot, tx->child_ref);
 	if (tx->maps_touched && g_lxp_os_ops->memory.map_device)
 		(void)g_lxp_os_ops->memory.map_device(tx->child_ref.index, 0, 0, 0);
+	if (tx->child_constructed)
+		lxp_signal_release_snapshots(tx->child);
 	if (tx->region_acquired)
 		(void)lxp_region_put(tx->parent_region);
 	if (tx->child_constructed)
