@@ -1422,8 +1422,6 @@ void lxp_netfs_close(int oi)
 		return;
 	if (!op->stale && op->fid > 0)
 		clunk_enqueue(op->fid);
-	else
-		fid_free(op->fid);
 	op->used = 0;
 }
 

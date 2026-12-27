@@ -336,6 +336,7 @@ static void test_hostfs_wait_exit_releases_request(void **state)
 #if LXP_ENABLE_NETFS
 static int g_netfs_sock_dummy;
 static uint8_t g_netfs_last_tx;
+static uint32_t g_netfs_newfid;
 static int g_netfs_eof;
 
 static int mock_netfs_sock_open(lxp_af_t af, lxp_sock_type_t type, int proto, lxp_socket_t *out)
@@ -370,8 +371,12 @@ static int mock_netfs_sock_set_nonblock(lxp_socket_t s, int nb)
 static int mock_netfs_sock_send(lxp_socket_t s, const void *d, size_t n, size_t *sent)
 {
 	(void)s;
+	const uint8_t *msg = d;
 	if (n >= 5)
-		g_netfs_last_tx = ((const uint8_t *)d)[4];
+		g_netfs_last_tx = msg[4];
+	if (n >= 15 && msg[4] == 110) /* Twalk: header, fid, newfid */
+		g_netfs_newfid = msg[11] | (uint32_t)msg[12] << 8 | (uint32_t)msg[13] << 16 |
+				 (uint32_t)msg[14] << 24;
 	*sent = n;
 	return LXP_OK;
 }
@@ -471,6 +476,7 @@ static void init_mock_netfs(void)
 {
 	g_lxp_rt.cfg = &g_mock_cfg;
 	g_netfs_last_tx = 0;
+	g_netfs_newfid = 0;
 	g_netfs_eof = 0;
 	lxp_async_gate_init(&g_fs_gate);
 	lxp_providers_publish(&g_mock_netfs_net_ops, NULL, &g_fs_redirect_ops, NULL);
@@ -585,6 +591,8 @@ static void test_netfs_disconnect_releases_pending_opens(void **state)
 	lxp_guest_view_t view;
 	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
 	int installed = complete_mock_open(p, 3);
+	uint32_t old_fid = g_netfs_newfid;
+	assert_true(old_fid > 0);
 	assert_int_equal(lxp_netfs_open(p, "/mnt/pi/file", LXP_O_RDONLY), 0);
 	int detached = p->wait.data.io.object;
 	assert_int_equal(lxp_netfs_retry(p), -LXP_EAGAIN);
@@ -614,7 +622,12 @@ static void test_netfs_disconnect_releases_pending_opens(void **state)
 	assert_int_equal(lxp_netfs_read(p, installed, NULL, 0), -LXP_ESTALE);
 	lxp_netfs_tick(3000000); /* Advance past the reconnect backoff. */
 	assert_int_equal(complete_mock_open(p, 4), detached);
+	uint32_t first_fid = g_netfs_newfid;
+	assert_int_equal(first_fid, old_fid);
 	assert_int_equal(complete_mock_open(p, 5), pending);
+	uint32_t second_fid = g_netfs_newfid;
+	assert_true(second_fid > 0);
+	assert_int_not_equal(second_fid, first_fid);
 	lxp_guest_view_end(&view);
 
 	assert_int_equal(lxp_coordinator_guest_view_begin(1, &view), LXP_OK);
@@ -622,8 +635,20 @@ static void test_netfs_disconnect_releases_pending_opens(void **state)
 	assert_int_equal(lxp_wait_interrupt(peer, LXP_WAIT_NETFS), 0);
 	lxp_guest_view_end(&view);
 	assert_int_equal(lxp_netfs_fstat(pending, NULL, NULL, NULL, NULL), 0);
+
+	/* Closing the stale fd frees its slot, but fd 4 now owns its fid. */
+	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
+	assert_int_equal(lxp_syscall(p, LXP_NR_close, 3, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_netfs_fstat(installed, NULL, NULL, NULL, NULL), -1);
+	assert_false(lxp_netfs_busy());
+	assert_int_equal(complete_mock_open(p, 3), installed);
+	assert_true(g_netfs_newfid > 0);
+	assert_int_not_equal(g_netfs_newfid, first_fid);
+	assert_int_not_equal(g_netfs_newfid, second_fid);
 	for (int fd = 3; fd <= 5; fd++)
 		assert_int_equal(lxp_syscall(p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_true(lxp_netfs_busy()); /* Live closes queue Tclunk. */
+	lxp_guest_view_end(&view);
 	lxp_netfs_shutdown();
 	lxp_providers_clear();
 }
