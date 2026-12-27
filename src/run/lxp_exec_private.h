@@ -38,6 +38,7 @@ struct exec_txn {
 	int slot;
 	int pid;
 	int tgid;
+	uint32_t uid;
 	int pgid;
 	int ppid;
 	int image_index;
@@ -45,6 +46,7 @@ struct exec_txn {
 	uint64_t saved_pending;
 	uint64_t saved_cpu_us;
 	int saved_nice;
+	uint32_t saved_job_uid;
 	uint8_t saved_continued;
 	char comm[sizeof(((lxp_proc_t *)0)->comm)];
 	uint8_t region_acquired;

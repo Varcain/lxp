@@ -15,6 +15,7 @@
 
 struct lxp_child_event {
 	int pid;
+	uint32_t uid;
 	int pgid;
 	int value;
 	uint8_t kind;
@@ -47,10 +48,13 @@ static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event 
 
 static void child_notify(lxp_proc_t *parent, const struct lxp_child_event *event)
 {
-	struct lxp_child_info info = lxp_make_child_info(event->pid, event->kind, event->value);
+	struct lxp_child_info info =
+		lxp_make_child_info(event->pid, event->uid, event->kind, event->value);
 	lxp_signal_post(parent, event->notify,
-			(struct lxp_signal_source){
-				.pid = info.pid, .code = info.code, .status = info.status});
+			(struct lxp_signal_source){.pid = info.pid,
+						   .uid = info.uid,
+						   .code = info.code,
+						   .status = info.status});
 }
 
 static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *event, int notify)
@@ -70,8 +74,8 @@ static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *
 		/* Both calls validated the output in the parent's image before parking. */
 		lxp_coord_map(parent->mm->region.index);
 		if (waitid) {
-			struct lxp_child_info info =
-				lxp_make_child_info(event->pid, event->kind, event->value);
+			struct lxp_child_info info = lxp_make_child_info(event->pid, event->uid,
+									 event->kind, event->value);
 			result = lxp_copy_to_guest(parent, status, &info, sizeof(info));
 		} else {
 			int value = lxp_child_wait_status(event->kind, event->value);
@@ -141,6 +145,7 @@ static void child_event_queue(lxp_thread_group_t *group, const struct lxp_child_
 		return;
 	int index = group->child_count++;
 	group->child_pid[index] = event->pid;
+	group->child_uid[index] = event->uid;
 	group->child_pgid[index] = event->pgid;
 	group->child_status[index] = event->value;
 	group->child_kind[index] = event->kind;
@@ -205,11 +210,12 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	return consumer != NULL;
 }
 
-void lxp_reap_to_parent(int ppid, int cpid, int pgid, int status, int exit_signal, int adopted,
-			int clone)
+void lxp_reap_to_parent(int ppid, int cpid, int pgid, uint32_t uid, int status, int exit_signal,
+			int adopted, int clone)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
+		.uid = uid,
 		.pgid = pgid,
 		.value = status,
 		.kind = LXP_CHILD_EXITED,
@@ -247,10 +253,12 @@ int lxp_child_pgid(int ppid, int pid)
 	return 0;
 }
 
-void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int clone)
+void lxp_notify_parent_stopped(int ppid, int cpid, uint32_t uid, int stopsig, int adopted,
+			       int clone)
 {
 	const struct lxp_child_event event = {
 		.pid = cpid,
+		.uid = uid,
 		.pgid = lxp_child_pgid(ppid, cpid),
 		.value = stopsig,
 		.kind = LXP_CHILD_STOPPED,
@@ -285,8 +293,10 @@ void lxp_child_stop_cleared(lxp_proc_t *child)
  * clears: it costs no child record, so a parent that never asks pays nothing. */
 void lxp_notify_parent_continued(lxp_proc_t *child)
 {
+	child->job_uid = child->group->uid.real;
 	const struct lxp_child_event event = {
 		.pid = child->pid,
+		.uid = child->job_uid,
 		.pgid = child->group->pgid,
 		.kind = LXP_CHILD_CONTINUED,
 		.notify = LXP_SIGCHLD,
@@ -297,7 +307,7 @@ void lxp_notify_parent_continued(lxp_proc_t *child)
 }
 
 int lxp_child_take_live(const lxp_proc_t *parent, const struct lxp_child_wait *wait, int *kind,
-			int *value)
+			int *value, uint32_t *uid)
 {
 	for (int slot = 0; slot < LXP_NSLOT; slot++) {
 		lxp_proc_t *p = lxp_slot_proc(slot);
@@ -312,6 +322,7 @@ int lxp_child_take_live(const lxp_proc_t *parent, const struct lxp_child_wait *w
 			continue;
 		*kind = report;
 		*value = stop;
+		*uid = p->job_uid;
 		if (!(wait->options & LXP_WNOWAIT)) {
 			if (stop)
 				p->overflow_stop = 0;

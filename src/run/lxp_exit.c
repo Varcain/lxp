@@ -106,8 +106,9 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 	}
 
 	if (group_is_dead) {
-		lxp_reap_to_parent(ppid, tgid, group->pgid, lxp_encode_wstatus(status, term_sig),
-				   notify, adopted, exit_signal != LXP_SIGCHLD);
+		lxp_reap_to_parent(ppid, tgid, group->pgid, group->uid.real,
+				   lxp_encode_wstatus(status, term_sig), notify, adopted,
+				   exit_signal != LXP_SIGCHLD);
 		lxp_reparent_children(tgid);
 	}
 	if (parent_slot >= 0)

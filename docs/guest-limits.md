@@ -107,9 +107,11 @@ With `SA_SIGINFO`, a handler receives the signal number and pointers to
 an ARM `siginfo_t` and `ucontext_t` valid during that handler. Repeated
 signals coalesce and keep the first pending source. User signals report
 the sender's process ID and real UID at send time. Kernel signals report
-UID zero. Child events report the child ID, event code and status with
-UID zero. LXP does not queue real-time signals or write signal information
-for `rt_sigtimedwait`.
+UID zero. Child notifications and `waitid` report the child ID, event
+code, status and real UID at exit, stop or continue. A later UID change
+leaves that report intact, even when a wait selects a stopped child by
+its current process group. LXP does not queue real-time signals or write
+signal information for `rt_sigtimedwait`.
 
 The context shows the saved mask, core registers and Cortex-M xPSR at
 the return or restart point. The floating-point extension area is zero.

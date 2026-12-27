@@ -555,9 +555,9 @@ long lxp_sys_reboot(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
-struct lxp_child_info lxp_make_child_info(int pid, int kind, int value)
+struct lxp_child_info lxp_make_child_info(int pid, uint32_t uid, int kind, int value)
 {
-	struct lxp_child_info info = {.signo = LXP_SIGCHLD, .pid = pid};
+	struct lxp_child_info info = {.signo = LXP_SIGCHLD, .pid = pid, .uid = uid};
 	if (kind == LXP_CHILD_STOPPED) {
 		info.code = LXP_CLD_STOPPED;
 		info.status = value;
@@ -581,13 +581,13 @@ int lxp_child_wait_status(int kind, int value)
 	return kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(value) : value;
 }
 
-static int child_result(lxp_proc_t *proc, const struct lxp_child_wait *wait, int pid, int kind,
-			int value)
+static int child_result(lxp_proc_t *proc, const struct lxp_child_wait *wait, int pid, uint32_t uid,
+			int kind, int value)
 {
 	if (wait->waitid) {
 		struct lxp_child_info info = {0};
 		if (pid)
-			info = lxp_make_child_info(pid, kind, value);
+			info = lxp_make_child_info(pid, uid, kind, value);
 		return wait->status ? lxp_copy_to_guest(proc, wait->status, &info, sizeof(info))
 				    : 0;
 	}
@@ -615,21 +615,23 @@ static long wait_child(lxp_proc_t *proc, struct lxp_child_wait child)
 			pgid = lxp_child_pgid(group->tgid, pid);
 		if (!lxp_wait_sees(&child, pid, pgid, group->child_clone[i]))
 			continue;
+		uint32_t uid = group->child_uid[i];
 		int code = group->child_status[i];
 		if (!(child.options & LXP_WNOWAIT))
 			lxp_child_record_drop(group, i);
-		return child_result(proc, &child, pid, kind, code);
+		return child_result(proc, &child, pid, uid, kind, code);
 	}
 	if (child.options & (LXP_WSTOPPED | LXP_WCONTINUED)) {
 		int kind, value;
-		int pid = lxp_child_take_live(proc, &child, &kind, &value);
+		uint32_t uid;
+		int pid = lxp_child_take_live(proc, &child, &kind, &value, &uid);
 		if (pid)
-			return child_result(proc, &child, pid, kind, value);
+			return child_result(proc, &child, pid, uid, kind, value);
 	}
 	if (!lxp_child_waitable(proc, &child))
 		return -LXP_ECHILD;
 	if (child.options & LXP_WNOHANG)
-		return child_result(proc, &child, 0, 0, 0);
+		return child_result(proc, &child, 0, 0, 0, 0);
 	lxp_wait_t wait = {
 		.kind = LXP_WAIT_CHILD,
 		.data.child = child,

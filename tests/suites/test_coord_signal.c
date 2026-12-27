@@ -46,7 +46,7 @@ static void test_stopped_wait_completion_is_retained_until_sigcont(void **state)
 	parent->stop_kind = LXP_STOP_PARKED;
 	parent->stop_sig = LXP_SIGSTOP;
 
-	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, 1, /*status*/ 42 << 8, LXP_SIGCHLD, 0, 0);
+	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, 1, 0, /*status*/ 42 << 8, LXP_SIGCHLD, 0, 0);
 
 	assert_true(parent->stopped);
 	assert_int_equal(parent->stop_kind, LXP_STOP_READY);
@@ -1210,7 +1210,7 @@ static void test_signal_sources(void **state)
 	target->sig_blocked = 0;
 	assert_int_equal(lxp_pending_take(target), LXP_SIGCHLD);
 	/* A second arrival before handler entry must leave the snapshot intact. */
-	lxp_reap_to_parent(3, 42, 3, LXP_SIGTERM, LXP_SIGCHLD, 0, 0);
+	lxp_reap_to_parent(3, 42, 3, 0, LXP_SIGTERM, LXP_SIGCHLD, 0, 0);
 	assert_int_equal(taken->pid, 70001);
 	assert_int_equal(taken->uid, 0xabcdef01u);
 	assert_int_equal(taken->code, 0);
@@ -1896,7 +1896,7 @@ static void test_stop_notify_wakes_wuntraced_waiter(void **state)
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, LXP_WUNTRACED, &status);
 	g_lxp_rt.slots[0].host_state = SLOT_PARKED;
 
-	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0, 0);
+	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, 0, LXP_SIGTSTP, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, 7);
@@ -1918,7 +1918,7 @@ static void test_stop_notify_queues_without_wuntraced(void **state)
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, 0, NULL);
 
-	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, LXP_SIGTSTP, 0, 0);
+	lxp_notify_parent_stopped(/*ppid*/ 1, /*cpid*/ 7, 0, LXP_SIGTSTP, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 0); /* the waiter is not woken */
 	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_CHILD);
@@ -1942,15 +1942,17 @@ static lxp_proc_t *adopted_orphan(lxp_proc_t **init)
 	(*init)->pid = (*init)->group->tgid = 1;
 	proc->pid = proc->group->tgid = 7;
 	proc->group->ppid = 20;
+	proc->group->uid.real = 701;
 	lxp_reparent_children(20);
 	return proc;
 }
 
-static void assert_stop_only_signals_init(const lxp_proc_t *proc, const lxp_proc_t *init)
+static void assert_stop_only_signals_init(const lxp_proc_t *proc, lxp_proc_t *init)
 {
 	assert_true(proc->stopped);
 	assert_int_equal(init->group->child_count, 0);
-	assert_true(init->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(lxp_pending_take(init), LXP_SIGCHLD);
+	assert_int_equal(lxp_signal_sources(init)->taken.uid, 701);
 }
 
 /* An adopted child's stop only raises SIGCHLD in init, on every path a stop takes. Init
@@ -1969,6 +1971,7 @@ static void test_adopted_child_stop_only_signals_init(void **state)
 	frame.r[7] = LXP_NR_gettid;
 	proc->pending_sigs = lxp_sig_bit(LXP_SIGSTOP);
 	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &frame), LXP_OK);
+	proc->group->uid.real = 702; /* A peer changed IDs before publication. */
 	struct lxp_claimed_event claimed = lxp_coordinator_claim_event(&cursor);
 	(void)lxp_handle_primary_event(claimed.slot, claimed.type, &next_pid);
 	assert_stop_only_signals_init(proc, init);
@@ -2619,7 +2622,7 @@ static void test_sigtimedwait_child(void **state)
 	assert_true(scan.any_busy);
 	assert_int_equal(scan.next_deadline_us, UINT64_MAX);
 	assert_int_equal(scan.wait_policy, 0);
-	lxp_reap_to_parent(1, 7, 1, 42 << 8, LXP_SIGCHLD, 0, 0);
+	lxp_reap_to_parent(1, 7, 1, 0, 42 << 8, LXP_SIGCHLD, 0, 0);
 	assert_true(lxp_scan_blocked(INT64_MAX).progress);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, LXP_SIGCHLD);
@@ -3025,10 +3028,7 @@ static void test_siginfo_restart(void **state)
 	*r = (struct lxp_resume_ctx){
 		.r1 = 11, .r2 = 22, .r4_11 = {[5] = 99}, .sp = 4096, .pc = 0x203};
 	g_lxp_rt.slots[0].syscall_r0 = 42;
-	lxp_signal_latch_from(
-		p, LXP_SIGCHLD,
-		(struct lxp_signal_source){
-			.pid = 47, .uid = 0xfedcba98u, .code = LXP_CLD_EXITED, .status = 123});
+	lxp_reap_to_parent(1, 47, 1, 0xfedcba98u, 123 << 8, LXP_SIGCHLD, 0, 0);
 	assert_int_equal(lxp_pending_take(p), LXP_SIGCHLD);
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
 	lxp_deliver_signal_parked(0, p, LXP_SIGCHLD, -LXP_EINTR, 1);

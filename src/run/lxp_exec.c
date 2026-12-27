@@ -23,6 +23,7 @@ void lxp_exec_txn_init(struct exec_txn *tx, int slot)
 	tx->parent_ref = tx->old->vfork_parent;
 	tx->pid = tx->old->pid;
 	tx->tgid = tx->old->group->tgid;
+	tx->uid = tx->old->group->uid.real;
 	tx->pgid = tx->old->group->pgid;
 	tx->group = tx->old->group;
 	tx->ppid = tx->old->group->ppid;
@@ -95,6 +96,7 @@ static void exec_txn_detach_old(struct exec_txn *tx)
 	tx->saved_pending = old->pending_sigs;
 	tx->saved_cpu_us = old->mm->cpu_us;
 	tx->saved_continued = old->continued;
+	tx->saved_job_uid = old->job_uid;
 	tx->saved_nice = lxp_proc_nice_get(old);
 	old->files = NULL;
 	old->fs_context = NULL;
@@ -182,6 +184,7 @@ void lxp_exec_txn_adopt_old_resources(struct exec_txn *tx)
 	image->pending_sigs = tx->saved_pending;
 	image->mm->cpu_us = tx->saved_cpu_us;
 	image->continued = tx->saved_continued;
+	image->job_uid = tx->saved_job_uid;
 	/* As Linux, caught signals reset to SIG_DFL but ignored ones stay ignored
 	 * (nohup), all without flags or restorer: the fresh table has none. */
 	for (int sig = 1; sig < LXP_NSIG; sig++)
@@ -237,8 +240,9 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	/* Peers stopped at the commit report the process exit as the last one goes. */
 	int group_is_dead = lxp_thread_group_live_count(tx->group) == 0;
 	if (group_is_dead)
-		lxp_reap_to_parent(tx->ppid, tx->tgid, tx->pgid, lxp_encode_wstatus(127, 0),
-				   LXP_SIGCHLD, tx->adopted, 0); /* exec reset the exit signal */
+		lxp_reap_to_parent(tx->ppid, tx->tgid, tx->pgid, tx->uid,
+				   lxp_encode_wstatus(127, 0), LXP_SIGCHLD, tx->adopted,
+				   0); /* exec reset the exit signal */
 	exec_txn_resume_parent(tx);
 }
 

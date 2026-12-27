@@ -189,11 +189,7 @@ enum lxp_signal_action lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc,
 	 * and publish a typed stop event; the coordinator owns the native suspend and
 	 * later resumes this exact context on SIGCONT. */
 	if (action == LXP_SIGNAL_STOP) {
-		proc->stopped = 1;
-		proc->continued = 0;
-		proc->stop_kind = LXP_STOP_READY;
-		proc->stop_sig = (uint8_t)sig;
-		proc->stop_r0 = ret;
+		lxp_proc_stop(proc, sig, LXP_STOP_READY, ret);
 		lxp_park_frame(f, proc);
 		return action;
 	}

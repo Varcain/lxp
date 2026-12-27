@@ -197,6 +197,7 @@ typedef struct lxp_thread_group {
 	int exiting;
 	int exit_status;
 	int child_pid[LXP_MAX_CHILD];
+	uint32_t child_uid[LXP_MAX_CHILD];
 	int child_pgid[LXP_MAX_CHILD];
 	int child_status[LXP_MAX_CHILD]; /* exits: wait(2) status word; stops: the stop signal */
 	uint8_t child_kind[LXP_MAX_CHILD];
@@ -214,6 +215,7 @@ static inline void lxp_child_record_drop(lxp_thread_group_t *group, int i)
 {
 	for (int j = i + 1; j < group->child_count; j++) {
 		group->child_pid[j - 1] = group->child_pid[j];
+		group->child_uid[j - 1] = group->child_uid[j];
 		group->child_pgid[j - 1] = group->child_pgid[j];
 		group->child_status[j - 1] = group->child_status[j];
 		group->child_kind[j - 1] = group->child_kind[j];
@@ -377,6 +379,7 @@ typedef struct lxp_proc {
 	 * its own signal for its duration (restored at rt_sigreturn). SIGKILL/SIGSTOP never. */
 	uint64_t sig_blocked;
 	uint8_t *sig_snapshots; /**< Task-owned guest storage for nested signal handlers. */
+	uint32_t job_uid;	/**< Real UID at the last stop or continue. */
 	/* rt_sigsuspend, ppoll and pselect6 restore the caller mask on normal
 	 * completion or through the interrupting handler's signal frame. */
 	uint64_t sigsuspend_saved_mask;
@@ -412,6 +415,17 @@ typedef struct lxp_proc {
 	uint64_t alarm_deadline_us; /**< setitimer(ITIMER_REAL)/alarm() fire time; 0 = disarmed. */
 	uint64_t alarm_interval_us; /**< Repeating interval (0 = one-shot); re-arms on fire. */
 } lxp_proc_t;
+
+/* A peer can change the group's UID before the coordinator publishes a stop. */
+static inline void lxp_proc_stop(lxp_proc_t *proc, int sig, uint8_t kind, long result)
+{
+	proc->stopped = 1;
+	proc->continued = 0;
+	proc->stop_kind = kind;
+	proc->stop_sig = (uint8_t)sig;
+	proc->job_uid = proc->group->uid.real;
+	proc->stop_r0 = result;
+}
 
 /** Publish one action/wait. A second live record fails with @c -LXP_EAGAIN. */
 int lxp_intent_begin(lxp_proc_t *proc, const lxp_intent_t *intent);

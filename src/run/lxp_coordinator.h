@@ -180,7 +180,8 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret, in
 void lxp_complete_parked_call(lxp_slot_ref_t ref, long result);
 /* @p adopted: the child's group was handed to init (lxp_thread_group_t.adopted).
  * @p clone: its exit signal is not SIGCHLD, so only wait4(__WCLONE) sees the event. */
-void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int clone);
+void lxp_notify_parent_stopped(int ppid, int cpid, uint32_t uid, int stopsig, int adopted,
+			       int clone);
 /* @p child continues or dies: its parent may no longer collect the stop. */
 void lxp_child_stop_cleared(lxp_proc_t *child);
 /* SIGCONT resumed @p child from a stop: complete a wait4(WCONTINUED) or keep the report. */
@@ -188,8 +189,8 @@ void lxp_notify_parent_continued(lxp_proc_t *child);
 void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc);
 /* @p status: the wait(2) status word (lxp_encode_wstatus).
  * @p exit_signal: the signal the parent gets (clone's low byte; 0 = none). */
-void lxp_reap_to_parent(int ppid, int cpid, int pgid, int status, int exit_signal, int adopted,
-			int clone);
+void lxp_reap_to_parent(int ppid, int cpid, int pgid, uint32_t uid, int status, int exit_signal,
+			int adopted, int clone);
 /* Hand the live children of the dead process @p ppid to init (pid 1). */
 void lxp_reparent_children(int ppid);
 int lxp_fork_capacity_available(const lxp_proc_t *proc);

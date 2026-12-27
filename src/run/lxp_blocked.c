@@ -347,12 +347,8 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 					return 0;
 				continue;
 			}
-			proc->stopped = 1;
-			proc->continued = 0;
-			proc->stop_kind = LXP_STOP_PARKED;
-			proc->stop_sig = (uint8_t)sig;
-			proc->stop_r0 = 0;
-			lxp_notify_parent_stopped(proc->group->ppid, proc->pid, sig,
+			lxp_proc_stop(proc, sig, LXP_STOP_PARKED, 0);
+			lxp_notify_parent_stopped(proc->group->ppid, proc->pid, proc->job_uid, sig,
 						  proc->group->adopted,
 						  proc->group->exit_signal != LXP_SIGCHLD);
 			scan->progress = 1;
