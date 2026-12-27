@@ -134,6 +134,48 @@ static int child_event_notifies(const lxp_proc_t *parent, const struct lxp_child
 				  !lxp_sig_nocldstop(parent)));
 }
 
+/* Each live group reserves an exit, but every stopped thread can have a report. */
+static int retain_stop(int ppid, int pid, int sig, int clone)
+{
+	for (int slot = 0; slot < LXP_NSLOT; slot++) {
+		lxp_proc_t *p = lxp_slot_proc(slot);
+		if (p && p->alive && p->pid == pid && p->stopped && p->group &&
+		    p->group->ppid == ppid && !p->group->adopted) {
+			p->overflow_stop = (uint8_t)sig;
+			p->overflow_clone = (uint8_t)clone;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void child_event_queue(lxp_thread_group_t *group, const struct lxp_child_event *event)
+{
+	if (group->child_count == LXP_MAX_CHILD) {
+		if (event->kind == LXP_CHILD_STOPPED) {
+			(void)retain_stop(group->tgid, event->pid, event->value, event->clone);
+			return;
+		}
+		/* Move the newest stop back to its task and append the exit in order. */
+		for (int i = group->child_count - 1; i >= 0; i--) {
+			if (group->child_kind[i] == LXP_CHILD_STOPPED &&
+			    retain_stop(group->tgid, group->child_pid[i], group->child_status[i],
+					group->child_clone[i])) {
+				lxp_child_record_drop(group, i);
+				break;
+			}
+		}
+	}
+	if (group->child_count < 0 || group->child_count >= LXP_MAX_CHILD)
+		return;
+	int index = group->child_count++;
+	group->child_pid[index] = event->pid;
+	group->child_pgid[index] = event->pgid;
+	group->child_status[index] = event->value;
+	group->child_kind[index] = event->kind;
+	group->child_clone[index] = event->clone;
+}
+
 /* Returns 1 when a parked waiter consumed the event. */
 static int child_event_publish(int ppid, const struct lxp_child_event *event)
 {
@@ -184,15 +226,8 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	}
 
 	/* A continue stays in the child (lxp_notify_parent_continued) and is never queued. */
-	if (!consumer && event->kind != LXP_CHILD_CONTINUED && parent->group->child_count >= 0 &&
-	    parent->group->child_count < LXP_MAX_CHILD) {
-		int index = parent->group->child_count++;
-		parent->group->child_pid[index] = event->pid;
-		parent->group->child_pgid[index] = event->pgid;
-		parent->group->child_status[index] = event->value;
-		parent->group->child_kind[index] = event->kind;
-		parent->group->child_clone[index] = event->clone;
-	}
+	if (!consumer && event->kind != LXP_CHILD_CONTINUED)
+		child_event_queue(parent->group, event);
 	/* After exec, a child may no longer match a parked __WCLONE wait. */
 	if (event->kind == LXP_CHILD_EXITED)
 		child_waiters_echild(ppid);
@@ -257,8 +292,9 @@ void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int
 
 /* Linux keeps one stop state per child, cleared by SIGCONT or death: drop the stop
  * notice the parent has not collected. The kind check keeps a reused pid's exit. */
-void lxp_child_stop_cleared(const lxp_proc_t *child)
+void lxp_child_stop_cleared(lxp_proc_t *child)
 {
+	child->overflow_stop = 0;
 	const struct lxp_child_event event = {
 		.pid = child->pid, .pgid = child->group->pgid, .kind = LXP_CHILD_STOPPED};
 	lxp_proc_t *parent = parent_task_for_child(child->group->ppid, &event);
@@ -289,18 +325,29 @@ void lxp_notify_parent_continued(lxp_proc_t *child)
 	child->continued = !child_event_publish(child->group->ppid, &event);
 }
 
-int lxp_child_take_continued(const lxp_proc_t *parent, const struct lxp_child_wait *wait)
+int lxp_child_take_live(const lxp_proc_t *parent, const struct lxp_child_wait *wait, int *kind,
+			int *value)
 {
 	for (int slot = 0; slot < LXP_NSLOT; slot++) {
 		lxp_proc_t *p = lxp_slot_proc(slot);
-		if (p && p->alive && p->continued && p->group &&
-		    p->group->ppid == parent->group->tgid && !p->group->adopted &&
-		    lxp_wait_sees(wait, p->pid, p->group->pgid,
-				  p->group->exit_signal != LXP_SIGCHLD)) {
-			if (!(wait->options & LXP_WNOWAIT))
+		if (!p || !p->alive || !p->group || p->group->ppid != parent->group->tgid ||
+		    p->group->adopted)
+			continue;
+		int stop = p->overflow_stop;
+		int report = stop ? LXP_CHILD_STOPPED : LXP_CHILD_CONTINUED;
+		int clone = stop ? p->overflow_clone : p->group->exit_signal != LXP_SIGCHLD;
+		if ((!stop && !p->continued) || !lxp_wait_selects(wait, report) ||
+		    !lxp_wait_sees(wait, p->pid, p->group->pgid, clone))
+			continue;
+		*kind = report;
+		*value = stop;
+		if (!(wait->options & LXP_WNOWAIT)) {
+			if (stop)
+				p->overflow_stop = 0;
+			else
 				p->continued = 0;
-			return p->pid;
 		}
+		return p->pid;
 	}
 	return 0;
 }

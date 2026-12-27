@@ -215,9 +215,12 @@ int lxp_child_waitable(const lxp_proc_t *parent, const struct lxp_child_wait *wa
 	return parent->group->live_children > 0;
 }
 
-/* No process table: no child carries a continue report. */
-int lxp_child_take_continued(const lxp_proc_t *parent, const struct lxp_child_wait *wait)
+/* No process table: no live child reports. */
+int lxp_child_take_live(const lxp_proc_t *parent, const struct lxp_child_wait *wait, int *kind,
+			int *value)
 {
+	(void)kind;
+	(void)value;
 	(void)parent;
 	(void)wait;
 	return 0;

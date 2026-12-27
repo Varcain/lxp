@@ -184,7 +184,7 @@ void lxp_complete_child_pid(lxp_slot_ref_t ref, int result, int notify);
  * @p clone: its exit signal is not SIGCHLD, so only wait4(__WCLONE) sees the event. */
 void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int clone);
 /* @p child continues or dies: its parent may no longer collect the stop. */
-void lxp_child_stop_cleared(const lxp_proc_t *child);
+void lxp_child_stop_cleared(lxp_proc_t *child);
 /* SIGCONT resumed @p child from a stop: complete a wait4(WCONTINUED) or keep the report. */
 void lxp_notify_parent_continued(lxp_proc_t *child);
 void lxp_notify_guest_exit(int slot, const lxp_proc_t *proc);

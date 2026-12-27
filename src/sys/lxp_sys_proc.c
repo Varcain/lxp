@@ -429,7 +429,7 @@ static long wait_child(lxp_proc_t *proc, struct lxp_child_wait child)
 	lxp_thread_group_t *group = proc->group;
 	if (!group)
 		return -LXP_ECHILD;
-	/* Take the oldest selected record, then check live children for a continue. */
+	/* Queued records take precedence over overflow stops and continues in slot order. */
 	for (int i = 0; i < group->child_count; i++) {
 		int kind = group->child_kind[i];
 		if (!lxp_wait_selects(&child, kind))
@@ -445,10 +445,11 @@ static long wait_child(lxp_proc_t *proc, struct lxp_child_wait child)
 			lxp_child_record_drop(group, i);
 		return child_result(proc, &child, pid, kind, code);
 	}
-	if (child.options & LXP_WCONTINUED) {
-		int pid = lxp_child_take_continued(proc, &child);
+	if (child.options & (LXP_WSTOPPED | LXP_WCONTINUED)) {
+		int kind, value;
+		int pid = lxp_child_take_live(proc, &child, &kind, &value);
 		if (pid)
-			return child_result(proc, &child, pid, LXP_CHILD_CONTINUED, 0);
+			return child_result(proc, &child, pid, kind, value);
 	}
 	if (!lxp_child_waitable(proc, &child))
 		return -LXP_ECHILD;

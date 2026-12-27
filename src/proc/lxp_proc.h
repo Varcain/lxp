@@ -346,7 +346,8 @@ typedef struct lxp_proc {
 	int exit_status;	      /**< Low 8 bits of the exit code. */
 	uint8_t exit_reason; /**< @c LXP_EXIT_REASON_* host-side termination attribution. */
 	uint8_t exit_signal; /**< Signal number for SIGNAL / SIGNAL_DEPTH / MEMORY_FAULT. */
-	uint16_t _exit_pad;
+	uint8_t overflow_stop;	/**< Published stop signal held outside a full parent queue. */
+	uint8_t overflow_clone; /**< Clone filter for overflow_stop. */
 	uint32_t exit_detail;	/**< Port-defined fault status (0 for core-originated exits). */
 	uintptr_t exit_address; /**< Port-defined fault address, when one is valid. */
 	uintptr_t exit_pc;	/**< Faulting PC reported by the port, or 0. */

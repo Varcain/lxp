@@ -2782,6 +2782,78 @@ static void test_full_queue_keeps_exit_of_stopped_child(void **state)
 	assert_int_equal(group->child_kind[LXP_MAX_CHILD - 1], LXP_CHILD_EXITED);
 }
 
+/* Two stops in one group compete with another group's reserved exit record. */
+static lxp_proc_t *fill_child_queue(int exit_first)
+{
+	make_clone_parent(0, 0);
+	for (int i = 0; i < LXP_MAX_CHILD - 2; i++)
+		exit_slot(clone_thread_like(0, LXP_SIGCHLD, 100 + i), i);
+	int leader = clone_thread_like(0, LXP_SIGCHLD, 21);
+	int other = clone_thread_like(0, LXP_SIGCHLD, 23);
+	int peer = clone_thread_like(leader, LXP_CLONE_THREAD, 22);
+	scan_signal(park_sleeping(leader), LXP_SIGSTOP);
+	if (exit_first)
+		exit_slot(other, 7);
+	lxp_proc_t *thread = park_sleeping(peer);
+	scan_signal(thread, LXP_SIGSTOP);
+	if (!exit_first)
+		exit_slot(other, 7);
+	return thread;
+}
+
+static void check_full_child_queue(int exit_first)
+{
+	(void)fill_child_queue(exit_first);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	long out = (long)p->mm->region_lo + 16;
+	assert_int_equal(p->group->live_children, 1);
+	assert_int_equal(lxp_syscall(p, LXP_NR_wait4, 23, out, LXP_WNOHANG, 0, 0, 0), 23);
+	assert_int_equal(*(int *)out, 7 << 8);
+	assert_int_equal(wait_nohang(p, 23, 0), -LXP_ECHILD);
+	memset((void *)out, 0xab, 128);
+	for (int i = 0; i < 2; i++) {
+		assert_int_equal(wait_id(p, LXP_P_PID, 22, out,
+					 LXP_WSTOPPED | LXP_WNOWAIT | LXP_WNOHANG),
+				 0);
+		check_child_info(out, 5, 22, LXP_SIGSTOP);
+	}
+	for (int i = 0; i < LXP_MAX_CHILD - 2; i++)
+		assert_int_equal(wait_nohang(p, -1, LXP_WUNTRACED), 100 + i);
+	assert_int_equal(wait_nohang(p, -1, LXP_WUNTRACED), 21);
+	assert_int_equal(wait_nohang(p, -1, LXP_WUNTRACED), 22);
+	assert_int_equal(wait_nohang(p, -1, LXP_WUNTRACED), 0);
+}
+
+static void test_exit_after_thread_stops(void **state)
+{
+	(void)state;
+	check_full_child_queue(0);
+}
+
+static void test_thread_stop_after_exit(void **state)
+{
+	(void)state;
+	check_full_child_queue(1);
+}
+
+static void test_resume_clears_overflow_stop(void **state)
+{
+	(void)state;
+	lxp_proc_t *peer = fill_child_queue(1);
+	lxp_proc_t *p = &g_lxp_rt.slots[0].proc;
+	assert_int_equal(wait_nohang(p, 22, LXP_WUNTRACED | LXP_WCLONE), -LXP_ECHILD);
+	assert_int_equal(lxp_syscall(p, LXP_NR_setpgid, 21, 43, 0, 0, 0, 0), 0);
+	assert_int_equal(wait_nohang(p, 21, LXP_WUNTRACED), 21);
+	long out = (long)p->mm->region_lo + 16;
+	memset((void *)out, 0xab, 128);
+	assert_int_equal(wait_id(p, LXP_P_PGID, 43, out, LXP_WSTOPPED | LXP_WNOWAIT | LXP_WNOHANG),
+			 0);
+	check_child_info(out, 5, 22, LXP_SIGSTOP);
+	scan_signal(peer, LXP_SIGCONT);
+	assert_int_equal(wait_nohang(p, 22, LXP_WUNTRACED), -LXP_ECHILD);
+	assert_int_equal(wait_nohang(p, 22, LXP_WCONTINUED), 22);
+}
+
 /* A failed host abort leaves the task alive and stopped: its stop stays until the
  * retried exit commits. */
 static void test_failed_abort_keeps_stop_report(void **state)
@@ -4399,6 +4471,9 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_discarded_cont_resumes_without_handler, reset_state),
 		cmocka_unit_test_setup(test_new_stop_drops_uncollected_continue, reset_state),
 		cmocka_unit_test_setup(test_corruption_kill_drops_stop_report, reset_state),
+		cmocka_unit_test_setup(test_exit_after_thread_stops, reset_state),
+		cmocka_unit_test_setup(test_thread_stop_after_exit, reset_state),
+		cmocka_unit_test_setup(test_resume_clears_overflow_stop, reset_state),
 		cmocka_unit_test_setup(test_full_queue_keeps_exit_of_stopped_child, reset_state),
 		cmocka_unit_test_setup(test_group_exit_drops_stopped_thread_report, reset_state),
 		cmocka_unit_test_setup(test_failed_abort_keeps_stop_report, reset_state),

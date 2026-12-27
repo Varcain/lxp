@@ -42,8 +42,9 @@ struct lxp_child_wait;
 int lxp_child_wait_status(int kind, int value);
 int lxp_child_pgid(int ppid, int pid);
 int lxp_child_waitable(const lxp_proc_t *parent, const struct lxp_child_wait *wait);
-/* Take a matching continue report and return its pid, or 0. */
-int lxp_child_take_continued(const lxp_proc_t *parent, const struct lxp_child_wait *wait);
+/* Take a matching stop or continue report from a live task and return its pid, or 0. */
+int lxp_child_take_live(const lxp_proc_t *parent, const struct lxp_child_wait *wait, int *kind,
+			int *value);
 
 /* Console input discipline (src/run/lxp_console_input.c), driven by the console tty's
  * termios. The coordinator's ^C/^Z check reads input while no guest is reading the
