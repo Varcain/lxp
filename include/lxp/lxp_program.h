@@ -71,7 +71,8 @@ typedef struct lxp_identity {
 	const char *input_name; /**< /dev/input/event0 EVIOCGNAME; default "lxp-touch". */
 } lxp_identity_t;
 
-/** One node in the read-only in-memory rootfs (a flat path to bytes table). */
+/** One node in the read-only in-memory rootfs (a flat path to bytes table).
+ * Zero-initialize hand-built entries for root ownership. */
 typedef struct lxp_file {
 	const char *path;
 	const uint8_t *data;
@@ -79,6 +80,8 @@ typedef struct lxp_file {
 	/** File type and permissions. Zero defaults to a regular file with mode 0644.
 	 * Guest execve requires a regular file with at least one execute bit set. */
 	uint32_t mode;
+	uint32_t uid; /**< Owner user ID. */
+	uint32_t gid; /**< Owner group ID. */
 } lxp_file_t;
 
 #ifdef __cplusplus

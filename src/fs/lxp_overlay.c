@@ -119,8 +119,10 @@ static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp
 	if (fi >= 0 && follow)
 		fi = lxp_fs_follow(p, fi);
 	if (fi >= 0) {
-		lxp_stat_init(st, LXP_INO_ROOTFS + (uint32_t)fi, lxp_file_mode(&p->fs[fi]),
-			      p->fs[fi].size);
+		const lxp_file_t *f = &p->fs[fi];
+		lxp_stat_init(st, LXP_INO_ROOTFS + (uint32_t)fi, lxp_file_mode(f), f->size);
+		st->uid = f->uid;
+		st->gid = f->gid;
 		return 0;
 	}
 	if (path[0] == '/' && path[1] == '\0') {

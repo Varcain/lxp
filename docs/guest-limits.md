@@ -54,8 +54,9 @@ New tmpfs files, directories and symlinks record the creator's effective
 UID and GID. A tmpfs `link` creates an independent copy owned by the caller.
 Path and descriptor stat calls report these IDs across credential changes
 and renames. An open descriptor retains them after unlink. The read-only
-rootfs still reports UID and GID zero. Guest IDs do not enforce filesystem
-access or provide cross-user isolation.
+rootfs reports the UID and GID stored in the archive. A synthetic root
+directory for an archive without a "." entry belongs to UID and GID zero.
+Guest IDs do not enforce filesystem access or provide cross-user isolation.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports

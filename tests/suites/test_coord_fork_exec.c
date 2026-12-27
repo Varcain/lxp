@@ -493,7 +493,7 @@ static void test_exec_rejects_unloadable_image_without_free_region(void **state)
 		assert_false(lxp_region_free(r));
 
 	static const uint8_t passwd[] = "root:x:0:0:root:/root:/bin/sh\n";
-	const lxp_file_t rootfs[] = {{"/etc/passwd", passwd, sizeof(passwd) - 1, 0100644}};
+	const lxp_file_t rootfs[] = {{"/etc/passwd", passwd, sizeof(passwd) - 1, 0100644, 0, 0}};
 	lxp_run_config_t cfg = {.rootfs = rootfs, .rootfs_count = 1};
 	g_lxp_rt.cfg = &cfg;
 	lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;

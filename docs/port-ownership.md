@@ -57,6 +57,11 @@ Without `console.read`, stdin returns EOF.
 
 For a different archive, size `files` in entries and `names` in bytes
 for all absolute paths including their terminating nulls.
+The parser preserves each entry's 32-bit UID and GID and rejects malformed
+owner fields. These fields add eight bytes per `lxp_file_t`. Rebuild LXP
+and all callers together and resize any fixed byte buffers for the table.
+For hand-built tables, zero-initialize entries for root ownership.
+
 Initialization calls the port's optional `rootfs_window` hook before
 reading the archive, then parses it without heap allocation. If it returns
 `LXP_ERR_INVALID_PARAM`, check the configuration, archive and both capacities.

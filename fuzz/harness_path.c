@@ -28,8 +28,8 @@ static uint8_t g_pool[64 * 1024] __attribute__((aligned(16)));
 static const uint8_t k_file_x[] = "x";
 static const char k_link_tgt[] = "/real";
 static const lxp_file_t k_fs[] = {
-	{"/real", k_file_x, sizeof(k_file_x) - 1, 0},
-	{"/link", (const uint8_t *)k_link_tgt, sizeof(k_link_tgt) - 1, LXP_S_IFLNK},
+	{"/real", k_file_x, sizeof(k_file_x) - 1, 0, 0, 0},
+	{"/link", (const uint8_t *)k_link_tgt, sizeof(k_link_tgt) - 1, LXP_S_IFLNK, 0, 0},
 };
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)

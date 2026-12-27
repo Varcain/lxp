@@ -86,8 +86,8 @@ static void test_path_rootfs_resolve(void **s)
 	static const uint8_t body[] = "hi";
 	static const char tgt[] = "/real"; /* symlink payload = target path bytes */
 	const lxp_file_t fs[] = {
-		{"/real", body, sizeof(body) - 1, 0},
-		{"/link", (const uint8_t *)tgt, sizeof(tgt) - 1, LXP_S_IFLNK},
+		{"/real", body, sizeof(body) - 1, 0, 0, 0},
+		{"/link", (const uint8_t *)tgt, sizeof(tgt) - 1, LXP_S_IFLNK, 0, 0},
 	};
 	const uint8_t *d = NULL;
 	size_t n = 0;
@@ -358,8 +358,8 @@ static void test_user_helpers(void **s)
 	assert_int_equal((int)lxp_guest_strnlen(&p, "", 256), 0);
 	assert_true(lxp_guest_strnlen(&p, "abcdef", 3) < 0); /* no NUL within max → -EFAULT */
 
-	const lxp_file_t reg = {"/f", NULL, 0, 0}; /* mode 0 → a regular file */
-	const lxp_file_t dir = {"/d", NULL, 0, LXP_S_IFDIR | 0755u};
+	const lxp_file_t reg = {"/f", NULL, 0, 0, 0, 0}; /* mode 0 → a regular file */
+	const lxp_file_t dir = {"/d", NULL, 0, LXP_S_IFDIR | 0755u, 0, 0};
 	assert_int_equal(lxp_file_mode(&reg), LXP_S_IFREG | 0644u);
 	assert_int_equal(lxp_file_mode(&dir), LXP_S_IFDIR | 0755u);
 }

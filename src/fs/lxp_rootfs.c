@@ -69,8 +69,10 @@ static long fop_getdents_rootfs(lxp_proc_t *p, lxp_ofd_t *s, lxp_dirent_sink_t *
 
 static long fop_fstat_rootfs(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 {
-	lxp_stat_init(st, LXP_INO_ROOTFS + (uint32_t)s->file_idx,
-		      lxp_file_mode(&p->fs[s->file_idx]), p->fs[s->file_idx].size);
+	const lxp_file_t *f = &p->fs[s->file_idx];
+	lxp_stat_init(st, LXP_INO_ROOTFS + (uint32_t)s->file_idx, lxp_file_mode(f), f->size);
+	st->uid = f->uid;
+	st->gid = f->gid;
 	return 0;
 }
 

@@ -790,13 +790,13 @@ static const uint8_t k_motd[] = "Welcome to oveRTOS\n"; /* 19 bytes + NUL */
 static const uint8_t k_elf[] = {0x7f, 'E', 'L', 'F'};
 static const uint8_t k_script[] = "#!/bin/sh -e\necho script\n";
 static const lxp_file_t k_rootfs[] = {
-	{"/", NULL, 0, LXP_S_IFDIR},
-	{"/etc", NULL, 0, LXP_S_IFDIR},
-	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0},
-	{"/bin", NULL, 0, LXP_S_IFDIR},
-	{"/bin/sh", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u},
-	{"/bin/script", k_script, sizeof(k_script) - 1, LXP_S_IFREG | 0755u},
-	{"/tmp", NULL, 0, LXP_S_IFDIR},
+	{"/", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0, 0, 0},
+	{"/bin", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/bin/sh", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u, 0, 0},
+	{"/bin/script", k_script, sizeof(k_script) - 1, LXP_S_IFREG | 0755u, 0, 0},
+	{"/tmp", NULL, 0, LXP_S_IFDIR, 0, 0},
 };
 #define K_ROOTFS_N ((int)(sizeof(k_rootfs) / sizeof(k_rootfs[0])))
 
@@ -808,13 +808,13 @@ static const lxp_file_t k_rootfs[] = {
 static const uint8_t k_bb_elf[] = {0x7f, 'E', 'L', 'F'};
 static const uint8_t k_rcs[] = "#!/bin/sh\necho rcS\n";
 static const lxp_file_t k_lnkfs[] = {
-	{"/", NULL, 0, LXP_S_IFDIR},
-	{"/bin", NULL, 0, LXP_S_IFDIR},
-	{"/bin/busybox", k_bb_elf, sizeof(k_bb_elf), LXP_S_IFREG | 0755u},
-	{"/bin/sh", (const uint8_t *)"busybox", 7, LXP_S_IFLNK},
-	{"/etc", NULL, 0, LXP_S_IFDIR},
-	{"/etc/init.d", NULL, 0, LXP_S_IFDIR},
-	{"/etc/init.d/rcS", k_rcs, sizeof(k_rcs) - 1, LXP_S_IFREG | 0755u},
+	{"/", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/bin", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/bin/busybox", k_bb_elf, sizeof(k_bb_elf), LXP_S_IFREG | 0755u, 0, 0},
+	{"/bin/sh", (const uint8_t *)"busybox", 7, LXP_S_IFLNK, 0, 0},
+	{"/etc", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc/init.d", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc/init.d/rcS", k_rcs, sizeof(k_rcs) - 1, LXP_S_IFREG | 0755u, 0, 0},
 };
 #define K_LNKFS_N ((int)(sizeof(k_lnkfs) / sizeof(k_lnkfs[0])))
 
@@ -1528,16 +1528,16 @@ static void test_lnx_tmpfs_unlink_reclaims_bytes(void **state)
  * with ENOENT under a missing parent, ENOTDIR under a file and ELOOP under a symlink loop,
  * makes nothing, and follows a symlinked parent to the directory it names. */
 static const lxp_file_t k_parent_fs[] = {
-	{"/", NULL, 0, LXP_S_IFDIR},
-	{"/etc", NULL, 0, LXP_S_IFDIR},
-	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0},
-	{"/tmp", NULL, 0, LXP_S_IFDIR},
-	{"/var", NULL, 0, LXP_S_IFDIR},
-	{"/var/tmp", (const uint8_t *)"../tmp", 6, LXP_S_IFLNK},   /* to a rootfs dir */
-	{"/var/run", (const uint8_t *)"/tmp/run", 8, LXP_S_IFLNK}, /* to a tmpfs dir */
-	{"/var/file", (const uint8_t *)"/etc/motd", 9, LXP_S_IFLNK},
-	{"/var/dang", (const uint8_t *)"/nothere", 8, LXP_S_IFLNK},
-	{"/var/loop", (const uint8_t *)"/var/loop", 9, LXP_S_IFLNK},
+	{"/", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0, 0, 0},
+	{"/tmp", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/var", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/var/tmp", (const uint8_t *)"../tmp", 6, LXP_S_IFLNK, 0, 0},	 /* to a rootfs dir */
+	{"/var/run", (const uint8_t *)"/tmp/run", 8, LXP_S_IFLNK, 0, 0}, /* to a tmpfs dir */
+	{"/var/file", (const uint8_t *)"/etc/motd", 9, LXP_S_IFLNK, 0, 0},
+	{"/var/dang", (const uint8_t *)"/nothere", 8, LXP_S_IFLNK, 0, 0},
+	{"/var/loop", (const uint8_t *)"/var/loop", 9, LXP_S_IFLNK, 0, 0},
 };
 
 static void create_ok(lxp_proc_t *p, const char *path)
@@ -2004,18 +2004,18 @@ static void test_lnx_exec_checks_interpreter(void **state)
 	static const uint8_t to_loop[] = "loop", to_ldx[] = "ld-x.so", script[] = "#!/bin/dyn\n";
 	/* Each case renames one of fs[6..9] to /lib/ld-x.so. */
 	lxp_file_t fs[] = {
-		{"/bin/dyn", dyn, sizeof(dyn), LXP_S_IFREG | 0755u},
-		{"/bin/dflt", dflt, sizeof(dflt), LXP_S_IFREG | 0755u},
-		{"/bin/stat", stat, sizeof(stat), LXP_S_IFREG | 0755u},
-		{"/lib/ld-real.so", ld, sizeof(ld), LXP_S_IFREG | 0755u},
-		{"/lib/ld-bad.so", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u},
+		{"/bin/dyn", dyn, sizeof(dyn), LXP_S_IFREG | 0755u, 0, 0},
+		{"/bin/dflt", dflt, sizeof(dflt), LXP_S_IFREG | 0755u, 0, 0},
+		{"/bin/stat", stat, sizeof(stat), LXP_S_IFREG | 0755u, 0, 0},
+		{"/lib/ld-real.so", ld, sizeof(ld), LXP_S_IFREG | 0755u, 0, 0},
+		{"/lib/ld-bad.so", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u, 0, 0},
 		{.path = "/lib", .mode = LXP_S_IFDIR},
 		{.path = "/lib/ld-x.so", .mode = LXP_S_IFDIR},
 		{.path = "/lib/unused", .data = to_bad, .size = 9, .mode = LXP_S_IFLNK},
 		{.path = "/lib/unused", .data = to_real, .size = 10, .mode = LXP_S_IFLNK},
 		{.path = "/lib/unused", .data = to_loop, .size = 4, .mode = LXP_S_IFLNK},
 		{.path = "/lib/loop", .data = to_ldx, .size = 7, .mode = LXP_S_IFLNK},
-		{"/bin/script", script, sizeof(script) - 1, LXP_S_IFREG | 0755u},
+		{"/bin/script", script, sizeof(script) - 1, LXP_S_IFREG | 0755u, 0, 0},
 	};
 	lxp_arena_t arena;
 	lxp_proc_t p;
@@ -2116,18 +2116,25 @@ static size_t cpio_emit(uint8_t *buf, size_t off, const char *name, uint32_t mod
 static void test_lnx_cpio(void **state)
 {
 	(void)state;
-	/* Hand-build a tiny newc CPIO: "/", "/etc", "/etc/motd". */
-	static uint8_t cpio[512];
+	static uint8_t cpio[640];
 	size_t off = 0;
 	off = cpio_emit(cpio, off, ".", LXP_S_IFDIR | 0755, NULL, 0);
+	memcpy(cpio + 22, "0000003300000044", 16);
 	off = cpio_emit(cpio, off, "etc", LXP_S_IFDIR | 0755, NULL, 0);
+	size_t file = off;
 	off = cpio_emit(cpio, off, "etc/motd", LXP_S_IFREG | 0644, "hi\n", 3);
+	memcpy(cpio + file + 22, "89abCDeF76543210", 16);
+	size_t link = off;
+	off = cpio_emit(cpio, off, "link", LXP_S_IFLNK | 0777, "etc/motd", 8);
+	memcpy(cpio + link + 22, "0000001100000022", 16);
 	off = cpio_emit(cpio, off, "TRAILER!!!", 0, NULL, 0);
 
 	static lxp_file_t tbl[8];
-	static char nbuf[256];
+	static char nbuf[sizeof("/") + sizeof("/etc") + sizeof("/etc/motd") + sizeof("/link")];
+	assert_int_equal(lxp_cpio_to_rootfs(cpio, off, tbl, 8, nbuf, sizeof(nbuf) - 1), -1);
+	memset(tbl, 0xff, sizeof(tbl));
 	int n = lxp_cpio_to_rootfs(cpio, off, tbl, 8, nbuf, sizeof(nbuf));
-	assert_int_equal(n, 3); /* TRAILER stops the parse */
+	assert_int_equal(n, 4); /* TRAILER stops the parse */
 	assert_string_equal(tbl[0].path, "/");
 	assert_true((tbl[0].mode & LXP_S_IFMT) == LXP_S_IFDIR);
 	assert_string_equal(tbl[2].path, "/etc/motd");
@@ -2140,11 +2147,48 @@ static void test_lnx_cpio(void **state)
 	lxp_proc_t p;
 	setup_proc(&p, &arena);
 	lxp_proc_set_rootfs(&p, tbl, n);
-	long fd = lxp_syscall(&p, LXP_NR_open, (long)(uintptr_t)"/etc/motd", 0, 0, 0, 0, 0);
+#define S(x) ((long)(uintptr_t)(x))
+	struct lxp_kstat64 st;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_stat64, S("/link"), S(&st), 0, 0, 0, 0), 0);
+	assert_int_equal(st.st_uid, 0x89abcdefu);
+	assert_int_equal(st.st_gid, 0x76543210u);
+	assert_int_equal(st.st_ino, LXP_INO_ROOTFS + 2);
+	struct lxp_statx sx;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_statx, LXP_AT_FDCWD, S("/link"),
+				     LXP_AT_SYMLINK_NOFOLLOW, LXP_STATX_BASIC_STATS, S(&sx), 0),
+			 0);
+	assert_int_equal(sx.stx_uid, 0x11);
+	assert_int_equal(sx.stx_gid, 0x22);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_stat64, S("/"), S(&st), 0, 0, 0, 0), 0);
+	assert_int_equal(st.st_uid, 0x33);
+	assert_int_equal(st.st_gid, 0x44);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_stat64, S("/etc"), S(&st), 0, 0, 0, 0), 0);
+	assert_int_equal(st.st_uid, 0);
+	assert_int_equal(st.st_gid, 0);
+	long fd = lxp_syscall(&p, LXP_NR_open, S("/link"), 0, 0, 0, 0, 0);
 	assert_true(fd >= 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fstat64, fd, S(&st), 0, 0, 0, 0), 0);
+	assert_int_equal(st.st_uid, 0x89abcdefu);
+	assert_int_equal(st.st_gid, 0x76543210u);
+	assert_int_equal(st.st_ino, LXP_INO_ROOTFS + 2);
 	char b[8] = {0};
-	assert_int_equal(lxp_syscall(&p, LXP_NR_read, fd, (long)(uintptr_t)b, 8, 0, 0, 0), 3);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, fd, S(b), 8, 0, 0, 0), 3);
 	assert_memory_equal(b, "hi\n", 3);
+#undef S
+}
+
+static void test_lnx_cpio_invalid_owner(void **state)
+{
+	(void)state;
+	uint8_t cpio[128];
+	lxp_file_t entry;
+	char name[8];
+	size_t len = cpio_emit(cpio, 0, "empty", 0, NULL, 0);
+	cpio[22] = 'g';
+	assert_int_equal(lxp_cpio_to_rootfs(cpio, len, &entry, 1, name, sizeof(name)), -1);
+	cpio[22] = '0';
+	cpio[37] = '/';
+	assert_int_equal(lxp_cpio_to_rootfs(cpio, len, &entry, 1, name, sizeof(name)), -1);
 }
 
 /* access_ok: good / out-of-range / boundary / overflow, against a bounded region. */
@@ -2734,6 +2778,7 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_exec_checks_interpreter),
 		cmocka_unit_test(test_lnx_exit_and_unknown),
 		cmocka_unit_test(test_lnx_cpio),
+		cmocka_unit_test(test_lnx_cpio_invalid_owner),
 		cmocka_unit_test(test_lnx_socketpair),
 		cmocka_unit_test(test_lnx_user_ok),
 		cmocka_unit_test(test_lnx_user_strnlen),

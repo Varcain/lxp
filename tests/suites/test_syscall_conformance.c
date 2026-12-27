@@ -88,14 +88,15 @@ static const uint8_t k_host[] = "overtos\n";		/* 8 bytes */
 static const uint8_t k_elf[] = {0x7f, 'E', 'L', 'F'};
 
 static const lxp_file_t k_rootfs[] = {
-	{"/", NULL, 0, LXP_S_IFDIR},
-	{"/etc", NULL, 0, LXP_S_IFDIR},
-	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0},		     /* rootfs idx 2 -> ino 3 */
-	{"/etc/hostname", k_host, sizeof(k_host) - 1, 0},	     /* idx 3 -> ino 4 */
-	{"/etc/self", (const uint8_t *)"/etc/motd", 9, LXP_S_IFLNK}, /* symlink -> /etc/motd */
-	{"/bin", NULL, 0, LXP_S_IFDIR},
-	{"/bin/sh", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u},
-	{"/tmp", NULL, 0, LXP_S_IFDIR},
+	{"/", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0, 0, 0},	/* rootfs idx 2 -> ino 3 */
+	{"/etc/hostname", k_host, sizeof(k_host) - 1, 0, 0, 0}, /* idx 3 -> ino 4 */
+	{"/etc/self", (const uint8_t *)"/etc/motd", 9, LXP_S_IFLNK, 0,
+	 0}, /* symlink -> /etc/motd */
+	{"/bin", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/bin/sh", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u, 0, 0},
+	{"/tmp", NULL, 0, LXP_S_IFDIR, 0, 0},
 };
 #define K_ROOTFS_N ((int)(sizeof(k_rootfs) / sizeof(k_rootfs[0])))
 
@@ -735,8 +736,8 @@ static void test_conf_tmpfs_owner(void **state)
 {
 	(void)state;
 	static const lxp_file_t rootfs[] = {
-		{"/", NULL, 0, LXP_S_IFDIR | 0755u},
-		{"/tmp", NULL, 0, LXP_S_IFDIR | 0777u},
+		{"/", NULL, 0, LXP_S_IFDIR | 0755u, 0, 0},
+		{"/tmp", NULL, 0, LXP_S_IFDIR | 0777u, 0, 0},
 	};
 	lxp_proc_t p;
 	CONF_BEGIN(fx, p, rootfs, 2);

@@ -11,15 +11,20 @@
 
 #include "lxp/lxp_types.h"
 
-static uint32_t cpio_hex(const char *s)
+static uint32_t cpio_hex(const char *s, int *invalid)
 {
 	uint32_t value = 0;
 	for (int i = 0; i < 8; i++) {
 		char c = s[i];
-		uint32_t digit = (c >= '0' && c <= '9')   ? (uint32_t)(c - '0')
+		uint32_t digit = (c >= '0' && c <= '9')	  ? (uint32_t)(c - '0')
 				 : (c >= 'a' && c <= 'f') ? (uint32_t)(c - 'a' + 10)
 				 : (c >= 'A' && c <= 'F') ? (uint32_t)(c - 'A' + 10)
-							 : 0u;
+							  : 16u;
+		if (digit == 16u) {
+			if (invalid)
+				*invalid = 1;
+			digit = 0;
+		}
 		value = (value << 4) | digit;
 	}
 	return value;
@@ -38,9 +43,9 @@ int lxp_cpio_to_rootfs(const uint8_t *cpio, size_t len, lxp_file_t *out, int max
 		const char *header = (const char *)(cpio + pos);
 		if (memcmp(header, "070701", 6) != 0)
 			return -1;
-		uint32_t mode = cpio_hex(header + 14);
-		uint32_t file_size = cpio_hex(header + 54);
-		uint32_t name_size = cpio_hex(header + 94);
+		uint32_t mode = cpio_hex(header + 14, NULL);
+		uint32_t file_size = cpio_hex(header + 54, NULL);
+		uint32_t name_size = cpio_hex(header + 94, NULL);
 		if (pos + 110 + name_size > len)
 			return -1;
 		const char *name = header + 110;
@@ -48,6 +53,13 @@ int lxp_cpio_to_rootfs(const uint8_t *cpio, size_t len, lxp_file_t *out, int max
 			return -1;
 		if (strcmp(name, "TRAILER!!!") == 0)
 			break;
+
+		/* Never turn a malformed owner into a valid ID such as root. */
+		int invalid = 0;
+		uint32_t uid = cpio_hex(header + 22, &invalid);
+		uint32_t gid = cpio_hex(header + 30, &invalid);
+		if (invalid)
+			return -1;
 
 		size_t data_offset = (pos + 110 + name_size + 3u) & ~(size_t)3u;
 		if (file_size && data_offset + file_size > len)
@@ -72,6 +84,8 @@ int lxp_cpio_to_rootfs(const uint8_t *cpio, size_t len, lxp_file_t *out, int max
 		out[count].data = file_size ? cpio + data_offset : NULL;
 		out[count].size = file_size;
 		out[count].mode = mode;
+		out[count].uid = uid;
+		out[count].gid = gid;
 		count++;
 		pos = (data_offset + file_size + 3u) & ~(size_t)3u;
 	}
