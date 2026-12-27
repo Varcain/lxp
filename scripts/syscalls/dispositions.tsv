@@ -103,7 +103,7 @@ times	implemented	returns uptime ticks. tms_utime uses getrusage guest CPU at 10
 getrusage	implemented	SELF only (others EINVAL), 72-byte ARM time32 layout. User CPU sums measured native runtime across CLONE_VM tasks including exited LinuxThreads workers. Private forks start at zero. Exec carries the shared total through separation. Missing samples can undercount. System time and other counters unavailable, reported as zero
 setitimer	implemented	ITIMER_REAL -> SIGALRM
 getrandom	implemented	host `random_fill`; bounded; fails closed when unavailable
-reboot	implemented	HALT/POWEROFF/RESTART latch the run
+reboot	implemented	requires effective UID 0. HALT/POWEROFF/RESTART/RESTART2 latch shutdown
 rt_sigaction	implemented	records disposition, sa_mask, SA_RESTART, SA_SIGINFO and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP. SA_SIGINFO supplies sender or child details and an informational ARM context
 rt_sigprocmask	implemented	maintains the per-proc blocked mask; honored at delivery
 rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
@@ -174,9 +174,9 @@ set_tid_address	benign-stub	returns the caller's tid
 fork	run-loop-handled	spawns a child sharing the parent region
 vfork	run-loop-handled	parent parks until the child execs/exits; a full slot class (ENOMEM) is reported through on_no_slot
 clone	run-loop-handled	CLONE_VM treated as a co-running thread; CLONE_THREAD tasks have no thread-group signal semantics (a kill of the tgid reaches only the task with that tid, a fatal signal ends only its target, stops and continues are reported per thread)
-kill	run-loop-handled	self-signal inline / cross-proc via pending_sig
-tkill	run-loop-handled	signals the task with that tid; init: ESRCH
-tgkill	run-loop-handled	signals the task with that tid in thread group tgid; init: ESRCH
+kill	run-loop-handled	self inline. Other tasks require effective UID 0 or sender real/effective UID matching target real/saved UID, including signal 0 and SIGCONT. PID 1 shutdown requires effective UID 0
+tkill	run-loop-handled	kill UID checks for the task with that tid; init: ESRCH
+tgkill	run-loop-handled	kill UID checks for the task with that tid in thread group tgid; init: ESRCH
 sigreturn	run-loop-handled	restores the pre-signal frame or terminates the task with SIGSEGV if none remains
 rt_sigreturn	run-loop-handled	restores the pre-signal frame or terminates the task with SIGSEGV if none remains
 futex	run-loop-handled	WAIT parks until a WAKE, its timeout or a signal, even with no other thread (as Linux); caught signals restart only untimed waits with SA_RESTART and preserve counted wakes; WAIT_BITSET uses absolute monotonic time or CLOCK_REALTIME sampled at entry; WAKE and WAKE_BITSET resume waiters (lxp_futex); other ops -ENOSYS

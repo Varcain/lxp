@@ -33,27 +33,45 @@ int lxp_signal_take_parked(lxp_proc_t *proc, int sig)
 	return taken;
 }
 
+static int may_signal(const struct lxp_ids *from, const struct lxp_ids *to)
+{
+	return from->effective == 0 || from->real == to->real || from->real == to->saved ||
+	       from->effective == to->real || from->effective == to->saved;
+}
+
 int lxp_signal_send(const lxp_proc_t *sender, int pid, int pgid, int sig, int code)
 {
-	int recipients = 0;
+	int recipients = 0, error = -LXP_ESRCH;
 	for (int s = 0; s < LXP_NSLOT; s++) {
 		lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
 		if (!p->alive || p == sender || p->pid <= 1)
 			continue;
 		if (pid > 0 ? p->pid != pid : pgid > 0 && (!p->group || p->group->pgid != pgid))
 			continue;
+		if (sender) {
+			if (!p->group)
+				continue;
+			if (!sender->group || !may_signal(&sender->group->uid, &p->group->uid)) {
+				error = -LXP_EPERM;
+				continue;
+			}
+		}
+		recipients++;
+		if (!sig)
+			continue;
 		if (sender)
 			lxp_signal_latch_from(p, sig, lxp_user_source(sender, code));
 		else
 			lxp_signal_post(p, sig, (struct lxp_signal_source){.code = code});
-		recipients++;
 	}
 	/* Wake the coordinator now so it delivers the signal at once (the LinuxThreads
 	 * restart) instead of at its next poll: otherwise every thread wakeup costs up to one
 	 * event_wait timeout. */
-	if (recipients && g_lxp_os_ops && g_lxp_os_ops->core.event_post)
+	if (sig && recipients && g_lxp_os_ops && g_lxp_os_ops->core.event_post)
 		g_lxp_os_ops->core.event_post();
-	return recipients;
+	if (!sender)
+		return recipients;
+	return recipients ? 0 : error;
 }
 
 /* Another guest's kill in SVC can update even a parked task's pending mask. */

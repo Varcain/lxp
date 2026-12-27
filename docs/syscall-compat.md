@@ -30,7 +30,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 33 | access | implemented |  |
 | 34 | nice | implemented | updates the current process niceness within the Linux range |
 | 36 | sync | implemented | flushes all open provider-backed files |
-| 37 | kill | run-loop-handled | self-signal inline / cross-proc via pending_sig |
+| 37 | kill | run-loop-handled | self inline. Other tasks require effective UID 0 or sender real/effective UID matching target real/saved UID, including signal 0 and SIGCONT. PID 1 shutdown requires effective UID 0 |
 | 38 | rename | implemented |  |
 | 39 | mkdir | implemented |  |
 | 40 | rmdir | implemented |  |
@@ -52,7 +52,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 79 | settimeofday | implemented | sets CLOCK_REALTIME; the timezone is ignored |
 | 83 | symlink | implemented |  |
 | 85 | readlink | implemented |  |
-| 88 | reboot | implemented | HALT/POWEROFF/RESTART latch the run |
+| 88 | reboot | implemented | requires effective UID 0. HALT/POWEROFF/RESTART/RESTART2 latch shutdown |
 | 91 | munmap | implemented | exact arena-backed live extents (partial unmap EINVAL); zero-copy/device maps are no-op |
 | 94 | fchmod | benign-stub | modes not tracked |
 | 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table |
@@ -113,7 +113,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 217 | getdents64 | implemented |  |
 | 221 | fcntl64 | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 224 | gettid | implemented | single-threaded: tid == pid |
-| 238 | tkill | run-loop-handled | signals the task with that tid; init: ESRCH |
+| 238 | tkill | run-loop-handled | kill UID checks for the task with that tid; init: ESRCH |
 | 240 | futex | run-loop-handled | WAIT parks until a WAKE, its timeout or a signal, even with no other thread (as Linux); caught signals restart only untimed waits with SA_RESTART and preserve counted wakes; WAIT_BITSET uses absolute monotonic time or CLOCK_REALTIME sampled at entry; WAKE and WAKE_BITSET resume waiters (lxp_futex); other ops -ENOSYS |
 | 248 | exit_group | implemented |  |
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
@@ -123,7 +123,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 265 | clock_nanosleep | implemented | relative or TIMER_ABSTIME, REALTIME/TAI wall snapshot (later changes ignored), MONOTONIC/BOOTTIME and process clocks (2/-6) use uptime, 3-6/8/9 unsupported, rounding and remainder as nanosleep |
 | 266 | statfs64 | implemented | writable overlay and provider capacity, synthetic for other namespaces |
 | 267 | fstatfs64 | implemented | validates descriptor and reports overlay or provider capacity, synthetic otherwise |
-| 268 | tgkill | run-loop-handled | signals the task with that tid in thread group tgid; init: ESRCH |
+| 268 | tgkill | run-loop-handled | kill UID checks for the task with that tid in thread group tgid; init: ESRCH |
 | 280 | waitid | implemented | P_ALL, P_PID and P_PGID (0 selects caller group); WEXITED, WSTOPPED, WCONTINUED, WNOHANG, WNOWAIT and wait4 clone filters; validates optional 128-byte siginfo before waiting, writes six words; P_PIDFD and non-null raw rusage return EINVAL |
 | 281 | socket | implemented | NET-gated |
 | 282 | bind | implemented | NET-gated |

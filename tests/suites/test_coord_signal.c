@@ -1096,6 +1096,102 @@ static lxp_proc_t *three_tasks(void)
 	return &g_lxp_rt.slots[1].proc;
 }
 
+static void test_signal_uid_checks(void **state)
+{
+	(void)state;
+	lxp_proc_t *sender = three_tasks(), *target = &g_lxp_rt.slots[2].proc;
+	sender->group->uid = (struct lxp_ids){10, 11, 12};
+	/* Neither the sender's saved ID nor the target's effective ID counts. */
+	target->group->uid = (struct lxp_ids){12, 10, 13};
+	target->stopped = 1;
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 3, 0, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 3, LXP_SIGCONT, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_tkill, 3, LXP_SIGKILL, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_tgkill, 3, 3, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_tgkill, 4, 3, 0), -LXP_ESRCH);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 3, LXP_NSIG, 0), -LXP_EINVAL);
+	assert_true(target->stopped);
+	for (uint32_t id = 10; id <= 11; id++) {
+		target->group->uid = (struct lxp_ids){id, 14, 13};
+		assert_int_equal(trap_call(sender, LXP_NR_kill, 3, 0, 0), 0);
+		target->group->uid = (struct lxp_ids){13, 14, id};
+		assert_int_equal(trap_call(sender, LXP_NR_tkill, 3, 0, 0), 0);
+	}
+	assert_int_equal(g_mock.event_posts, 0);
+	assert_int_equal(target->pending_sigs, 0);
+	assert_int_equal(trap_call(sender, LXP_NR_tgkill, 3, 3, LXP_SIGCONT), 0);
+	assert_true(target->pending_sigs & lxp_sig_bit(LXP_SIGCONT));
+	sender->group->uid.effective = 0;
+	target->group->uid.saved = 13;
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 3, LXP_SIGINT, 0), 0);
+	assert_true(target->pending_sigs & lxp_sig_bit(LXP_SIGINT));
+	lxp_proc_group_put(target);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 3, LXP_SIGINT, 0), -LXP_ESRCH);
+}
+
+static void test_signal_group_permissions(void **state)
+{
+	(void)state;
+	lxp_proc_t *sender = three_tasks(), *denied = &g_lxp_rt.slots[2].proc;
+	sender->group->uid = (struct lxp_ids){10, 11, 12};
+	sender->group->pgid = 2;
+	denied->group->pgid = 3;
+	assert_int_equal(trap_call(sender, LXP_NR_kill, -3, LXP_SIGINT, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, -1, 0, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, -4, 0, 0), -LXP_ESRCH);
+	/* Inline self delivery succeeds even when every other member is denied. */
+	denied->group->pgid = 2;
+	sender->sig_blocked = lxp_sig_bit(LXP_SIGINT);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 0, LXP_SIGINT, 0), 0);
+	assert_int_equal(sender->pending_sigs, sender->sig_blocked);
+	assert_int_equal(g_mock.event_posts, 0);
+
+	lxp_proc_t *peer = &g_lxp_rt.slots[3].proc;
+	peer->alive = 1;
+	peer->pid = 4;
+	peer->group->uid.real = 11;
+	peer->group->pgid = denied->group->pgid = 3;
+	assert_int_equal(trap_call(sender, LXP_NR_kill, -3, LXP_SIGUSR1, 0), 0);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, -1, LXP_SIGUSR2, 0), 0);
+	assert_int_equal(peer->pending_sigs, lxp_sig_bit(LXP_SIGUSR1) | lxp_sig_bit(LXP_SIGUSR2));
+	assert_int_equal(denied->pending_sigs, 0);
+	assert_int_equal(lxp_signal_process_group(3, LXP_SIGINT), 2);
+	assert_true(denied->pending_sigs & lxp_sig_bit(LXP_SIGINT));
+}
+
+static void test_shutdown_permissions(void **state)
+{
+	(void)state;
+	lxp_proc_t *sender = three_tasks();
+	lxp_reset_halt_request();
+	sender->group->uid = (struct lxp_ids){0, 11, 0};
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 1, LXP_SIGUSR1, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 1, LXP_SIGUSR2, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 1, LXP_SIGTERM, 0), -LXP_EPERM);
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 1, 0, 0), -LXP_ESRCH);
+	assert_false(lxp_halt_requested());
+	sender->group->uid.effective = 0;
+	assert_int_equal(trap_call(sender, LXP_NR_kill, 1, LXP_SIGTERM, 0), 0);
+	assert_true(lxp_halt_requested());
+	lxp_reset_halt_request();
+}
+
+static void test_reboot_permissions(void **state)
+{
+	(void)state;
+	lxp_proc_t *sender = three_tasks();
+	lxp_reset_halt_request();
+	sender->group->uid = (struct lxp_ids){0, 11, 0};
+	assert_int_equal(trap_call(sender, LXP_NR_reboot, 0, 0, 0x01234567), -LXP_EPERM);
+	assert_false(lxp_halt_requested());
+	assert_int_equal(sender->intent.kind, LXP_INTENT_NONE);
+	sender->group->uid.effective = 0;
+	trap_call(sender, LXP_NR_reboot, 0, 0, 0x01234567);
+	assert_true(lxp_halt_requested());
+	assert_int_equal(sender->intent.kind, LXP_INTENT_EXIT);
+	lxp_reset_halt_request();
+}
+
 static void test_signal_sources(void **state)
 {
 	(void)state;
@@ -3112,6 +3208,10 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_siginfo_actions, reset_state),
 		cmocka_unit_test_setup(test_siginfo_restart, reset_state),
 		cmocka_unit_test_setup(test_siginfo_storage_fault, reset_state),
+		cmocka_unit_test_setup(test_signal_uid_checks, reset_state),
+		cmocka_unit_test_setup(test_signal_group_permissions, reset_state),
+		cmocka_unit_test_setup(test_shutdown_permissions, reset_state),
+		cmocka_unit_test_setup(test_reboot_permissions, reset_state),
 		cmocka_unit_test_setup(test_signal_sources, reset_state),
 		cmocka_unit_test_setup(test_tkill_targets_tid, reset_state),
 		cmocka_unit_test_setup(test_tkill_rejects_bad_tid, reset_state),

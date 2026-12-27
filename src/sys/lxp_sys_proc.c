@@ -11,6 +11,7 @@
 #include "sys/lxp_sys.h"
 #include "lxp_guest.h"
 #include "lxp_internal.h"
+#include "lxp_provider.h"
 #include "lxp_linux_uapi.h"
 #include <string.h>
 
@@ -170,21 +171,40 @@ static long set_resid(struct lxp_ids *ids, int root, uint32_t real, uint32_t eff
 	return 0;
 }
 
+/* SVC signal checks can interrupt a deferred UID change. Publish the entire tuple
+ * together so neither sender nor target exposes a partially changed identity. */
+static long publish_uid(lxp_proc_t *proc, struct lxp_ids uid, long result)
+{
+	if (result)
+		return result;
+	int lock = g_lxp_os_ops && g_lxp_os_ops->core.crit_enter;
+	lxp_critical_token_t token = lock ? g_lxp_os_ops->core.crit_enter() : 0;
+	proc->group->uid = uid;
+	if (lock)
+		g_lxp_os_ops->core.crit_exit(token);
+	return 0;
+}
+
 long lxp_sys_setuid(lxp_proc_t *proc, const long a[6])
 {
-	return set_id(&proc->group->uid, proc->group->uid.effective == 0, (uint32_t)a[0]);
+	struct lxp_ids uid = proc->group->uid;
+	long result = set_id(&uid, uid.effective == 0, (uint32_t)a[0]);
+	return publish_uid(proc, uid, result);
 }
 
 long lxp_sys_setreuid(lxp_proc_t *proc, const long a[6])
 {
-	return set_reid(&proc->group->uid, proc->group->uid.effective == 0, (uint32_t)a[0],
-			(uint32_t)a[1]);
+	struct lxp_ids uid = proc->group->uid;
+	long result = set_reid(&uid, uid.effective == 0, (uint32_t)a[0], (uint32_t)a[1]);
+	return publish_uid(proc, uid, result);
 }
 
 long lxp_sys_setresuid(lxp_proc_t *proc, const long a[6])
 {
-	return set_resid(&proc->group->uid, proc->group->uid.effective == 0, (uint32_t)a[0],
-			 (uint32_t)a[1], (uint32_t)a[2]);
+	struct lxp_ids uid = proc->group->uid;
+	long result =
+		set_resid(&uid, uid.effective == 0, (uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]);
+	return publish_uid(proc, uid, result);
 }
 
 long lxp_sys_getuid(lxp_proc_t *proc, const long a[6])
@@ -520,6 +540,8 @@ long lxp_sys_getrandom(lxp_proc_t *proc, const long a[6])
 /* reboot(magic1, magic2, cmd, arg) — cmd is a2 */
 long lxp_sys_reboot(lxp_proc_t *proc, const long a[6])
 {
+	if (!proc->group || proc->group->uid.effective != 0)
+		return -LXP_EPERM;
 	unsigned cmd = (unsigned)a[2];
 	/* Only an actual halt/poweroff/restart stops the system; init calls
 	 * reboot(CAD_OFF=0) at startup to disable Ctrl-Alt-Del — a no-op here. */

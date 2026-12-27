@@ -214,7 +214,7 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 			goto complete;
 		}
 		if (t != proc) {
-			f->r[0] = lxp_signal_send(proc, tid, 0, sig, LXP_SI_TKILL) ? 0 : -LXP_ESRCH;
+			f->r[0] = lxp_signal_send(proc, tid, 0, sig, LXP_SI_TKILL);
 			goto complete;
 		}
 		/* A task signalling itself (LinuxThreads raise()) takes it inline. */
@@ -224,6 +224,10 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 	if (nr == LXP_NR_kill) {
 		int sig = (int)f->r[1];
 		int target = (int)f->r[0];
+		if (!proc->group) {
+			f->r[0] = -LXP_ESRCH;
+			goto complete;
+		}
 		/* Process-group target for a kill(pid<=0): pid==0 = the caller's group,
 		 * pid<-1 = group |pid|. */
 		int want_pgid = (target == 0) ? proc->group->pgid : (target < -1 ? -target : 0);
@@ -235,6 +239,10 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		/* init is parked and can't receive its shutdown signal, so honor one sent to
 		 * pid 1 directly as a system halt. */
 		if (target == 1 && init_shutdown_signal(sig)) {
+			if (proc->group->uid.effective != 0) {
+				f->r[0] = -LXP_EPERM;
+				goto complete;
+			}
 			lxp_request_halt();
 			f->r[0] = 0; /* kill() succeeds; the run loop stops next iteration */
 			goto complete;
@@ -251,16 +259,16 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		 * the caller's process group; pid<-1 = process group |pid|; pid==-1 = broadcast to
 		 * all (but init). Skips the sender + init; an explicit self-signal took the inline
 		 * path above. */
-		int recipients =
+		int result =
 			lxp_signal_send(proc, target > 0 ? target : 0, want_pgid, sig, LXP_SI_USER);
 		/* A process-group target includes the caller when it belongs to that group, as on
 		 * Linux; only the kill(-1) broadcast leaves the caller out. The other members
 		 * were latched above; the caller takes its signal here, inline. */
-		if (target <= 0 && target != -1 && proc->group && proc->group->pgid == want_pgid) {
+		if (target <= 0 && target != -1 && proc->group->pgid == want_pgid) {
 			first = signal_self(f, proc, sig, LXP_SI_USER);
 			goto complete;
 		}
-		f->r[0] = recipients ? 0 : -LXP_ESRCH;
+		f->r[0] = (uint32_t)result;
 		goto complete;
 	}
 	if (nr == LXP_NR_rt_sigreturn || nr == LXP_NR_sigreturn) {

@@ -2259,6 +2259,9 @@ static void test_conf_deliberate(void **state)
 			 -LXP_EBUSY);
 	assert_int_equal(SC(&p, LXP_NR_utimensat, LXP_AT_FDCWD, 0, 0, 0, 0, 0), 0);
 
+	/* reboot(CAD_OFF) is a no-op (does NOT latch the halt — that path is global). */
+	assert_int_equal(SC(&p, LXP_NR_reboot, 0, 0, 0 /*CAD_OFF*/, 0, 0, 0), 0);
+
 	/* UID and GID changes are visible through both scalar and tuple getters. */
 	assert_int_equal(SC(&p, LXP_NR_setresgid32, 12, 23, 34, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_setuid32, 0, 0, 0, 0, 0, 0), 0);
@@ -2307,8 +2310,7 @@ static void test_conf_deliberate(void **state)
 			 -LXP_ENOTSOCK);
 	assert_int_equal(SC(&p, LXP_NR_recvmsg, 0, 0, 0, 0, 0, 0), -LXP_ENOTSOCK);
 
-	/* reboot(CAD_OFF) is a no-op (does NOT latch the halt — that path is global). */
-	assert_int_equal(SC(&p, LXP_NR_reboot, 0, 0, 0 /*CAD_OFF*/, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_reboot, 0, 0, 0 /*CAD_OFF*/, 0, 0, 0), -LXP_EPERM);
 	assert_int_equal(p.intent.kind, LXP_INTENT_NONE);
 
 	/* an unassigned syscall number is -ENOSYS (the dispatcher floor). */

@@ -168,7 +168,8 @@ void lxp_capture_vec(const char **ptrs, const char *src_buf, const uint16_t *off
 /* Where a signal goes (src/run/lxp_signal_route.c). lxp_signal_send latches @p sig on every
  * live process except init and @p sender that matches: the one with @p pid when it is
  * positive, else the members of process group @p pgid when it is positive, else every
- * process. It wakes the coordinator and returns how many were signalled. */
+ * process. Guest sends return 0 if any match is permitted, -EPERM if all are denied,
+ * or -ESRCH if none match. Signal zero only probes. Kernel sends return a count. */
 int lxp_signal_send(const lxp_proc_t *sender, int pid, int pgid, int sig, int code);
 /* Coordinator-only operations. A zero sig on take selects the first deliverable signal. */
 void lxp_signal_post(lxp_proc_t *proc, int sig, struct lxp_signal_source source);
