@@ -25,6 +25,8 @@ static void fill_kstat64(struct lxp_kstat64 *k, const struct lxp_stat *st)
 	memset(k, 0, sizeof(*k));
 	k->st_dev = ((uint64_t)st->dev_major << 8) | st->dev_minor;
 	k->st_nlink = st->nlink;
+	k->st_uid = st->uid;
+	k->st_gid = st->gid;
 	/* A UNIQUE, non-zero inode per node: ld.so dedups loaded objects by (st_dev, st_ino),
 	 * so a zero inode makes every .so look already-loaded — libc.so would be skipped and
 	 * its symbols never resolve. */
@@ -45,6 +47,8 @@ static void fill_statx(struct lxp_statx *x, const struct lxp_stat *st)
 	x->stx_mask = LXP_STATX_BASIC_STATS;
 	x->stx_blksize = 512;
 	x->stx_nlink = st->nlink;
+	x->stx_uid = st->uid;
+	x->stx_gid = st->gid;
 	x->stx_mode = (uint16_t)st->mode;
 	x->stx_ino = st->ino;
 	x->stx_size = st->size;

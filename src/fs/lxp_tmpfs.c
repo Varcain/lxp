@@ -89,6 +89,8 @@ int lxp_wfs_create(const char *abspath, uint32_t mode)
 		if (!g_wnodes[i].used) {
 			strcpy(g_wnodes[i].path, abspath);
 			g_wnodes[i].mode = mode;
+			g_wnodes[i].uid = 0;
+			g_wnodes[i].gid = 0;
 			g_wnodes[i].data = NULL;
 			g_wnodes[i].size = 0;
 			g_wnodes[i].cap = 0;
@@ -303,13 +305,19 @@ static long fop_getdents_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, lxp_dirent_sink_t *s
 	return lxp_dir_list(p, s, t->path, sink);
 }
 
+void lxp_wfs_stat(int i, struct lxp_stat *st)
+{
+	const lxp_wnode_t *node = lxp_wnode_at(i);
+	lxp_stat_init(st, LXP_INO_TMPFS + (uint32_t)i, node->mode, node->size);
+	st->uid = node->uid;
+	st->gid = node->gid;
+	st->nlink = node->linked;
+}
+
 static long fop_fstat_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 {
 	(void)p;
-	lxp_wnode_t *node = lxp_wnode_at(s->file_idx);
-	lxp_stat_init(st, LXP_INO_TMPFS + (uint32_t)s->file_idx, node->mode, node->size);
-	if (!node->linked)
-		st->nlink = 0;
+	lxp_wfs_stat(s->file_idx, st);
 	return 0;
 }
 

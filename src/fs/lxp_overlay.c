@@ -53,6 +53,17 @@ static long parent_check(lxp_proc_t *p, const char *path)
 	}
 }
 
+static int overlay_create(lxp_proc_t *p, const char *path, uint32_t mode)
+{
+	int wi = lxp_wfs_create(path, mode);
+	if (wi >= 0) {
+		lxp_wnode_t *node = lxp_wnode_at(wi);
+		node->uid = p->group->uid.effective;
+		node->gid = p->group->gid.effective;
+	}
+	return wi;
+}
+
 static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 {
 	int wi = lxp_wfs_find(path);
@@ -71,7 +82,7 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 			long rc = parent_check(p, path);
 			if (rc < 0)
 				return rc;
-			wi = lxp_wfs_create(path, LXP_S_IFREG | 0644u);
+			wi = overlay_create(p, path, LXP_S_IFREG | 0644u);
 			if (wi < 0)
 				return -LXP_ENOSPC;
 		} else if (is_dir(lxp_wnode_at(wi)->mode)) {
@@ -101,8 +112,7 @@ static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp
 {
 	int wi = lxp_wfs_find(path);
 	if (wi >= 0) {
-		lxp_stat_init(st, LXP_INO_TMPFS + (uint32_t)wi, lxp_wnode_at(wi)->mode,
-			      lxp_wnode_at(wi)->size);
+		lxp_wfs_stat(wi, st);
 		return 0;
 	}
 	int fi = lxp_fs_lookup(p, path);
@@ -144,7 +154,7 @@ static long overlay_mkdir(lxp_proc_t *p, const char *path, uint32_t mode)
 	long rc = parent_check(p, path);
 	if (rc < 0)
 		return rc;
-	return lxp_wfs_create(path, LXP_S_IFDIR | (mode & 0777u)) < 0 ? -LXP_ENOSPC : 0;
+	return overlay_create(p, path, LXP_S_IFDIR | (mode & 0777u)) < 0 ? -LXP_ENOSPC : 0;
 }
 
 /* unlink (dir = 0) or rmdir (dir = 1) of a tmpfs node; rootfs entries stay. */
@@ -173,7 +183,7 @@ static long overlay_symlink(lxp_proc_t *p, const char *target, size_t target_len
 	long rc = parent_check(p, path);
 	if (rc < 0)
 		return rc;
-	int wi = lxp_wfs_create(path, LXP_S_IFLNK | 0777u);
+	int wi = overlay_create(p, path, LXP_S_IFLNK | 0777u);
 	if (wi < 0)
 		return -LXP_ENOSPC;
 	if (lxp_wfs_reserve(wi, target_len) < 0) {
@@ -217,7 +227,7 @@ static long overlay_link(lxp_proc_t *p, const char *from, const char *to)
 		return rc;
 	if (is_dir(mode))
 		return -LXP_EPERM;
-	int ni = lxp_wfs_create(to, LXP_S_IFREG | (mode & 0777u));
+	int ni = overlay_create(p, to, LXP_S_IFREG | (mode & 0777u));
 	if (ni < 0)
 		return -LXP_ENOSPC;
 	if (len > 0) {

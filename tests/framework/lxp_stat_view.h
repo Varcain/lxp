@@ -16,6 +16,8 @@
 typedef struct lxp_stat_view {
 	uint32_t mode;
 	uint32_t nlink;
+	uint32_t uid;
+	uint32_t gid;
 	uint64_t ino;
 	uint64_t size;
 	uint64_t dev;  /* major << 8 | minor */
@@ -44,6 +46,8 @@ static inline lxp_stat_view_t lxp_view_kstat64(const uint8_t *b)
 	lxp_stat_view_t v = {
 		.mode = lxp_view_u32(b, 16),
 		.nlink = lxp_view_u32(b, 20),
+		.uid = lxp_view_u32(b, 24),
+		.gid = lxp_view_u32(b, 28),
 		.ino = lxp_view_u64(b, 96),
 		.size = lxp_view_u64(b, 48),
 		.dev = lxp_view_u64(b, 0),
@@ -62,6 +66,8 @@ static inline lxp_stat_view_t lxp_view_statx(const uint8_t *b)
 	lxp_stat_view_t v = {
 		.mode = mode,
 		.nlink = lxp_view_u32(b, 16),
+		.uid = lxp_view_u32(b, 20),
+		.gid = lxp_view_u32(b, 24),
 		.ino = lxp_view_u64(b, 32),
 		.size = lxp_view_u64(b, 40),
 		.dev = ((uint64_t)lxp_view_u32(b, 136) << 8) | lxp_view_u32(b, 140),

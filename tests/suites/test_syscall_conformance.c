@@ -682,6 +682,73 @@ static void stat_fd_both(lxp_proc_t *p, lxp_conf_t *fx, long fd, uint8_t *buf, l
 	*x = lxp_view_statx(buf);
 }
 
+static void check_owner(lxp_stat_view_t st, uint32_t uid, uint32_t gid)
+{
+	assert_int_equal(st.uid, uid);
+	assert_int_equal(st.gid, gid);
+}
+
+static void test_conf_tmpfs_owner(void **state)
+{
+	(void)state;
+	static const lxp_file_t rootfs[] = {
+		{"/", NULL, 0, LXP_S_IFDIR | 0755u},
+		{"/tmp", NULL, 0, LXP_S_IFDIR | 0777u},
+	};
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, rootfs, 2);
+	uint8_t *buf = lxp_conf_alloc(fx, 256);
+	long out = (long)(uintptr_t)buf;
+	long file = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/owned");
+	long renamed = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/moved");
+	long dir = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/dir");
+	long sym = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/sym");
+	long copy = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/copy");
+	const uint32_t uid = 0x80010002u, gid = 0xff030004u;
+	assert_int_equal(SC(&p, LXP_NR_setresgid32, -1, gid, -1, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_setresuid32, -1, uid, -1, 0, 0, 0), 0);
+	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT | LXP_O_RDWR, 0644, 0, 0, 0);
+	assert_true(fd >= 3);
+	assert_int_equal(SC(&p, LXP_NR_mkdir, dir, 0755, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_symlink, copy, sym, 0, 0, 0, 0), 0);
+
+	/* Change the caller and move the file. Only a new copy gets the new IDs. */
+	assert_int_equal(SC(&p, LXP_NR_setresuid32, -1, 0, -1, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_setresgid32, -1, 52, -1, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_setresuid32, -1, 51, -1, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_rename, file, renamed, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, renamed, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
+	assert_int_equal(SC(&p, LXP_NR_fstatat64, LXP_AT_FDCWD, dir, out, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
+	assert_int_equal(SC(&p, LXP_NR_lstat64, sym, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
+	assert_int_equal(SC(&p, LXP_NR_link, renamed, copy, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_statx, LXP_AT_FDCWD, sym, 0, 0, out, 0), 0);
+	check_owner(lxp_view_statx(buf), 51, 52);
+
+	assert_int_equal(SC(&p, LXP_NR_unlink, renamed, 0, 0, 0, 0, 0), 0);
+	lxp_stat_view_t k, x;
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	check_owner(k, uid, gid);
+	check_owner(x, uid, gid);
+	assert_int_equal(k.nlink, 0);
+	uint64_t ino = k.ino;
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+
+	/* The next allocation reuses the released slot. */
+	fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT | LXP_O_RDWR, 0600, 0, 0, 0);
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	assert_int_equal(k.ino, ino);
+	check_owner(k, 51, 52);
+	check_owner(x, 51, 52);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, copy, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, sym, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_rmdir, dir, 0, 0, 0, 0, 0), 0);
+}
+
 #define INO_BASE(ino) ((ino) & ~(uint64_t)0xfffffu)
 
 /* fstat64 and statx report the same record for a descriptor of each local kind. */
@@ -2365,6 +2432,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_access_mode),
 		cmocka_unit_test(test_conf_fcntl_locks),
 		cmocka_unit_test(test_conf_stat_kinds),
+		cmocka_unit_test(test_conf_tmpfs_owner),
 		cmocka_unit_test(test_conf_select_console),
 		cmocka_unit_test(test_conf_select_console_masked),
 		cmocka_unit_test(test_conf_poll_mask),

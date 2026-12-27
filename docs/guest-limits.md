@@ -48,8 +48,14 @@ root with a nonzero UID. Changing only the effective UID can leave a way
 to restore root. The stock root login can still raise the hard limit.
 
 The ceiling applies to future pool requests. It does not resize a running
-process or replace a reserved snapshot. Guest IDs do not enforce
-filesystem access or provide cross-user isolation.
+process or replace a reserved snapshot.
+
+New tmpfs files, directories and symlinks record the creator's effective
+UID and GID. A tmpfs `link` creates an independent copy owned by the caller.
+Path and descriptor stat calls report these IDs across credential changes
+and renames. An open descriptor retains them after unlink. The read-only
+rootfs still reports UID and GID zero. Guest IDs do not enforce filesystem
+access or provide cross-user isolation.
 
 ## Why can a launch fail with free RAM?
 

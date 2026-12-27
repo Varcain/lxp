@@ -26,6 +26,8 @@
 typedef struct {
 	char path[LXP_PATH_MAX]; /* absolute, normalized */
 	uint32_t mode;		 /* S_IFREG|perms, S_IFDIR|perms, or S_IFLNK */
+	uint32_t uid;
+	uint32_t gid;
 	uint8_t *data;		 /* file/symlink bytes (pool); NULL when empty */
 	size_t size;
 	size_t cap;
@@ -33,6 +35,9 @@ typedef struct {
 	uint16_t open_refs;
 	uint8_t linked;
 } lxp_wnode_t;
+
+struct lxp_stat;
+void lxp_wfs_stat(int i, struct lxp_stat *st);
 
 /* The rootfs image and writable nodes share one overlay capacity report. */
 struct lxp_statfs64;

@@ -120,6 +120,8 @@ enum lxp_ino_base {
 /* The attributes every stat path reports, before formatting for the guest. */
 struct lxp_stat {
 	uint32_t mode;
+	uint32_t uid;
+	uint32_t gid;
 	uint32_t ino;
 	uint32_t nlink;
 	uint32_t dev_major;
