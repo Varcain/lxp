@@ -58,7 +58,7 @@ Surface: 159 LXP_NR_* — 119 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table |
 | 97 | setpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table, nice clamped to [-20, 19] |
 | 104 | setitimer | implemented | ITIMER_REAL -> SIGALRM |
-| 114 | wait4 | implemented | reaps / blocks via the run loop; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL |
+| 114 | wait4 | implemented | reaps / blocks via the run loop; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL; __WNOTHREAD accepted but ignored (child ownership is per thread group); other bits return EINVAL |
 | 116 | sysinfo | implemented | uptime plus live-process and free slot/region capacity |
 | 118 | fsync | implemented | provider-backed files and block devices flush durable state |
 | 119 | sigreturn | run-loop-handled | restores the pre-signal frame |

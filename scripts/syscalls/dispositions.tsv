@@ -109,7 +109,7 @@ rt_sigprocmask	implemented	maintains the per-proc blocked mask; honored at deliv
 rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
 pause	implemented	parks until a signal runs a handler or terminates; returns -EINTR
 rt_sigtimedwait_time64	implemented	poll only: dequeues a pending signal in the set, else -EAGAIN; does not block for the timeout
-wait4	implemented	reaps / blocks via the run loop; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL
+wait4	implemented	reaps / blocks via the run loop; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL; __WNOTHREAD accepted but ignored (child ownership is per thread group); other bits return EINVAL
 execve	implemented	captured; the run loop loads the image; a full slot class (ENOMEM) is reported through on_no_slot
 exit	implemented
 exit_group	implemented

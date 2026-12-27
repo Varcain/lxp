@@ -2214,6 +2214,42 @@ static void test_lnx_readlink_self_exe(void **state)
 	assert_string_equal(buf, "/bin/sh");
 }
 
+static void test_lnx_wait4_options(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup_proc(&p, &arena);
+
+	const int unknown = 0x10000;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, unknown, 0, 0, 0), -LXP_EINVAL);
+	/* WEXITED and WNOWAIT belong to waitid. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, 4, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, 0x01000000, 0, 0, 0), -LXP_EINVAL);
+	/* All six Linux wait4 bits, sign-extended on a 64-bit host. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, (int)0xe000000b, 0, 0, 0),
+			 -LXP_ECHILD);
+
+	p.group->child_pid[0] = 7;
+	p.group->child_status[0] = 3 << 8;
+	p.group->child_count = 1;
+	int status = -1;
+	const long out = (long)(uintptr_t)&status;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, -1, unknown, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, -1, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, out, unknown | LXP_WNOHANG, 0, 0, 0),
+			 -LXP_EINVAL);
+	assert_int_equal(status, -1);
+	assert_int_equal(p.group->child_count, 1);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, out, 0, 0, 0, 0), 7);
+	assert_int_equal(status, 3 << 8);
+
+	p.group->live_children = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, unknown, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_wait4, -1, 0, LXP_WNOHANG, 0, 0, 0), 0);
+}
+
 /* wait4 reports a job-control STOPPED child only when WUNTRACED is set, and leaves the
  * child alive (only the notice is consumed) — how the shell learns a job was Ctrl+Z'd. */
 static void test_lnx_wait4_wuntraced_stopped(void **state)
@@ -2329,6 +2365,7 @@ static void test_lnx_socketpair(void **state)
 int test_linux_syscall_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_lnx_wait4_options),
 		cmocka_unit_test(test_lnx_wait4_wuntraced_stopped),
 		cmocka_unit_test(test_lnx_prlimit_values),
 		cmocka_unit_test(test_lnx_ugetrlimit),

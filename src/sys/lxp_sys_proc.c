@@ -382,10 +382,14 @@ long lxp_sys_reboot(lxp_proc_t *proc, const long a[6])
 
 long lxp_sys_wait4(lxp_proc_t *proc, const long a[6])
 {
+	const uint32_t allowed = LXP_WNOHANG | LXP_WUNTRACED | LXP_WCONTINUED | LXP_WNOTHREAD |
+				 LXP_WALL | LXP_WCLONE;
+	int options = (int)a[2];
+	if ((uint32_t)options & ~allowed)
+		return -LXP_EINVAL;
 	/* Validate the status output before a child state-change is consumed. */
 	if (a[1] && !lxp_guest_access_ok(proc, (void *)(uintptr_t)a[1], sizeof(int), 1))
 		return -LXP_EFAULT;
-	int options = (int)a[2];
 	int wpid = (int)a[0];
 	uintptr_t status = (uintptr_t)a[1];
 	/* Report the first queued child state-change this call is allowed to see (FIFO):
