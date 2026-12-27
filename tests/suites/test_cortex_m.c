@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Host tests for pure Cortex-M cache and PMSAv7 MPU calculations.
+ * Host tests for pure Cortex-M port calculations.
  */
 
 #include "../framework/lxp_test.h"
@@ -11,7 +11,25 @@
 #include "lxp/arch/cortex_m_mpu.h"
 #include "lxp/arch/cortex_m_scb.h"
 #include "../../ports/common/lxp_cortex_m_port.h"
+#include "../../ports/nuttx/lxp_nuttx_frame.h"
 #include "../../ports/zephyr/lxp_zephyr_fault.h"
+
+static void test_nuttx_exception_stack(void **state)
+{
+	(void)state;
+	const uint32_t end = 0x20001000u, align = 1u << 9, flags = 0xa0000400u;
+	const uint32_t thumb = flags | (1u << 24);
+	assert_int_equal(lxp_nuttx_guest_sp(end, thumb), end);
+	assert_int_equal(lxp_nuttx_guest_sp(end, thumb | align), end + 4);
+	/* A clone can switch to a stack with the opposite alignment. */
+	for (uint32_t pad = 0; pad <= 4; pad += 4) {
+		uint32_t sp = end + pad;
+		uint32_t xpsr = lxp_nuttx_frame_xpsr(sp, pad ? flags : flags | align);
+		assert_int_equal(xpsr, pad ? thumb | align : thumb);
+		assert_int_equal(lxp_nuttx_frame_end(sp), end);
+		assert_int_equal(lxp_nuttx_guest_sp(lxp_nuttx_frame_end(sp), xpsr), sp);
+	}
+}
 
 static void test_zephyr_fault_origin(void **state)
 {
@@ -418,6 +436,7 @@ static void test_pool_bytes_sum_the_classes(void **state)
 int test_cortex_m_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_nuttx_exception_stack),
 		cmocka_unit_test(test_zephyr_fault_origin),
 		cmocka_unit_test(test_zephyr_fault_frame),
 		cmocka_unit_test(test_zephyr_native_syscall_frame),

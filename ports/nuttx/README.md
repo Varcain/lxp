@@ -8,9 +8,11 @@ native round robin.
 ## Check NuttX internals on upgrade
 
 - Check exception chaining to `arm_svcall` and `arm_hardfault`. NuttX
-  already saves the pre-exception SP in `REG_SP`. With `CONFIG_ARCH_FPU`,
-  it also saves the full floating-point state in the exception context.
-  Changing `REG_SP` alone does not move the hardware frame.
+  saves the end of the hardware frame in `REG_SP`. When stacked xPSR bit 9
+  is set, the pre-exception SP is one word higher. Place rebuilt frames
+  below any padding and derive bit 9 from the destination SP. Changing
+  `REG_SP` alone does not move the hardware frame. With `CONFIG_ARCH_FPU`,
+  NuttX also saves the full floating-point state in the exception context.
 - Verify that `nxsched_suspend`, `g_stoppedtasks` and
   `nxsched_add_readytorun` still support parking and resuming a task.
 - Check the scheduler note driver. On a switch to a guest, the resume

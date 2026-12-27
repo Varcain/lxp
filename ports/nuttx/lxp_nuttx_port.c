@@ -69,6 +69,7 @@
 #include "lxp/ports/nuttx.h"
 
 #include "../common/lxp_cortex_m_port.h"
+#include "lxp_nuttx_frame.h"
 
 #define PORT_CONFIG g_lxp_nuttx_port_config
 #define prog_regions ((uint8_t (*)[LXP_PROG_REGION_SIZE])(void *)PORT_CONFIG.common.program_regions)
@@ -254,7 +255,7 @@ static int lxp_svc_handler(int irq, void *context, void *arg)
 	f.r[10] = regs[REG_R10];
 	f.r[11] = regs[REG_R11];
 	f.r[12] = regs[REG_R12];
-	f.r[13] = regs[REG_SP]; /* NuttX saves the program's pre-svc SP directly */
+	f.r[13] = lxp_nuttx_guest_sp(regs[REG_SP], regs[REG_XPSR]);
 	f.r[14] = regs[REG_R14];
 	f.r[15] = regs[REG_PC];
 	f.xpsr = regs[REG_XPSR];
@@ -296,7 +297,8 @@ static int lxp_svc_handler(int irq, void *context, void *arg)
 	regs[REG_R12] = f.r[12];
 	regs[REG_R14] = f.r[14];
 	regs[REG_PC] = f.r[15];
-	regs[REG_XPSR] = f.xpsr;
+	/* This frame stays in place even when sigreturn restores different flags. */
+	regs[REG_XPSR] = (f.xpsr & ~LXP_NUTTX_STACKALIGN) | (regs[REG_XPSR] & LXP_NUTTX_STACKALIGN);
 #if LXP_ENABLE_FPU_CONTEXT
 	/* Write the (possibly dispatch-modified) VFP state back so the guest resumes with it. */
 	for (int i = 0; i < 16; i++)
@@ -406,12 +408,11 @@ static void *nuttx_park_prepare(lxp_slot_ref_t slot, const struct lxp_resume_ctx
 }
 
 /* Create slot `sidx` with trusted NuttX TLS/stack metadata, then move the
- * architecture context to the guest stack. On Cortex-M exception return the
- * hardware PSP is the end of the exception frame, not REG_SP in the software
- * save area, so relocating this frame is what actually selects guest_sp. */
-static int spawn_task(int sidx, uintptr_t guest_sp)
+ * architecture context below any alignment word on the guest stack. */
+static int spawn_task(int sidx, uint32_t guest_sp, uint32_t xpsr)
 {
-	if (sidx < 0 || sidx >= LXP_NSLOT || guest_sp < XCPTCONTEXT_SIZE)
+	uintptr_t end = lxp_nuttx_frame_end(guest_sp);
+	if (sidx < 0 || sidx >= LXP_NSLOT || end < XCPTCONTEXT_SIZE)
 		return -1;
 
 	memset(&g_tcb[sidx], 0, sizeof(g_tcb[sidx]));
@@ -431,8 +432,10 @@ static int spawn_task(int sidx, uintptr_t guest_sp)
 			PORT_CONFIG.slot_stack_size, slot_noentry, NULL, NULL, NULL) < 0)
 		return -1;
 
-	uint32_t *guest_regs = (uint32_t *)(guest_sp - XCPTCONTEXT_SIZE);
+	uint32_t *guest_regs = (uint32_t *)(end - XCPTCONTEXT_SIZE);
 	memcpy(guest_regs, g_tcb[sidx].cmn.xcp.regs, XCPTCONTEXT_SIZE);
+	guest_regs[REG_SP] = end;
+	guest_regs[REG_XPSR] = lxp_nuttx_frame_xpsr(guest_sp, xpsr);
 	g_tcb[sidx].cmn.xcp.regs = guest_regs;
 	g_slots[sidx].pid = g_tcb[sidx].cmn.pid;
 	g_slots[sidx].turn_ticks = 0;
@@ -461,7 +464,7 @@ static int nuttx_spawn_launch(lxp_slot_ref_t slot, int ridx, const lxp_guest_lau
 	    policy.copied_text_size != launch->copied_text_size ||
 	    policy.copied_text_executable != (uint8_t)(launch->copied_text_size != 0))
 		return -1;
-	if (spawn_task(sidx, launch->r[13]) != 0)
+	if (spawn_task(sidx, launch->r[13], launch->xpsr) != 0)
 		return -1;
 	g_slots[sidx].generation = generation;
 	uint32_t *regs = g_tcb[sidx].cmn.xcp.regs;
@@ -478,10 +481,8 @@ static int nuttx_spawn_launch(lxp_slot_ref_t slot, int ridx, const lxp_guest_lau
 	regs[REG_R10] = launch->r[10];
 	regs[REG_R11] = launch->r[11];
 	regs[REG_R12] = launch->r[12];
-	regs[REG_SP] = launch->r[13];
 	regs[REG_LR] = launch->r[14];
 	regs[REG_PC] = launch->r[15] & ~1u;
-	regs[REG_XPSR] = launch->xpsr | (1u << 24);
 	regs[REG_CONTROL] |=
 		CONTROL_NPRIV; /* run UNPRIVILEGED — MPU-restricted to its granted regions */
 	nxtask_activate(&g_tcb[sidx].cmn);
@@ -541,17 +542,18 @@ static int nuttx_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_mo
 	if (mode == LXP_SPAWN_RESUME_PARKED) {
 		if (g_slots[sidx].pid < 0 || g_slots[sidx].generation != generation)
 			return -1;
-		/* Build a native NuttX exception frame immediately below the captured
-		 * guest SP. Cortex-M exception return consumes the frame and leaves PSP
+		/* Build a native NuttX exception frame below any alignment word on the
+		 * guest stack. Cortex-M exception return consumes the frame and leaves PSP
 		 * exactly at ctx->sp. Reusing the old parked frame is unsafe: it may be
 		 * lower on the guest stack after the park entry briefly ran, while merely
 		 * changing REG_SP does not move the hardware frame NuttX restores. */
 		irqstate_t flags = enter_critical_section();
 		if (g_tcb[sidx].cmn.task_state == TSTATE_TASK_STOPPED) {
-			uint32_t *regs = (uint32_t *)((uintptr_t)ctx->sp - XCPTCONTEXT_SIZE);
+			uintptr_t end = lxp_nuttx_frame_end(ctx->sp);
+			uint32_t *regs = (uint32_t *)(end - XCPTCONTEXT_SIZE);
 			memset(regs, 0, XCPTCONTEXT_SIZE);
 			g_tcb[sidx].cmn.xcp.regs = regs;
-			regs[REG_SP] = ctx->sp;
+			regs[REG_SP] = end;
 			regs[REG_BASEPRI] = 0;
 			regs[REG_R4] = ctx->r4_11[0];
 			regs[REG_R5] = ctx->r4_11[1];
@@ -566,9 +568,8 @@ static int nuttx_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_mo
 			regs[REG_R2] = ctx->r2;
 			regs[REG_R3] = ctx->r3;
 			regs[REG_R14] = ctx->lr;
-			regs[REG_SP] = ctx->sp;
 			regs[REG_PC] = ctx->pc & ~1u;
-			regs[REG_XPSR] = ctx->xpsr | (1u << 24);
+			regs[REG_XPSR] = lxp_nuttx_frame_xpsr(ctx->sp, ctx->xpsr);
 			regs[REG_R0] = (uint32_t)r0val;
 #if LXP_ENABLE_FPU_CONTEXT
 			for (int i = 0; i < 16; i++)
@@ -590,7 +591,7 @@ static int nuttx_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_mo
 	}
 	if (mode != LXP_SPAWN_RESUME_START || g_slots[sidx].pid >= 0)
 		return -1;
-	if (spawn_task(sidx, (uintptr_t)ctx->sp) != 0)
+	if (spawn_task(sidx, ctx->sp, ctx->xpsr) != 0)
 		return -1;
 	g_slots[sidx].generation = generation;
 	uint32_t *regs = g_tcb[sidx].cmn.xcp.regs;
@@ -607,9 +608,7 @@ static int nuttx_spawn_resume(lxp_slot_ref_t slot, int ridx, lxp_spawn_resume_mo
 	regs[REG_R2] = ctx->r2;
 	regs[REG_R3] = ctx->r3;
 	regs[REG_R14] = ctx->lr;
-	regs[REG_SP] = ctx->sp;
 	regs[REG_PC] = ctx->pc & ~1u;
-	regs[REG_XPSR] = ctx->xpsr | (1u << 24); /* flags/IT state + Thumb */
 	regs[REG_R0] = (uint32_t)r0val;
 #if LXP_ENABLE_FPU_CONTEXT
 	/* Restore the captured child's VFP state into its new native task. */
