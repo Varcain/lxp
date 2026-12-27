@@ -44,12 +44,18 @@ static long now_sec_nsec(int clockid, uint64_t *sec, uint32_t *nsec)
 	return 0;
 }
 
-/* Make CLOCK_REALTIME read @p sec + @p nsec now: 0, or -EINVAL for a time before 1970,
- * past what 64-bit nanoseconds hold, or a sub-second part outside a second. */
-static long set_realtime(int64_t sec, int64_t nsec)
+static int can_set_realtime(const lxp_proc_t *proc)
+{
+	return proc->group && proc->group->uid.effective == 0;
+}
+
+/* Validate the time before checking permission to change the shared wall clock. */
+static long set_realtime(const lxp_proc_t *proc, int64_t sec, int64_t nsec)
 {
 	if (sec < 0 || sec > INT64_MAX / LXP_NS_PER_SEC - 1 || nsec < 0 || nsec >= LXP_NS_PER_SEC)
 		return -LXP_EINVAL;
+	if (!can_set_realtime(proc))
+		return -LXP_EPERM;
 	g_realtime_offset_ns = sec * LXP_NS_PER_SEC + nsec - LXP_BOOT_EPOCH_NS - uptime_ns();
 	return 0;
 }
@@ -192,7 +198,7 @@ long lxp_sys_clock_settime(lxp_proc_t *proc, const long a[6])
 		return -LXP_EINVAL;
 	if (lxp_copy_from_guest(proc, ts, (uintptr_t)a[1], sizeof(ts)) != 0)
 		return -LXP_EFAULT;
-	return set_realtime(ts[0], ts[1]);
+	return set_realtime(proc, ts[0], ts[1]);
 }
 
 /* (clockid, const struct __kernel_timespec*) — 64-bit */
@@ -203,7 +209,7 @@ long lxp_sys_clock_settime64(lxp_proc_t *proc, const long a[6])
 		return -LXP_EINVAL;
 	if (lxp_guest_get_timespec64(proc, (uintptr_t)a[1], ts) != 0)
 		return -LXP_EFAULT;
-	return set_realtime(ts[0], ts[1]);
+	return set_realtime(proc, ts[0], ts[1]);
 }
 
 /* (const struct timeval*, const struct timezone*). The timezone is accepted and ignored. */
@@ -211,12 +217,12 @@ long lxp_sys_settimeofday(lxp_proc_t *proc, const long a[6])
 {
 	int32_t tv[2];
 	if (!a[0])
-		return 0;
+		return can_set_realtime(proc) ? 0 : -LXP_EPERM;
 	if (lxp_copy_from_guest(proc, tv, (uintptr_t)a[0], sizeof(tv)) != 0)
 		return -LXP_EFAULT;
 	if (tv[1] < 0 || tv[1] >= 1000000)
 		return -LXP_EINVAL;
-	return set_realtime(tv[0], (int64_t)tv[1] * 1000);
+	return set_realtime(proc, tv[0], (int64_t)tv[1] * 1000);
 }
 
 /* (req, rem) */

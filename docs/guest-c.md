@@ -60,5 +60,5 @@ Measure elapsed time with `clock_gettime(CLOCK_MONOTONIC, &ts)`. QEMU MPS2
 uptime advances in 1 ms ticks even though `clock_getres()` reports 1 ns.
 
 LXP has no RTC. Set the shared wall clock at each host startup with
-`clock_settime(CLOCK_REALTIME, &ts)` in a guest. See the
+`clock_settime(CLOCK_REALTIME, &ts)` in a guest with effective UID 0. See the
 [initial time](syscall-compat.md) under `clock_gettime`.

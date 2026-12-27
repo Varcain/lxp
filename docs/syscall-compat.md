@@ -49,7 +49,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 66 | setsid | benign-stub | Sets the group to the caller's task ID and returns that ID. Sessions are not tracked. |
 | 77 | getrusage | implemented | SELF only (others EINVAL), 72-byte ARM time32 layout. User CPU sums measured native runtime across CLONE_VM tasks including exited LinuxThreads workers. Private forks start at zero. Exec carries the shared total through separation. Missing samples can undercount. System time and other counters unavailable, reported as zero |
 | 78 | gettimeofday | implemented |  |
-| 79 | settimeofday | implemented | sets CLOCK_REALTIME; the timezone is ignored |
+| 79 | settimeofday | implemented | Sets CLOCK_REALTIME. Requires effective UID 0 even with a null timeval. The timezone is ignored. |
 | 83 | symlink | implemented |  |
 | 85 | readlink | implemented |  |
 | 88 | reboot | implemented | requires effective UID 0. HALT/POWEROFF/RESTART/RESTART2 latch shutdown |
@@ -117,7 +117,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 240 | futex | run-loop-handled | WAIT parks until a WAKE, its timeout or a signal, even with no other thread (as Linux); caught signals restart only untimed waits with SA_RESTART and preserve counted wakes; WAIT_BITSET uses absolute monotonic time or CLOCK_REALTIME sampled at entry; WAKE and WAKE_BITSET resume waiters (lxp_futex); other ops -ENOSYS |
 | 248 | exit_group | implemented |  |
 | 256 | set_tid_address | benign-stub | returns the caller's tid |
-| 262 | clock_settime | implemented | CLOCK_REALTIME only (no RTC: the setting lasts while the host runs) |
+| 262 | clock_settime | implemented | CLOCK_REALTIME only. Requires effective UID 0. The setting lasts while the host runs. |
 | 263 | clock_gettime | implemented | Uses 32-bit time_t. REALTIME, REALTIME_COARSE and TAI read the wall clock, initially 2026-06-23 00:00:00 UTC plus uptime. Monotonic, boottime and CPU-time IDs read uptime. Other IDs return EINVAL. |
 | 264 | clock_getres | implemented | 32-bit time_t. Reports 1 ns for the clock_gettime IDs. The actual step depends on the port. Other IDs return EINVAL. |
 | 265 | clock_nanosleep | implemented | relative or TIMER_ABSTIME, REALTIME/TAI wall snapshot (later changes ignored), MONOTONIC/BOOTTIME and process clocks (2/-6) use uptime, 3-6/8/9 unsupported, rounding and remainder as nanosleep |
@@ -164,7 +164,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 384 | getrandom | implemented | host `random_fill`; bounded; fails closed when unavailable |
 | 397 | statx | implemented | mask arg ignored |
 | 403 | clock_gettime64 | implemented | 64-bit time_t; clock ids as clock_gettime |
-| 404 | clock_settime64 | implemented | CLOCK_REALTIME only |
+| 404 | clock_settime64 | implemented | CLOCK_REALTIME only. Requires effective UID 0. |
 | 406 | clock_getres_time64 | implemented | 64-bit time_t; as clock_getres |
 | 407 | clock_nanosleep_time64 | implemented | as clock_nanosleep with a time64 request |
 | 412 | utimensat_time64 | benign-stub | times not tracked |

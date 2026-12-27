@@ -1638,6 +1638,50 @@ static void test_conf_time(void **state)
 	assert_true(ts64[0] >= mono_before && ts64[0] < mono_before + 5);
 }
 
+static void test_conf_clock_authority(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	int64_t *ts64 = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	int32_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	const long u64 = (long)(uintptr_t)ts64, u32 = (long)(uintptr_t)ts;
+	const long bad = (long)(uintptr_t)lxp_conf_bad_ptr(fx);
+
+	ts[0] = 100;
+	ts[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_clock_settime, 0, u32, 0, 0, 0, 0), 0);
+	/* Real and saved UID zero grant no authority while effective UID is nonzero. */
+	assert_int_equal(SC(&p, LXP_NR_setresuid32, 0, 1000, 0, 0, 0, 0), 0);
+	ts[0] = 5000;
+	ts64[0] = 9000;
+	ts64[1] = 0;
+	assert_int_equal(SC(&p, LXP_NR_clock_settime, 0, u32, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_clock_settime64, 0, u64, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_settimeofday, u32, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_settimeofday, 0, bad, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_settimeofday, 0, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_clock_gettime, 0, u32, 0, 0, 0, 0), 0);
+	assert_true(ts[0] >= 100 && ts[0] < 105);
+
+	/* Invalid inputs still fail before the authority check. */
+	assert_int_equal(SC(&p, LXP_NR_clock_settime, 1, bad, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(SC(&p, LXP_NR_clock_settime, 0, bad, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, LXP_NR_clock_settime64, 0, bad, 0, 0, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, LXP_NR_settimeofday, bad, 0, 0, 0, 0, 0), -LXP_EFAULT);
+	ts64[1] = 1000000000;
+	assert_int_equal(SC(&p, LXP_NR_clock_settime64, 0, u64, 0, 0, 0, 0), -LXP_EINVAL);
+	ts[1] = 1000000;
+	assert_int_equal(SC(&p, LXP_NR_settimeofday, u32, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	ts[0] = -1;
+	assert_int_equal(SC(&p, LXP_NR_clock_settime, 0, u32, 0, 0, 0, 0), -LXP_EINVAL);
+
+	assert_int_equal(SC(&p, LXP_NR_setresuid32, 1000, 0, 1000, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_settimeofday, 0, bad, 0, 0, 0, 0), 0);
+	ts[0] = 5000;
+	assert_int_equal(SC(&p, LXP_NR_clock_settime, 0, u32, 0, 0, 0, 0), 0);
+}
+
 /* REALTIME_COARSE and TAI read the wall clock, the monotonic family reads uptime, and an id
  * Linux rejects (the alarm clocks, unused or negative ids) is -EINVAL with nothing written. */
 static void test_conf_clock_ids(void **state)
@@ -2447,6 +2491,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_sparse_hole_zeroed),
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
+		cmocka_unit_test(test_conf_clock_authority),
 		cmocka_unit_test(test_conf_sleep_absolute),
 		cmocka_unit_test(test_conf_sleep_duration),
 		cmocka_unit_test(test_conf_cpu_usage),
