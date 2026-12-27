@@ -102,6 +102,14 @@ static int init_shutdown_signal(int sig)
 	return sig == LXP_SIGUSR1 || sig == LXP_SIGUSR2 || sig == LXP_SIGTERM;
 }
 
+/* These checks and the nice updates run in SVC. publish_uid excludes SVC
+ * while replacing a group's IDs. */
+static int may_schedule(const lxp_proc_t *caller, const lxp_proc_t *target)
+{
+	uint32_t uid = caller->group->uid.effective;
+	return uid == 0 || uid == target->group->uid.real || uid == target->group->uid.effective;
+}
+
 /* sched_{get,set}scheduler and sched_{get,set}param on task @p pid (0: the caller).
  * Every guest runs SCHED_OTHER at static priority 0 (nice sets its share), so a set
  * may only keep that; there is no real-time scheduling to grant. */
@@ -116,18 +124,24 @@ static long sched_call(lxp_proc_t *proc, long nr, const struct lxp_frame *f)
 		return -LXP_EINVAL;
 	if (set && lxp_copy_from_guest(proc, &prio, param, sizeof(prio)) != 0)
 		return -LXP_EFAULT;
-	int found = pid == 0;
-	for (int s = 0; s < LXP_NSLOT && !found; s++)
-		found = g_lxp_rt.slots[s].proc.alive && g_lxp_rt.slots[s].proc.pid == pid;
-	if (!found)
+	lxp_proc_t *target = pid == 0 ? proc : NULL;
+	for (int s = 0; s < LXP_NSLOT && !target; s++) {
+		lxp_proc_t *p = &g_lxp_rt.slots[s].proc;
+		if (p->alive && p->group && p->pid == pid)
+			target = p;
+	}
+	if (!target)
 		return -LXP_ESRCH;
 	if (nr == LXP_NR_sched_getscheduler)
 		return LXP_SCHED_OTHER;
 	if (!set)
 		return lxp_copy_to_guest(proc, param, &prio, sizeof(prio)) != 0 ? -LXP_EFAULT : 0;
 	policy &= ~LXP_SCHED_RESET_ON_FORK;
-	if (policy == LXP_SCHED_OTHER)
-		return prio == 0 ? 0 : -LXP_EINVAL;
+	if (policy == LXP_SCHED_OTHER) {
+		if (prio != 0)
+			return -LXP_EINVAL;
+		return may_schedule(proc, target) ? 0 : -LXP_EPERM;
+	}
 	if ((policy == LXP_SCHED_FIFO || policy == LXP_SCHED_RR) && prio >= 1 && prio <= 99)
 		return -LXP_EPERM;
 	return -LXP_EINVAL;
@@ -150,46 +164,49 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		enum { PRIO_PROCESS = 0, PRIO_PGRP = 1, PRIO_USER = 2 };
 		int which = (int)f->r[0];
 		int who = (int)f->r[1];
-		int caller_pgid = proc->group ? proc->group->pgid : proc->pid;
-		int found = 0;
+		int found = 0, error = 0;
 		int best = 19;
 		int requested = (int)f->r[2];
-		if (which < PRIO_PROCESS || which > PRIO_USER || who < 0) {
+		if (which < PRIO_PROCESS || which > PRIO_USER || (which != PRIO_USER && who < 0)) {
 			f->r[0] = -LXP_EINVAL;
 			goto complete;
 		}
+		uint32_t uid = who ? f->r[1] : proc->group->uid.real;
+		int pgid = who ? who : proc->group->pgid;
 		if (requested < -20)
 			requested = -20;
 		else if (requested > 19)
 			requested = 19;
 		for (int s = 0; s < LXP_NSLOT; s++) {
 			lxp_proc_t *target = &g_lxp_rt.slots[s].proc;
-			if (!target->alive)
+			if (!target->alive || !target->group)
 				continue;
-			int match =
-				(which == PRIO_PROCESS)
-					? (who == 0 ? target == proc : target->pid == who)
-				: (which == PRIO_PGRP)
-					? (target->group &&
-					   target->group->pgid == (who == 0 ? caller_pgid : who))
-					: (who == 0); /* PRIO_USER still selects all tasks for 0 */
-			if (!match)
+			if (which == PRIO_PROCESS && (who ? target->pid != who : target != proc))
+				continue;
+			if (which == PRIO_PGRP && target->group->pgid != pgid)
+				continue;
+			if (which == PRIO_USER && target->group->uid.real != uid)
 				continue;
 			found = 1;
-			if (nr == LXP_NR_setpriority)
-				lxp_proc_nice_set(target, requested);
-			else {
-				int nice = lxp_proc_nice_get(target);
+			int nice = lxp_proc_nice_get(target);
+			if (nr == LXP_NR_getpriority) {
 				if (nice < best)
 					best = nice;
+			} else if (!may_schedule(proc, target)) {
+				error = -LXP_EPERM;
+			} else if (requested < nice && proc->group->uid.effective != 0) {
+				error = -LXP_EACCES;
+			} else {
+				lxp_proc_nice_set(target, requested);
 			}
 		}
-		if (!found) {
+		/* A group update preserves the last denial across later successes. */
+		if (!found)
 			f->r[0] = -LXP_ESRCH;
-			goto complete;
-		}
-		/* The raw syscall returns 40..1; libc translates that to nice -20..19. */
-		f->r[0] = nr == LXP_NR_getpriority ? (uint32_t)(20 - best) : 0u;
+		else if (nr == LXP_NR_setpriority)
+			f->r[0] = (uint32_t)error;
+		else
+			f->r[0] = (uint32_t)(20 - best); /* raw 40..1, translated by libc */
 		goto complete;
 	}
 	if (nr == LXP_NR_sched_getscheduler || nr == LXP_NR_sched_getparam ||

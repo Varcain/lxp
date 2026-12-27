@@ -171,7 +171,7 @@ static long set_resid(struct lxp_ids *ids, int root, uint32_t real, uint32_t eff
 	return 0;
 }
 
-/* SVC signal checks can interrupt a deferred UID change. Publish the entire tuple
+/* SVC permission checks can interrupt a deferred UID change. Publish the entire tuple
  * together so neither sender nor target exposes a partially changed identity. */
 static long publish_uid(lxp_proc_t *proc, struct lxp_ids uid, long result)
 {
@@ -316,6 +316,8 @@ long lxp_sys_getgroups(lxp_proc_t *proc, const long a[6])
 
 long lxp_sys_nice(lxp_proc_t *proc, const long a[6])
 {
+	if ((int32_t)a[0] < 0 && proc->group->uid.effective != 0)
+		return -LXP_EPERM;
 	int64_t requested = (int64_t)lxp_proc_nice_get(proc) + (int32_t)a[0];
 	lxp_proc_nice_set(proc, requested < -20	 ? -20
 				: requested > 19 ? 19

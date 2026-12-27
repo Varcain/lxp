@@ -73,13 +73,13 @@ getpid	implemented
 setpgid	implemented	PID 0 selects the caller's process. Group 0 selects the target PID. A negative resulting group or a nonleader TID returns EINVAL. Missing or unrelated targets return ESRCH, children after exec return EACCES. Sessions and destination group existence are unchecked.
 getpgrp	implemented	returns caller's process group
 getppid	implemented
-nice	implemented	updates the current process niceness within the Linux range
-getpriority	run-loop-handled	PRIO_PROCESS/PGRP/USER over the process table
-setpriority	run-loop-handled	PRIO_PROCESS/PGRP/USER over the process table, nice clamped to [-20, 19]
+nice	implemented	clamps to [-20, 19], negative increments require effective UID 0 (EPERM). RLIMIT_NICE grants no raises despite reporting infinity
+getpriority	run-loop-handled	PRIO_PROCESS/PGRP/USER, raw 20 minus best nice. USER selects real UID, zero uses caller real UID
+setpriority	run-loop-handled	same selectors as getpriority, clamped to [-20, 19]. Caller effective UID must be 0 or match target real or effective UID (EPERM). Only root may lower nice (EACCES). Applies allowed changes and returns the last error
 sched_getscheduler	run-loop-handled	SCHED_OTHER for any live task
 sched_getparam	run-loop-handled	static priority 0
-sched_setscheduler	run-loop-handled	keeps SCHED_OTHER priority 0; real-time policies EPERM; SCHED_BATCH/SCHED_IDLE EINVAL; SCHED_RESET_ON_FORK accepted, not reported
-sched_setparam	run-loop-handled	keeps priority 0
+sched_setscheduler	run-loop-handled	same ownership check as setpriority, keeps SCHED_OTHER priority 0; real-time policies EPERM; SCHED_BATCH/SCHED_IDLE EINVAL; SCHED_RESET_ON_FORK accepted, not reported
+sched_setparam	run-loop-handled	same ownership check as setpriority, keeps priority 0
 sched_get_priority_max	implemented	Linux ranges: 99 for FIFO/RR, 0 otherwise
 sched_get_priority_min	implemented	Linux ranges: 1 for FIFO/RR, 0 otherwise
 gettid	implemented	single-threaded: tid == pid

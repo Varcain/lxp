@@ -28,7 +28,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 21 | mount | implemented | synthetic /proc; provider-backed /data block mount |
 | 29 | pause | implemented | parks until a signal runs a handler or terminates; returns -EINTR |
 | 33 | access | implemented |  |
-| 34 | nice | implemented | updates the current process niceness within the Linux range |
+| 34 | nice | implemented | clamps to [-20, 19], negative increments require effective UID 0 (EPERM). RLIMIT_NICE grants no raises despite reporting infinity |
 | 36 | sync | implemented | flushes all open provider-backed files |
 | 37 | kill | run-loop-handled | self inline. Other tasks require effective UID 0 or sender real/effective UID matching target real/saved UID, including signal 0 and SIGCONT. PID 1 shutdown requires effective UID 0 |
 | 38 | rename | implemented |  |
@@ -55,8 +55,8 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 88 | reboot | implemented | requires effective UID 0. HALT/POWEROFF/RESTART/RESTART2 latch shutdown |
 | 91 | munmap | implemented | exact arena-backed live extents (partial unmap EINVAL); zero-copy/device maps are no-op |
 | 94 | fchmod | benign-stub | modes not tracked |
-| 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table |
-| 97 | setpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER over the process table, nice clamped to [-20, 19] |
+| 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER, raw 20 minus best nice. USER selects real UID, zero uses caller real UID |
+| 97 | setpriority | run-loop-handled | same selectors as getpriority, clamped to [-20, 19]. Caller effective UID must be 0 or match target real or effective UID (EPERM). Only root may lower nice (EACCES). Applies allowed changes and returns the last error |
 | 104 | setitimer | implemented | ITIMER_REAL -> SIGALRM |
 | 114 | wait4 | implemented | reaps / blocks by PID, any child (-1), caller process group (0) or specified group (< -1); INT_MIN returns ESRCH; WNOHANG, WUNTRACED, WCONTINUED, __WCLONE and __WALL; __WNOTHREAD accepted but ignored (child ownership is per thread group); other bits return EINVAL |
 | 116 | sysinfo | implemented | uptime plus live-process and free slot/region capacity |
@@ -70,9 +70,9 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 143 | flock | implemented | owned by the open file description; a conflict fails with EWOULDBLOCK even without LOCK_NB |
 | 146 | writev | implemented |  |
 | 148 | fdatasync | implemented | same provider-backed durability path as fsync |
-| 154 | sched_setparam | run-loop-handled | keeps priority 0 |
+| 154 | sched_setparam | run-loop-handled | same ownership check as setpriority, keeps priority 0 |
 | 155 | sched_getparam | run-loop-handled | static priority 0 |
-| 156 | sched_setscheduler | run-loop-handled | keeps SCHED_OTHER priority 0; real-time policies EPERM; SCHED_BATCH/SCHED_IDLE EINVAL; SCHED_RESET_ON_FORK accepted, not reported |
+| 156 | sched_setscheduler | run-loop-handled | same ownership check as setpriority, keeps SCHED_OTHER priority 0; real-time policies EPERM; SCHED_BATCH/SCHED_IDLE EINVAL; SCHED_RESET_ON_FORK accepted, not reported |
 | 157 | sched_getscheduler | run-loop-handled | SCHED_OTHER for any live task |
 | 158 | sched_yield | benign-stub | accepted hint; host scheduling owns fairness |
 | 159 | sched_get_priority_max | implemented | Linux ranges: 99 for FIFO/RR, 0 otherwise |

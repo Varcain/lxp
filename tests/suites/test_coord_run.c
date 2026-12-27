@@ -556,6 +556,70 @@ static int32_t sched_trap(long nr, uint32_t a0, uint32_t a1, uint32_t a2)
 	return (int32_t)frame.r[0];
 }
 
+static void test_priority_user_selects_real_uid(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *caller = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *peer = &g_lxp_rt.slots[1].proc;
+	uint32_t high = UINT32_MAX - 1;
+	caller->group->uid = (struct lxp_ids){10, high, 0};
+	peer->group->uid = (struct lxp_ids){high, 10, 0};
+	lxp_proc_nice_set(peer, -7);
+
+	assert_int_equal(sched_trap(LXP_NR_getpriority, 2, 0, 0), 20);
+	assert_int_equal(sched_trap(LXP_NR_getpriority, 2, high, 0), 27);
+	assert_int_equal(sched_trap(LXP_NR_getpriority, 2, UINT32_MAX, 0), -LXP_ESRCH);
+	assert_int_equal(sched_trap(LXP_NR_getpriority, 1, high, 0), -LXP_EINVAL);
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 2, high, 3), 0);
+	assert_int_equal(lxp_guest_sched_weight(1), 17);
+	assert_int_equal(lxp_guest_sched_weight(0), 20);
+
+	peer->group->uid.real = 10;
+	lxp_proc_nice_set(peer, -9);
+	assert_int_equal(sched_trap(LXP_NR_getpriority, 2, 10, 0), 29);
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 2, 0, 4), -LXP_EPERM);
+	assert_int_equal(lxp_guest_sched_weight(0), 16);
+	assert_int_equal(lxp_guest_sched_weight(1), 29);
+	peer->alive = 0;
+	assert_int_equal(sched_trap(LXP_NR_getpriority, 2, 0, 0), 16);
+}
+
+static void test_setpriority_permissions(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	make_valid_running_slot(2, 2);
+	lxp_proc_t *caller = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *foreign = &g_lxp_rt.slots[1].proc;
+	lxp_proc_t *owned = &g_lxp_rt.slots[2].proc;
+	caller->group->uid = (struct lxp_ids){0, 10, 0};
+	foreign->group->uid = (struct lxp_ids){0, 20, 10};
+	owned->group->uid = (struct lxp_ids){30, 10, 30};
+	caller->group->pgid = foreign->group->pgid = owned->group->pgid = 7;
+
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 0, 2, -1), -LXP_EPERM);
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 0, 0, -1), -LXP_EACCES);
+	assert_int_equal(lxp_guest_sched_weight(0), 20);
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 1, 0, 3), -LXP_EPERM);
+	assert_int_equal(lxp_guest_sched_weight(0), 17);
+	assert_int_equal(lxp_guest_sched_weight(1), 20);
+	assert_int_equal(lxp_guest_sched_weight(2), 17);
+	/* The last error wins. Later successes do not clear a denial. */
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 1, 7, 2), -LXP_EACCES);
+	assert_int_equal(lxp_guest_sched_weight(2), 17);
+	lxp_proc_nice_set(owned, -20);
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 0, 3, -99), 0);
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 1, 7, 2), -LXP_EPERM);
+	assert_int_equal(lxp_guest_sched_weight(2), 18);
+	foreign->group->uid.real = 20;
+	caller->group->uid.effective = 0;
+	assert_int_equal(sched_trap(LXP_NR_setpriority, 0, 2, -99), 0);
+	assert_int_equal(lxp_guest_sched_weight(1), 40);
+}
+
 /* The LinuxThreads manager asks for its creator's policy and priority, and a new
  * thread sets SCHED_OTHER priority 0 on itself: every task is SCHED_OTHER at
  * priority 0, answered inline without waking the coordinator. */
@@ -603,6 +667,26 @@ static void test_sched_calls_answer_inline(void **state)
 	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_FIFO, gp), -LXP_EINVAL);
 	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, 4, gp), -LXP_EINVAL);
 	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_OTHER, 0), -LXP_EINVAL);
+	g_lxp_rt.slots[0].proc.group->uid = (struct lxp_ids){0, 10, 0};
+	struct lxp_ids *target = &g_lxp_rt.slots[1].proc.group->uid;
+	*target = (struct lxp_ids){0, 20, 10};
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 1, LXP_SCHED_OTHER, gp), 0);
+	assert_int_equal(sched_trap(LXP_NR_sched_getparam, 2, gp, 0), 0);
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 2, gp, 0), -LXP_EPERM);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 2, LXP_SCHED_OTHER, gp), -LXP_EPERM);
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 2, gp + 4, 0), -LXP_EFAULT);
+	*prm = 1;
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 2, gp, 0), -LXP_EINVAL);
+	*prm = 0;
+	*target = (struct lxp_ids){10, 20, 20};
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 2, gp, 0), 0);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 2, LXP_SCHED_OTHER, gp), 0);
+	*target = (struct lxp_ids){20, 10, 20};
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 2, gp, 0), 0);
+	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 2, LXP_SCHED_OTHER, gp), 0);
+	*target = (struct lxp_ids){20, 20, 20};
+	g_lxp_rt.slots[0].proc.group->uid.effective = 0;
+	assert_int_equal(sched_trap(LXP_NR_sched_setparam, 2, gp, 0), 0);
 	*prm = 100;
 	assert_int_equal(sched_trap(LXP_NR_sched_setscheduler, 0, LXP_SCHED_RR, gp), -LXP_EINVAL);
 	g_lxp_rt.slots[1].proc.group->tgid = 1; /* a second thread (tid 2) of pid 1 */
@@ -637,6 +721,8 @@ int test_coord_run_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_storage_sync_is_deferred, reset_state),
 		cmocka_unit_test_setup(test_clock_read_is_fast, reset_state),
+		cmocka_unit_test_setup(test_priority_user_selects_real_uid, reset_state),
+		cmocka_unit_test_setup(test_setpriority_permissions, reset_state),
 		cmocka_unit_test_setup(test_sched_calls_answer_inline, reset_state),
 	};
 	return cmocka_run_group_tests_name("coordinator: run entry", tests, NULL, NULL);
