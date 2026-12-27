@@ -732,6 +732,80 @@ static void test_conf_proc_owner(void **state)
 	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
 }
 
+static void test_conf_tmpfs_file_modes(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	uint8_t *buf = lxp_conf_alloc(fx, 256);
+	long out = (long)(uintptr_t)buf;
+	long file = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/file");
+	long copy = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/copy");
+	long zero = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/zero");
+	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT, 0xffffffffu, 0, 0, 0);
+	assert_true(fd >= 3);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, file, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG | 0755u);
+
+	assert_int_equal(SC(&p, LXP_NR_umask, 0077, 0, 0, 0, 0, 0), 0022);
+	fd = SC(&p, LXP_NR_openat, LXP_AT_FDCWD, file, LXP_O_CREAT | LXP_O_WRONLY | LXP_O_TRUNC,
+		0600, 0, 0);
+	lxp_stat_view_t k, x;
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	assert_int_equal(k.mode, LXP_S_IFREG | 0755u);
+	assert_int_equal(x.mode, k.mode);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_link, file, copy, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, copy, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG | 0755u);
+
+	fd = SC(&p, LXP_NR_open, zero, LXP_O_CREAT | LXP_O_WRONLY, 0, 0, 0, 0);
+	assert_int_equal(SC(&p, LXP_NR_write, fd, file, 1, 0, 0, 0), 1);
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	assert_int_equal(k.mode, LXP_S_IFREG);
+	assert_int_equal(x.mode, k.mode);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, zero, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, copy, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+}
+
+static void test_conf_tmpfs_dir_modes(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	uint8_t *buf = lxp_conf_alloc(fx, 256);
+	long out = (long)(uintptr_t)buf;
+	long dir = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/parent");
+	long child = (long)(uintptr_t)lxp_conf_str(fx, "child");
+	long file = (long)(uintptr_t)lxp_conf_str(fx, "file");
+	long sym = (long)(uintptr_t)lxp_conf_str(fx, "/tmp/sym");
+	assert_int_equal(SC(&p, LXP_NR_umask, 0077, 0, 0, 0, 0, 0), 0022);
+	assert_int_equal(SC(&p, LXP_NR_mkdir, dir, 0777, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, dir, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFDIR | 0700u);
+	long dfd = SC(&p, LXP_NR_open, dir, LXP_O_DIRECTORY, 0, 0, 0, 0);
+	assert_true(dfd >= 3);
+	assert_int_equal(SC(&p, LXP_NR_mkdirat, dfd, child, 0xffffffffu, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fstatat64, dfd, child, out, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFDIR | 01700u);
+	long fd = SC(&p, LXP_NR_openat, dfd, file, LXP_O_CREAT, 0666, 0, 0);
+	assert_true(fd >= 3);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fstatat64, dfd, file, out, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG | 0600u);
+	assert_int_equal(SC(&p, LXP_NR_symlink, dir, sym, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_lstat64, sym, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFLNK | 0777u);
+	assert_int_equal(SC(&p, LXP_NR_unlink, sym, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlinkat, dfd, file, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlinkat, dfd, child, LXP_AT_REMOVEDIR, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_close, dfd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_rmdir, dir, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_conf_tmpfs_owner(void **state)
 {
 	(void)state;
@@ -833,7 +907,7 @@ static void test_conf_stat_kinds(void **state)
 			    0),
 			 3);
 	stat_fd_both(&p, fx, fd, buf, &k, &x);
-	assert_int_equal(k.mode & LXP_S_IFMT, LXP_S_IFREG);
+	assert_int_equal(k.mode, LXP_S_IFREG | 0600u);
 	assert_int_equal(k.size, 3);
 	assert_int_equal(k.nlink, 1);
 	assert_int_equal(INO_BASE(k.ino), 0x100000);
@@ -2521,6 +2595,8 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_fcntl_locks),
 		cmocka_unit_test(test_conf_stat_kinds),
 		cmocka_unit_test(test_conf_proc_owner),
+		cmocka_unit_test(test_conf_tmpfs_file_modes),
+		cmocka_unit_test(test_conf_tmpfs_dir_modes),
 		cmocka_unit_test(test_conf_tmpfs_owner),
 		cmocka_unit_test(test_conf_select_console),
 		cmocka_unit_test(test_conf_select_console_masked),

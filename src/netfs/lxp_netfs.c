@@ -1685,9 +1685,15 @@ static long netfs_mount_exec(lxp_proc_t *p, const char *path, const uint8_t **da
 }
 #endif
 
+static long netfs_mount_open(lxp_proc_t *p, const char *path, int flags, uint32_t create_mode)
+{
+	(void)create_mode;
+	return lxp_netfs_open(p, path, flags);
+}
+
 /* A read-only browse mount: every name change is EROFS. */
 const lxp_mount_ops_t lxp_netfs_mount_ops = {
-	.open = lxp_netfs_open,
+	.open = netfs_mount_open,
 	.stat_park = lxp_netfs_stat,
 	.access = lxp_netfs_access,
 	.chdir = lxp_netfs_chdir,

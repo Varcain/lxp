@@ -24,7 +24,7 @@ typedef struct lxp_mount_ops {
 	/** Only on a mount that shares its directory with the root: whether it holds @p path. */
 	int (*holds)(const lxp_proc_t *p, const char *path);
 	/** open(2): an fd, a negated errno, or 0 with the caller parked. */
-	long (*open)(lxp_proc_t *p, const char *path, int flags);
+	long (*open)(lxp_proc_t *p, const char *path, int flags, uint32_t mode);
 	/** stat, following a trailing symlink when @p follow: 0 with @p st filled, or -errno. */
 	long (*stat)(lxp_proc_t *p, const char *path, int follow, struct lxp_stat *st);
 	/** A stat answered later, in place of @c stat: parks the caller, whose kstat64 (or

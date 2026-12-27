@@ -79,8 +79,9 @@ static int devfs_holds(const lxp_proc_t *p, const char *path)
 	return 0;
 }
 
-static long devfs_open(lxp_proc_t *p, const char *path, int flags)
+static long devfs_open(lxp_proc_t *p, const char *path, int flags, uint32_t create_mode)
 {
+	(void)create_mode;
 	const struct console_node *c = console_node(path);
 	if (c)
 		return lxp_fd_install(p, LXP_FD_CONSOLE, c->idx, flags);

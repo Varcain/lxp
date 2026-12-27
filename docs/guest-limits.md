@@ -56,6 +56,12 @@ Path and descriptor stat calls report these IDs across credential changes
 and renames. An open descriptor retains them after unlink. The read-only
 rootfs reports the UID and GID stored in the archive. A synthetic root
 directory for an archive without a "." entry belongs to UID and GID zero.
+
+The creation mask defaults to 0022 and is shared with `CLONE_FS`.
+New tmpfs regular files and directories use the requested rwx bits
+minus the mask. Directories also retain the requested sticky bit.
+Reopening or truncating a file leaves its mode unchanged. Symlinks use
+0777 and independent link copies keep the source rwx bits.
 Guest IDs do not enforce filesystem access or provide cross-user isolation.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem

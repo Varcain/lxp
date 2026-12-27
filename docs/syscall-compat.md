@@ -42,7 +42,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 54 | ioctl | implemented |  |
 | 55 | fcntl | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 57 | setpgid | implemented | PID 0 selects the caller's process. Group 0 selects the target PID. A negative resulting group or a nonleader TID returns EINVAL. Missing or unrelated targets return ESRCH, children after exec return EACCES. Sessions and destination group existence are unchecked. |
-| 60 | umask | implemented | stored per-proc, returns previous |
+| 60 | umask | implemented | returns previous tmpfs creation mask, shared with CLONE_FS |
 | 63 | dup2 | implemented |  |
 | 64 | getppid | implemented |  |
 | 65 | getpgrp | implemented | returns caller's process group |

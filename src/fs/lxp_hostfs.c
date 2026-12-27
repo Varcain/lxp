@@ -207,8 +207,10 @@ static unsigned hostfs_open_flags(int flags)
 	return out;
 }
 
-static long hostfs_mount_open(lxp_proc_t *proc, const char *abspath, int linux_flags)
+static long hostfs_mount_open(lxp_proc_t *proc, const char *abspath, int linux_flags,
+			      uint32_t create_mode)
 {
+	(void)create_mode;
 	const lxp_fs_ops_t *ops = g_lxp_fs_ops;
 	const char *path = lxp_hostfs_relative(abspath);
 	if (!path)

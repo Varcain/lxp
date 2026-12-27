@@ -38,7 +38,7 @@
 #define LXP_MS_MGC_MSK 0xffff0000ul
 #define LXP_MS_MGC_VAL 0xc0ed0000ul
 
-static long sys_openat(lxp_proc_t *p, int dirfd, const char *path, int flags)
+static long sys_openat(lxp_proc_t *p, int dirfd, const char *path, int flags, uint32_t mode)
 {
 	if (!path)
 		return -LXP_EFAULT;
@@ -65,7 +65,7 @@ static long sys_openat(lxp_proc_t *p, int dirfd, const char *path, int flags)
 		(void)lxp_wait_complete(p, LXP_WAIT_HOSTFS);
 	}
 #endif
-	return m->open(p, abspath, flags);
+	return m->open(p, abspath, flags, mode);
 }
 
 static long mount_copy_string(lxp_proc_t *p, const char *guest, char *out, size_t capacity)
@@ -543,12 +543,14 @@ static long sys_statx(lxp_proc_t *p, int dirfd, const char *path, int flags, voi
 /* legacy open(path, flags, mode): dirfd = cwd */
 long lxp_sys_open(lxp_proc_t *proc, const long a[6])
 {
-	return sys_openat(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], (int)a[1]);
+	return sys_openat(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], (int)a[1],
+			  (uint32_t)a[2]);
 }
 
 long lxp_sys_openat(lxp_proc_t *proc, const long a[6])
 {
-	return sys_openat(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2]);
+	return sys_openat(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2],
+			  (uint32_t)a[3]);
 }
 
 long lxp_sys_fstat64(lxp_proc_t *proc, const long a[6])

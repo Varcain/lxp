@@ -64,7 +64,7 @@ static int overlay_create(lxp_proc_t *p, const char *path, uint32_t mode)
 	return wi;
 }
 
-static long overlay_open(lxp_proc_t *p, const char *path, int flags)
+static long overlay_open(lxp_proc_t *p, const char *path, int flags, uint32_t create_mode)
 {
 	int wi = lxp_wfs_find(path);
 	if ((flags & LXP_O_ACCMODE) != LXP_O_RDONLY || (flags & LXP_O_CREAT)) {
@@ -82,7 +82,8 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags)
 			long rc = parent_check(p, path);
 			if (rc < 0)
 				return rc;
-			wi = overlay_create(p, path, LXP_S_IFREG | 0644u);
+			create_mode &= 0777u & ~p->fs_context->umask;
+			wi = overlay_create(p, path, LXP_S_IFREG | create_mode);
 			if (wi < 0)
 				return -LXP_ENOSPC;
 		} else if (is_dir(lxp_wnode_at(wi)->mode)) {
@@ -156,7 +157,8 @@ static long overlay_mkdir(lxp_proc_t *p, const char *path, uint32_t mode)
 	long rc = parent_check(p, path);
 	if (rc < 0)
 		return rc;
-	return overlay_create(p, path, LXP_S_IFDIR | (mode & 0777u)) < 0 ? -LXP_ENOSPC : 0;
+	mode &= 01777u & ~p->fs_context->umask;
+	return overlay_create(p, path, LXP_S_IFDIR | mode) < 0 ? -LXP_ENOSPC : 0;
 }
 
 /* unlink (dir = 0) or rmdir (dir = 1) of a tmpfs node; rootfs entries stay. */

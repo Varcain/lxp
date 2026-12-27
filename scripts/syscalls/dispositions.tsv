@@ -68,7 +68,7 @@ mkdir	implemented
 mkdirat	implemented
 chdir	implemented
 getcwd	implemented
-umask	implemented	stored per-proc, returns previous
+umask	implemented	returns previous tmpfs creation mask, shared with CLONE_FS
 getpid	implemented
 setpgid	implemented	PID 0 selects the caller's process. Group 0 selects the target PID. A negative resulting group or a nonleader TID returns EINVAL. Missing or unrelated targets return ESRCH, children after exec return EACCES. Sessions and destination group existence are unchecked.
 getpgrp	implemented	returns caller's process group

@@ -369,7 +369,6 @@ static void test_lnx_fast_syscalls(void **state)
 		LXP_NR_getpid,
 		LXP_NR_getppid,
 		LXP_NR_gettid,
-		LXP_NR_umask,
 		LXP_NR_prctl,
 		LXP_NR_sched_yield,
 		LXP_NR_nice,
@@ -1226,6 +1225,7 @@ static void test_clone_resource_sharing_flags(void **state)
 	assert_ptr_equal(shared.files, parent.files);
 	assert_ptr_equal(shared.fs_context, parent.fs_context);
 	assert_ptr_equal(shared.sighand, parent.sighand);
+	assert_int_equal(lxp_syscall(&shared, LXP_NR_umask, 010077, 0, 0, 0, 0, 0), 0022);
 	strcpy(shared.fs_context->cwd, "/shared");
 	shared.sighand->handler[sig] = 0x5678;
 	shared.sighand->mask[sig] = lxp_sig_bit(64);
@@ -1246,6 +1246,8 @@ static void test_clone_resource_sharing_flags(void **state)
 	assert_ptr_not_equal(copied.files, parent.files);
 	assert_ptr_not_equal(copied.fs_context, parent.fs_context);
 	assert_ptr_not_equal(copied.sighand, parent.sighand);
+	assert_int_equal(lxp_syscall(&copied, LXP_NR_umask, 0002, 0, 0, 0, 0, 0), 0077);
+	assert_int_equal(lxp_syscall(&parent, LXP_NR_umask, 0022, 0, 0, 0, 0, 0), 0077);
 	strcpy(copied.fs_context->cwd, "/private");
 	copied.sighand->handler[sig] = 0x9abc;
 	assert_int_equal(copied.sighand->mask[sig], lxp_sig_bit(64));

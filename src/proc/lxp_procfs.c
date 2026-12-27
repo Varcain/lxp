@@ -678,8 +678,9 @@ const lxp_file_ops_t lxp_procfs_fops = {
 /* Every /proc file is read-only and /proc takes no new names, so a write open fails
  * as it does on Linux: EISDIR for a directory, else EACCES (ENOENT for a missing
  * name opened without O_CREAT). */
-static long procfs_mount_open(lxp_proc_t *p, const char *path, int flags)
+static long procfs_mount_open(lxp_proc_t *p, const char *path, int flags, uint32_t create_mode)
 {
+	(void)create_mode;
 	if ((flags & LXP_O_ACCMODE) != LXP_O_RDONLY || (flags & (LXP_O_CREAT | LXP_O_TRUNC))) {
 		uint32_t mode = lxp_proc_mode(path, p);
 		if ((mode & LXP_S_IFMT) == LXP_S_IFDIR)
