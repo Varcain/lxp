@@ -254,6 +254,8 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		lxp_blocked_clear_stop(proc);
 		lxp_notify_parent_continued(proc);
 		if (can_deliver) {
+			/* The wait4 handoff may have mapped the parent over this view. */
+			lxp_coord_map(proc->mm->region.index);
 			long ret = stop_r0;
 			if (!ready) {
 				ret = lxp_blocked_interrupted_result(proc->wait.kind);

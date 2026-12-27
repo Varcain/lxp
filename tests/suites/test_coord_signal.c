@@ -51,6 +51,8 @@ static void test_stopped_wait_completion_is_retained_until_sigcont(void **state)
 	assert_true(parent->stopped);
 	assert_int_equal(parent->stop_kind, LXP_STOP_READY);
 	assert_int_equal(parent->stop_r0, 7);
+	assert_int_equal(parent->pending_sigs, lxp_sig_bit(LXP_SIGCHLD));
+	assert_int_equal(g_lxp_sig_save[0].depth, 0);
 	assert_int_equal(parent->wait.kind, LXP_WAIT_NONE);
 	assert_int_equal(status, 42 << 8);
 	assert_int_equal(g_lxp_rt.slots[0].host_state, SLOT_PARKED);

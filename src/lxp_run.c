@@ -181,9 +181,8 @@ void lxp_get_resource_stats(struct lxp_resource_stats *out)
 	out->regions_free = regions_free;
 }
 /* Map guest region `ridx` cacheable into the coordinator before it services that
- * slot's deferred syscall / parked-op retry (see lxp_os_ops_t.memory.coord_map). Only the
- * run loop's coordinator-context paths call it, so it stays file-local. */
-static void lxp_coord_map(int ridx)
+ * slot's deferred syscall / parked-op retry (see lxp_os_ops_t.memory.coord_map). */
+void lxp_coord_map(int ridx)
 {
 	if (g_lxp_os_ops && g_lxp_os_ops->memory.coord_map && ridx >= 0)
 		g_lxp_os_ops->memory.coord_map(ridx);

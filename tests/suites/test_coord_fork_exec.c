@@ -1093,12 +1093,11 @@ static void test_reap_wakes_blocking_parent(void **state)
 	(void)state;
 	int status = -1;
 	/* slot 0 = parent pid 1, blocked in wait4 for any child, with one live child. */
-	lxp_deferred_slot_reassign(0);
-	g_lxp_rt.slots[0].proc.alive = 1;
-	g_lxp_rt.slots[0].proc.pid = 1;
+	make_valid_running_slot(0, 0);
 	g_lxp_rt.slots[0].proc.group->live_children = 1;
 	set_child_wait(&g_lxp_rt.slots[0].proc, -1, 0, &status);
-	g_lxp_rt.slots[0].host_state = SLOT_PARKED;
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	g_mock.coord_map_region = -1;
 
 	lxp_reap_to_parent(/*ppid*/ 1, /*cpid*/ 7, 1, /*status*/ 42 << 8, LXP_SIGCHLD, 0, 0);
 
@@ -1107,6 +1106,8 @@ static void test_reap_wakes_blocking_parent(void **state)
 	assert_int_equal(g_mock.resume_sidx, 0);
 	assert_int_equal(g_mock.resume_r0, 7);
 	assert_int_equal(status, 42 << 8);
+	assert_int_equal(g_mock.coord_map_region, 0);
+	assert_int_equal(g_lxp_rt.slots[0].proc.pending_sigs, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.wait.kind, LXP_WAIT_NONE);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->live_children, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 0); /* woken, not queued */
@@ -1131,12 +1132,19 @@ static void test_reap_wakes_waiter_in_parent_thread_group(void **state)
 	g_lxp_rt.slots[1].proc.group->live_children = 1;
 	set_child_wait(&g_lxp_rt.slots[1].proc, -1, 0, &status);
 	g_lxp_rt.slots[1].host_state = SLOT_PARKED;
+	g_lxp_rt.slots[1].proc.sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
 
 	lxp_reap_to_parent(10, 17, 1, 9 << 8, LXP_SIGCHLD, 0, 0);
 
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_sidx, 1);
 	assert_int_equal(g_mock.resume_r0, 17);
+	assert_int_equal(g_lxp_rt.slots[0].proc.pending_sigs, 0);
+	lxp_proc_t *waiter = &g_lxp_rt.slots[1].proc;
+	assert_int_equal(waiter->pending_sigs, lxp_sig_bit(LXP_SIGCHLD));
+	waiter->sig_blocked = 0;
+	assert_int_equal(lxp_pending_take(waiter), LXP_SIGCHLD);
+	assert_int_equal(lxp_pending_take(waiter), 0);
 	assert_int_equal(status, 9 << 8);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->live_children, 0);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 0);
@@ -1179,12 +1187,14 @@ static void test_reap_fails_childless_group_waiters(void **state)
 	(void)state;
 	int status[3] = {-1, -1, -1};
 	park_group_child_waiters(status);
+	g_lxp_rt.slots[1].proc.sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
 	lxp_reap_to_parent(10, 17, 1, 9 << 8, LXP_SIGCHLD, 0, 0);
 	assert_int_equal(g_mock.resume_calls, 2);
 	assert_int_equal(g_mock.resume_order[0], 0);
 	assert_int_equal(g_mock.resume_results[0], 17);
 	assert_int_equal(g_mock.resume_order[1], 1);
 	assert_int_equal(g_mock.resume_results[1], -LXP_ECHILD);
+	assert_int_equal(g_lxp_rt.slots[1].proc.pending_sigs, 0);
 	assert_int_equal(g_lxp_rt.slots[2].proc.wait.kind, LXP_WAIT_CHILD);
 }
 
@@ -1933,6 +1943,126 @@ static void scan_signal(lxp_proc_t *proc, int sig)
 {
 	lxp_signal_latch(proc, sig);
 	assert_true(lxp_scan_blocked(1).progress);
+}
+
+static void install_fdpic_handler(int slot, int sig, uint32_t entry)
+{
+	lxp_proc_t *proc = &g_lxp_rt.slots[slot].proc;
+	uint32_t descriptors[] = {entry, entry + 0x100, 0x5678};
+	memcpy(g_mock_regions[slot], descriptors, sizeof(descriptors));
+	proc->mm->region_lo = (uintptr_t)g_mock_regions[slot];
+	proc->mm->region_hi = proc->mm->region_lo + sizeof(g_mock_regions[slot]);
+	proc->is_fdpic = 1;
+	proc->sighand->handler[sig] = proc->mm->region_lo;
+	proc->sighand->restorer = proc->mm->region_lo + 8;
+}
+
+static void check_direct_wait_handler(int options, int expected)
+{
+	int *status = (int *)(g_mock_regions[0] + 16);
+	lxp_proc_t *child = park_parent_on_child(status);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->wait.data.child.options = options;
+	parent->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
+	parent->sighand->restart = lxp_sig_bit(LXP_SIGCHLD);
+	install_fdpic_handler(0, LXP_SIGCHLD, 0x1234);
+	g_lxp_rt.slots[0].resume.pc = 0x2000;
+	g_mock.coord_map_region = -1;
+	if (options == LXP_WCONTINUED) {
+		install_fdpic_handler(1, LXP_SIGCONT, 0x3456);
+		assert_int_equal(lxp_coordinator_park_slot(1), LXP_OK);
+		child->stopped = 1;
+		child->stop_kind = LXP_STOP_READY;
+		child->stop_r0 = 42;
+		scan_signal(child, LXP_SIGCONT);
+		assert_false(child->continued);
+		assert_int_equal(g_mock.resume_calls, 2);
+		assert_int_equal(g_mock.resume_results[1], LXP_SIGCONT);
+		assert_int_equal(g_lxp_rt.slots[1].resume.pc, 0x3457);
+		assert_int_equal(g_lxp_sig_save[1].frame[0].r0, 42);
+		assert_int_equal(g_mock.coord_map_region, 1);
+		assert_null(child->guest_view);
+	} else {
+		if (options == LXP_WUNTRACED)
+			lxp_notify_parent_stopped(1, 2, LXP_SIGSTOP, 0, 0);
+		else
+			lxp_reap_to_parent(1, 2, 1, 7 << 8, LXP_SIGCHLD, 0, 0);
+		assert_int_equal(g_mock.resume_calls, 1);
+	}
+	assert_int_equal(*status, expected);
+	assert_int_equal(parent->wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(parent->group->child_count, 0);
+	assert_int_equal(parent->group->live_children, options != 0);
+	assert_int_equal(g_mock.resume_order[0], 0);
+	assert_int_equal(g_mock.resume_results[0], LXP_SIGCHLD);
+	assert_int_equal(g_lxp_rt.slots[0].resume.pc, 0x1235);
+	assert_int_equal(g_lxp_rt.slots[0].resume.r4_11[5], 0x1334);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal(parent->pending_sigs, 0);
+	assert_null(parent->guest_view);
+	struct lxp_frame frame = {0};
+	lxp_sig_restore(&frame, parent);
+	assert_int_equal(frame.r[0], 2);
+	assert_int_equal(frame.r[15], 0x2000);
+	assert_int_equal(parent->sig_blocked, lxp_sig_bit(LXP_SIGUSR1));
+}
+
+static void test_wait_handler_on_exit(void **state)
+{
+	(void)state;
+	check_direct_wait_handler(0, 7 << 8);
+}
+
+static void test_wait_handler_on_stop(void **state)
+{
+	(void)state;
+	check_direct_wait_handler(LXP_WUNTRACED, lxp_encode_wstopped(LXP_SIGSTOP));
+}
+
+static void test_wait_handler_on_continue(void **state)
+{
+	(void)state;
+	check_direct_wait_handler(LXP_WCONTINUED, 0xffff);
+}
+
+static void test_wait_suppressed_job_notification(void **state)
+{
+	(void)state;
+	int status = -1;
+	lxp_proc_t *child = park_parent_on_child(&status);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sighand->handler[LXP_SIGCHLD] = 0x1235;
+	parent->sighand->nocldstop = 1;
+	parent->wait.data.child.options = LXP_WUNTRACED;
+	lxp_notify_parent_stopped(1, 2, LXP_SIGSTOP, 0, 0);
+	assert_int_equal(g_mock.resume_r0, 2);
+	assert_int_equal(status, lxp_encode_wstopped(LXP_SIGSTOP));
+	assert_int_equal(parent->pending_sigs, 0);
+
+	parent->sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
+	parent->sighand->nocldstop = 0;
+	parent->sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
+	set_child_wait(parent, -1, LXP_WCONTINUED, &status);
+	lxp_notify_parent_continued(child);
+	assert_int_equal(g_mock.resume_r0, 2);
+	assert_int_equal(status, 0xffff);
+	assert_int_equal(parent->pending_sigs, 0);
+}
+
+static void test_wait_clone_notification(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sig_blocked = lxp_sig_bit(LXP_SIGUSR1);
+	parent->group->live_children = 2;
+	const int signals[] = {0, LXP_SIGUSR1};
+	for (int i = 0; i < 2; i++) {
+		set_child_wait(parent, -1, LXP_WCLONE, NULL);
+		lxp_reap_to_parent(1, 7 + i, 1, 0, signals[i], 0, 1);
+		assert_int_equal(g_mock.resume_r0, 7 + i);
+		assert_int_equal(parent->pending_sigs, lxp_sig_bit(signals[i]));
+	}
 }
 
 static void kill_slot(int slot)
@@ -3658,6 +3788,11 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_exec_commit_discards_older_deferred_request,
 				       reset_state),
+		cmocka_unit_test_setup(test_wait_handler_on_exit, reset_state),
+		cmocka_unit_test_setup(test_wait_handler_on_stop, reset_state),
+		cmocka_unit_test_setup(test_wait_handler_on_continue, reset_state),
+		cmocka_unit_test_setup(test_wait_clone_notification, reset_state),
+		cmocka_unit_test_setup(test_wait_suppressed_job_notification, reset_state),
 		cmocka_unit_test_setup(test_reap_wakes_blocking_parent, reset_state),
 		cmocka_unit_test_setup(test_reap_wakes_waiter_in_parent_thread_group, reset_state),
 		cmocka_unit_test_setup(test_reap_fails_childless_group_waiters, reset_state),

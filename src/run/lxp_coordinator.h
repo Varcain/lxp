@@ -155,6 +155,7 @@ int lxp_coordinator_resume_slot(int slot, int region, const struct lxp_resume_ct
 int lxp_coordinator_complete_slot(lxp_slot_ref_t slot, long r0);
 int lxp_coordinator_launch_slot(int slot, int region, const lxp_guest_launch_t *launch);
 
+void lxp_coord_map(int ridx);
 int lxp_coordinator_guest_view_begin(int slot, lxp_guest_view_t *view);
 void lxp_guest_view_failure(int slot, int rc);
 int lxp_coordinator_map_mm_range(lxp_mm_t *mm, uintptr_t addr, size_t len, unsigned attrs);

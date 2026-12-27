@@ -6,6 +6,8 @@
  * bounded status record and notify the parent with the child's exit signal.
  */
 
+#include <string.h>
+
 #include "run/lxp_coordinator.h"
 
 #include "lxp_internal.h"
@@ -81,12 +83,26 @@ void lxp_complete_child_pid(lxp_slot_ref_t ref, int pid, int notify)
 	(void)lxp_coordinator_complete_slot(ref, pid);
 }
 
-static void child_wait_finish(lxp_proc_t *parent, long result)
+static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *event, int notify)
 {
 	int slot = lxp_slot_of(parent);
+	uintptr_t status = parent->wait.data.child.status;
 	(void)lxp_wait_complete(parent, LXP_WAIT_CHILD);
-	lxp_coordinator_park_slot(slot);
-	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), result);
+	if (lxp_coordinator_park_slot(slot) != LXP_OK)
+		return;
+	if (!event) {
+		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), -LXP_ECHILD);
+		return;
+	}
+	if (status) {
+		/* wait4 validated this output before parking, in the parent's mapping. */
+		lxp_coord_map(parent->mm->region.index);
+		int value = child_wait_status(event);
+		memcpy((void *)status, &value, sizeof(value));
+	}
+	if (notify)
+		lxp_signal_latch(parent, notify);
+	lxp_complete_child_pid(lxp_slot_ref_at(slot), event->pid, notify);
 }
 
 /* Linux wakes every wait4 of the parent's thread group on a child's exit: each that has
@@ -98,7 +114,7 @@ static void child_waiters_echild(int ppid)
 		if (proc && proc->alive && proc->group && proc->group->tgid == ppid &&
 		    proc->wait.kind == LXP_WAIT_CHILD &&
 		    !lxp_child_waitable(proc, &proc->wait.data.child))
-			child_wait_finish(proc, -LXP_ECHILD);
+			child_wait_finish(proc, NULL, 0);
 	}
 }
 
@@ -140,10 +156,8 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	}
 
 	if (child_wait_accepts(parent, event)) {
-		if (parent->wait.data.child.status)
-			*(int *)(uintptr_t)parent->wait.data.child.status =
-				child_wait_status(event);
-		child_wait_finish(parent, event->pid);
+		int notify = child_event_notifies(parent, event) ? event->notify : 0;
+		child_wait_finish(parent, event, notify);
 		if (event->kind == LXP_CHILD_EXITED)
 			child_waiters_echild(ppid);
 		return 1;
