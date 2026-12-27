@@ -355,6 +355,7 @@ int lxp_proc_group_fork(lxp_proc_t *child, const lxp_proc_t *parent, uint32_t cl
 	group->exit_signal = (uint8_t)(clone_flags & 0xffu);
 	group->ppid = parent->group->tgid;
 	group->pgid = parent->group->pgid;
+	group->uid = parent->group->uid;
 	group->rlim_data[0] = parent->group->rlim_data[0];
 	group->rlim_data[1] = parent->group->rlim_data[1];
 	child->group = group;

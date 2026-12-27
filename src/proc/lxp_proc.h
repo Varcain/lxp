@@ -176,6 +176,10 @@ typedef struct lxp_mm {
 	uint64_t cpu_us; /**< Guest CPU for all tasks sharing this address space. */
 } lxp_mm_t;
 
+struct lxp_ids {
+	uint32_t real, effective, saved;
+};
+
 /** Process-wide identity, job-control and child-reaping state. Tasks created
  * with CLONE_THREAD share this object; a new process gets a fresh object whose
  * parent and process-group identity are derived from its creator. */
@@ -197,7 +201,8 @@ typedef struct lxp_thread_group {
 	uint8_t child_clone[LXP_MAX_CHILD]; /* exit signal was not SIGCHLD */
 	int child_count;
 	int live_children;
-	uint64_t rlim_data[2]; /**< RLIMIT_DATA {soft, hard}: stored, not enforced. */
+	struct lxp_ids uid;
+	uint64_t rlim_data[2]; /**< RLIMIT_DATA {soft, hard} for future pool requests. */
 } lxp_thread_group_t;
 
 /* Remove child record @p i, keeping the others in order. */

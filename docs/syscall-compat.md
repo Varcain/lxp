@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 160 LXP_NR_* — 126 implemented, 18 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -94,21 +94,21 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 195 | stat64 | implemented |  |
 | 196 | lstat64 | implemented |  |
 | 197 | fstat64 | implemented |  |
-| 199 | getuid32 | benign-stub | returns 0 (root) |
+| 199 | getuid32 | implemented | thread group real UID |
 | 200 | getgid32 | benign-stub | returns 0 (root) |
-| 201 | geteuid32 | benign-stub | returns 0 (root) |
+| 201 | geteuid32 | implemented | thread group effective UID |
 | 202 | getegid32 | benign-stub | returns 0 (root) |
-| 203 | setreuid32 | benign-stub | privilege drop accepted (inert) |
+| 203 | setreuid32 | implemented | unless privileged, real may take old real or effective, effective may take any old UID. Supplying real or an effective UID different from old real refreshes saved |
 | 204 | setregid32 | benign-stub | privilege drop accepted (inert) |
-| 206 | setgroups32 | benign-stub | uid/gid not enforced (inert) |
+| 206 | setgroups32 | benign-stub | GID changes ignored |
 | 207 | fchown32 | benign-stub | ownership not enforced |
-| 208 | setresuid32 | benign-stub | privilege drop accepted (inert) |
-| 209 | getresuid32 | benign-stub | all root (0) |
+| 208 | setresuid32 | implemented | effective UID zero may choose any UIDs, others may reuse old UIDs only. As for setreuid32, UINT32_MAX skips a field |
+| 209 | getresuid32 | implemented | thread group real, effective and saved UIDs. Requires three writable outputs |
 | 210 | setresgid32 | benign-stub | privilege drop accepted (inert) |
 | 211 | getresgid32 | benign-stub | all root (0) |
 | 212 | chown32 | benign-stub | ownership not enforced (dropbear chowns the pty) |
-| 213 | setuid32 | benign-stub | uid/gid not enforced (inert) |
-| 214 | setgid32 | benign-stub | uid/gid not enforced (inert) |
+| 213 | setuid32 | implemented | effective UID zero sets all three UIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL |
+| 214 | setgid32 | benign-stub | GID changes ignored |
 | 217 | getdents64 | implemented |  |
 | 221 | fcntl64 | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 224 | gettid | implemented | single-threaded: tid == pid |
@@ -157,7 +157,7 @@ Surface: 160 LXP_NR_* — 120 implemented, 24 benign-stub, 0 refused-eopnotsupp,
 | 358 | dup3 | implemented |  |
 | 359 | pipe2 | implemented |  |
 | 366 | accept4 | implemented | NET-gated, preserves SOCK_NONBLOCK and SOCK_CLOEXEC across blocking waits |
-| 369 | prlimit64 | implemented | caller only (else EPERM); DATA stored, inherited by fork, kept by exec, not enforced (the pool is the bound), the soft limit picks the pool size at exec/vfork; NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert |
+| 369 | prlimit64 | implemented | caller only (else EPERM); DATA inherited by fork and kept by exec, soft selects future pools, only effective UID zero may raise hard; NOFILE = fd table size, STACK = the process stack, NPROC = task slots, others RLIM_INFINITY; other new limits inert |
 | 373 | syncfs | implemented | flushes the provider volume selected by fd |
 | 382 | renameat2 | implemented | flags ignored |
 | 384 | getrandom | implemented | host `random_fill`; bounded; fails closed when unavailable |

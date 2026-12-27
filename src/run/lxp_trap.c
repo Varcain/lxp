@@ -172,7 +172,7 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 				: (which == PRIO_PGRP)
 					? (target->group &&
 					   target->group->pgid == (who == 0 ? caller_pgid : who))
-					: (who == 0); /* every guest has uid 0 */
+					: (who == 0); /* PRIO_USER still selects all tasks for 0 */
 			if (!match)
 				continue;
 			found = 1;

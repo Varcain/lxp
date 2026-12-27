@@ -167,7 +167,6 @@
 #define LXP_NR_chown32 212
 #define LXP_NR_setuid32 213
 #define LXP_NR_setgid32 214
-/* These identity calls are accepted as inert privilege drops on this tier. */
 #define LXP_NR_setreuid32 203
 #define LXP_NR_setregid32 204
 #define LXP_NR_setresuid32 208

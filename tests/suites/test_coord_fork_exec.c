@@ -117,6 +117,20 @@ static void assert_child_local_state(const lxp_proc_t *child, int child_pid)
 	assert_int_equal(child->snapshot.index, -1);
 }
 
+static void seed_identity(lxp_proc_t *p)
+{
+	assert_int_equal(lxp_syscall(p, LXP_NR_setresuid32, 11, 22, 33, 0, 0, 0), 0);
+	p->group->rlim_data[0] = 128;
+	p->group->rlim_data[1] = 256;
+}
+
+static void check_identity(lxp_proc_t *p, long effective)
+{
+	assert_int_equal(lxp_syscall(p, LXP_NR_getuid32, 0, 0, 0, 0, 0, 0), 11);
+	assert_int_equal(lxp_syscall(p, LXP_NR_geteuid32, 0, 0, 0, 0, 0, 0), effective);
+	assert_true(p->group->rlim_data[0] == 128 && p->group->rlim_data[1] == 256);
+}
+
 static void test_child_constructors_cover_clone_flag_matrix(void **state)
 {
 	(void)state;
@@ -126,6 +140,7 @@ static void test_child_constructors_cover_clone_flag_matrix(void **state)
 
 	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
 	prepare_child_test_parent(parent);
+	seed_identity(parent);
 	parent->native_cpu_us = 500;
 	parent->mm->cpu_us = 800;
 	unsigned valid_cases = 0;
@@ -162,6 +177,10 @@ static void test_child_constructors_cover_clone_flag_matrix(void **state)
 		assert_int_equal(child.sighand == parent->sighand,
 				 (flags & LXP_CLONE_SIGHAND) != 0);
 		assert_int_equal(child.group == parent->group, (flags & LXP_CLONE_THREAD) != 0);
+		check_identity(&child, 22);
+		assert_int_equal(lxp_syscall(&child, LXP_NR_setresuid32, -1, 33, 22, 0, 0, 0), 0);
+		check_identity(parent, flags & LXP_CLONE_THREAD ? 33 : 22);
+		assert_int_equal(lxp_syscall(parent, LXP_NR_setresuid32, -1, 22, 33, 0, 0, 0), 0);
 		if (!(flags & LXP_CLONE_THREAD)) {
 			assert_int_equal(child.group->tgid, child_pid);
 			assert_int_equal(child.group->ppid, parent->group->tgid);
@@ -401,6 +420,7 @@ static void test_exec_precommit_failpoints_preserve_old_image(void **state)
 	(void)state;
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *old = &g_lxp_rt.slots[0].proc;
+	seed_identity(old);
 	lxp_mm_t *mm = old->mm;
 	lxp_files_t *files = old->files;
 	lxp_fs_context_t *fs = old->fs_context;
@@ -426,6 +446,8 @@ static void test_exec_precommit_failpoints_preserve_old_image(void **state)
 	assert_ptr_equal(old->fs_context, fs);
 	assert_ptr_equal(old->sighand, sighand);
 	assert_ptr_equal(old->group, group);
+	check_identity(old, 22);
+	assert_int_equal(old->group->uid.saved, 33);
 	assert_true(old->alive);
 	assert_int_equal(lxp_validate_world(&error), LXP_OK);
 
@@ -441,6 +463,8 @@ static void test_exec_precommit_failpoints_preserve_old_image(void **state)
 	assert_ptr_equal(old->fs_context, fs);
 	assert_ptr_equal(old->sighand, sighand);
 	assert_ptr_equal(old->group, group);
+	check_identity(old, 22);
+	assert_int_equal(old->group->uid.saved, 33);
 	assert_true(old->alive);
 	assert_int_equal(lxp_validate_world(&error), LXP_OK);
 }
@@ -579,6 +603,7 @@ static void make_vfork_pair(int peer)
 		parent->group->live_children++;
 	}
 	g_mock_regions[0][5] = 0x11;
+	seed_identity(parent);
 	vfork_child(0, 1, 2);
 	assert_int_equal(parent->group->live_children, 2);
 	g_mock.resume_calls = 0;
@@ -648,6 +673,10 @@ static void test_vfork_child_exit_before_exec_resumes_parent(void **state)
 {
 	(void)state;
 	make_vfork_pair(0);
+	lxp_proc_t *child = &g_lxp_rt.slots[1].proc;
+	check_identity(child, 22);
+	assert_int_equal(lxp_syscall(child, LXP_NR_setuid32, 33, 0, 0, 0, 0, 0), 0);
+	check_identity(&g_lxp_rt.slots[0].proc, 22);
 	exit_vfork_child_127();
 	assert_vfork_parent_reaped_127(0x11);
 }
@@ -3117,6 +3146,7 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	const int sighup = 1;
 	make_valid_running_slot(0, 0);
 	lxp_proc_t *old = &g_lxp_rt.slots[0].proc;
+	seed_identity(old);
 	old->sighand->handler[sighup] = LXP_SIG_IGN;
 	old->sighand->mask[sighup] = lxp_sig_bit(64);
 	old->sighand->mask[LXP_SIGINT] = lxp_sig_bit(LXP_SIGUSR2);
@@ -3146,7 +3176,10 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	tx.phase = EXEC_TXN_IMAGE_READY;
 	lxp_exec_txn_adopt_old_resources(&tx);
 
-	const lxp_proc_t *proc = &tx.image.proc;
+	lxp_proc_t *proc = &tx.image.proc;
+	check_identity(proc, 22);
+	assert_int_equal(proc->group->uid.saved, 22);
+	assert_int_equal(lxp_syscall(proc, LXP_NR_setuid32, 33, 0, 0, 0, 0, 0), -LXP_EPERM);
 	assert_int_equal(proc->native_cpu_us, 0);
 	assert_int_equal(proc->mm->cpu_us, 300);
 	assert_int_equal(lxp_sig_handler_get(proc, sighup), LXP_SIG_IGN);

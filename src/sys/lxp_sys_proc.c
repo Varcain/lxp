@@ -4,7 +4,7 @@
  *
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
- * Process and system syscalls: exit, identity and credential stubs, niceness,
+ * Process and system syscalls: exit, identity, niceness,
  * process groups and sessions, resource limits, sysinfo, uname, getrandom, reboot and
  * child waits.
  */
@@ -121,15 +121,100 @@ long lxp_sys_gettid(lxp_proc_t *proc, const long a[6])
 	return proc->pid;
 }
 
-long lxp_sys_getuid_root(lxp_proc_t *proc, const long a[6])
+static int has_id(const struct lxp_ids *ids, uint32_t id)
 {
-	(void)a;
-	(void)proc;
-	return 0; /* run as root */
+	return id == ids->real || id == ids->effective || id == ids->saved;
 }
 
-/* (ruid*, euid*, suid*) — all root (0) on this tier */
-long lxp_sys_getresid(lxp_proc_t *proc, const long a[6])
+static long set_id(struct lxp_ids *ids, int root, uint32_t id)
+{
+	if (id == UINT32_MAX)
+		return -LXP_EINVAL;
+	if (root)
+		*ids = (struct lxp_ids){id, id, id};
+	else if (id == ids->real || id == ids->saved)
+		ids->effective = id;
+	else
+		return -LXP_EPERM;
+	return 0;
+}
+
+static long set_reid(struct lxp_ids *ids, int root, uint32_t real, uint32_t effective)
+{
+	if (!root && real != UINT32_MAX && real != ids->real && real != ids->effective)
+		return -LXP_EPERM;
+	if (!root && effective != UINT32_MAX && !has_id(ids, effective))
+		return -LXP_EPERM;
+	if (effective != UINT32_MAX)
+		ids->effective = effective;
+	if (real != UINT32_MAX || (effective != UINT32_MAX && effective != ids->real))
+		ids->saved = ids->effective;
+	if (real != UINT32_MAX)
+		ids->real = real;
+	return 0;
+}
+
+static long set_resid(struct lxp_ids *ids, int root, uint32_t real, uint32_t effective,
+		      uint32_t saved)
+{
+	if (!root && ((real != UINT32_MAX && !has_id(ids, real)) ||
+		      (effective != UINT32_MAX && !has_id(ids, effective)) ||
+		      (saved != UINT32_MAX && !has_id(ids, saved))))
+		return -LXP_EPERM;
+	if (real != UINT32_MAX)
+		ids->real = real;
+	if (effective != UINT32_MAX)
+		ids->effective = effective;
+	if (saved != UINT32_MAX)
+		ids->saved = saved;
+	return 0;
+}
+
+long lxp_sys_setuid(lxp_proc_t *proc, const long a[6])
+{
+	return set_id(&proc->group->uid, proc->group->uid.effective == 0, (uint32_t)a[0]);
+}
+
+long lxp_sys_setreuid(lxp_proc_t *proc, const long a[6])
+{
+	return set_reid(&proc->group->uid, proc->group->uid.effective == 0, (uint32_t)a[0],
+			(uint32_t)a[1]);
+}
+
+long lxp_sys_setresuid(lxp_proc_t *proc, const long a[6])
+{
+	return set_resid(&proc->group->uid, proc->group->uid.effective == 0, (uint32_t)a[0],
+			 (uint32_t)a[1], (uint32_t)a[2]);
+}
+
+long lxp_sys_getuid(lxp_proc_t *proc, const long a[6])
+{
+	(void)a;
+	return (long)proc->group->uid.real;
+}
+
+long lxp_sys_geteuid(lxp_proc_t *proc, const long a[6])
+{
+	(void)a;
+	return (long)proc->group->uid.effective;
+}
+
+long lxp_sys_getresuid(lxp_proc_t *proc, const long a[6])
+{
+	const struct lxp_ids *ids = &proc->group->uid;
+	const uint32_t values[] = {ids->real, ids->effective, ids->saved};
+	for (int i = 0; i < 3; i++)
+		if (!a[i] ||
+		    !lxp_guest_access_ok(proc, (void *)(uintptr_t)a[i], sizeof(uint32_t), 1))
+			return -LXP_EFAULT;
+	for (int i = 0; i < 3; i++)
+		if (lxp_guest_put_u32(proc, (uintptr_t)a[i], values[i]) != 0)
+			return -LXP_EFAULT;
+	return 0;
+}
+
+/* GIDs still read as zero. */
+long lxp_sys_getresgid(lxp_proc_t *proc, const long a[6])
 {
 	/* Validate every output before writing any, so a bad pointer changes nothing. */
 	for (int i = 0; i < 3; i++)
@@ -218,9 +303,7 @@ long lxp_sys_setsid(lxp_proc_t *proc, const long a[6])
 /* Process-control and fs-mode setup, accepted and inert: prctl; sched_yield (a hint —
  * host preemption/admission owns fairness); fchmod/fchown32/chown32 (modes and
  * ownership are not tracked: login chmods the tty, dropbear chowns the pty over SSH);
- * and the uid/gid calls, whose policy is not implemented — login's credential drop
- * and dropbear's post-auth privilege drop must not abort (a failed drop is fatal to
- * an SSH server). CPU privilege remains engine-enforced (nPRIV/user). */
+ * and GID setup. CPU privilege remains engine-enforced (nPRIV/user). */
 long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 {
 	(void)a;
@@ -229,8 +312,8 @@ long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 }
 
 /* The limits LXP really has: the fd table, the process's fixed stack (it cannot grow) and
- * the task slots. RLIMIT_DATA is stored per thread group (fork copies it, exec keeps it) but
- * not enforced: the process's fixed pool is the real bound. The rest read RLIM_INFINITY. */
+ * the task slots. RLIMIT_DATA is stored per thread group (fork copies it, exec keeps it) and
+ * selects future pools. The rest read RLIM_INFINITY. */
 static void rlimit_get(const lxp_proc_t *proc, uint32_t resource, uint64_t lim[2])
 {
 	uint64_t v = UINT64_MAX; /* RLIM64_INFINITY */
@@ -270,6 +353,8 @@ long lxp_sys_prlimit64(lxp_proc_t *proc, const long a[6])
 			return -LXP_EFAULT;
 		if (lim[0] > lim[1])
 			return -LXP_EINVAL;
+		if (proc->group->uid.effective != 0 && lim[1] > proc->group->rlim_data[1])
+			return -LXP_EPERM;
 	}
 	uintptr_t uold = (uintptr_t)a[3];
 	if (uold) {

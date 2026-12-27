@@ -48,8 +48,7 @@ long lxp_syscall(lxp_proc_t *proc, long nr, long a0, long a1, long a2, long a3,
  *  keep the hostfs snapshot of a deferred call. Every other syscall is deferred to
  *  the coordinator, so a new one never inherits handler-mode execution by accident. */
 #define LXP_SYS_FAST 0x08u
-/** An ENOSYS the guest probes for and falls back from (socket() without
- *  networking): not reported through the host's on_enosys hook. */
+/** Suppress on_enosys for expected probes and scalar IDs with the same bit pattern. */
 #define LXP_SYS_QUIET_ENOSYS 0x10u
 /** a[0] naming a rootfs or tmpfs file skips the clamps. */
 #define LXP_SYS_WHOLE_FILE 0x20u

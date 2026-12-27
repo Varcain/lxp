@@ -410,8 +410,7 @@ void lxp_capture_vec(const char **ptrs, const char *src_buf, const uint16_t *off
 	ptrs[count] = NULL;
 }
 
-/* Tell the host about an unimplemented syscall, except one the guest probes for and
- * falls back from (LXP_SYS_QUIET_ENOSYS: socket() without networking). */
+/* Skip expected probes and unsigned IDs that look like -ENOSYS. */
 void lxp_coordinator_report_enosys(long nr, long result)
 {
 	if (result == -LXP_ENOSYS && g_lxp_rt.cfg && g_lxp_rt.cfg->launch.on_enosys &&

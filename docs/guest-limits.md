@@ -21,6 +21,24 @@ Keep the path to `exec` short and avoid changing shared state.
 address space. The child remains a separate waitable process unless
 `CLONE_THREAD` puts it in the caller's thread group.
 
+## Who can raise the DATA limit?
+
+The initial process starts with real, effective and saved UIDs of zero.
+Threads in a group share these IDs and both DATA limits. Each new process
+inherits its own copy, even with `CLONE_VM`. Successful `exec` preserves
+the limits and the real and effective UIDs, then copies the effective UID
+to the saved UID. Executable mode bits never grant privilege.
+
+Only a caller with effective UID zero may raise the hard `RLIMIT_DATA`
+limit. Any caller may lower it and adjust the soft limit up to the hard
+limit. To cap future requests, set both limits at a pool size boundary
+before calling `setuid32` as root with a nonzero UID. Changing only the
+effective UID can leave a way to restore root.
+
+The ceiling applies to future pool requests. It does not resize a running
+process or replace a reserved snapshot. UIDs do not enforce filesystem
+access, signal permissions or cross-user isolation. GID changes remain inert.
+
 ## Why can a launch fail with free RAM?
 
 LXP preallocates `LXP_NSLOT` task slots and `LXP_NREG` program regions.

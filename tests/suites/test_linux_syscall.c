@@ -75,6 +75,118 @@ static long data_limit(lxp_proc_t *p, long pid, const uint64_t *set, uint64_t *g
 			   0, 0);
 }
 
+static void assert_uids(lxp_proc_t *p, uint32_t real, uint32_t effective, uint32_t saved)
+{
+	uint32_t ids[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+	assert_int_equal(lxp_syscall(p, LXP_NR_getresuid32, (long)ids, (long)(ids + 1),
+				     (long)(ids + 2), 0, 0, 0),
+			 0);
+	assert_int_equal(ids[0], real);
+	assert_int_equal(ids[1], effective);
+	assert_int_equal(ids[2], saved);
+	assert_int_equal((uint32_t)lxp_syscall(p, LXP_NR_getuid32, 0, 0, 0, 0, 0, 0), real);
+	assert_int_equal((uint32_t)lxp_syscall(p, LXP_NR_geteuid32, 0, 0, 0, 0, 0, 0), effective);
+}
+
+static void test_lnx_uid_data(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup_proc(&p, &arena);
+	const uint64_t cap[] = {524288, 524288};
+	uint64_t raise[] = {524288, 2097152}, got[] = {1, 2};
+	assert_int_equal(data_limit(&p, 0, cap, NULL), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, 1000, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(data_limit(&p, 0, raise, got), -LXP_EPERM);
+	assert_true(got[0] == 1 && got[1] == 2);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, 0, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_uids(&p, 1000, 1000, 1000);
+	raise[1] = cap[1] + (1ull << 32);
+	assert_int_equal(data_limit(&p, 0, raise, raise), -LXP_EPERM);
+	assert_true(raise[0] == cap[0] && raise[1] == cap[1] + (1ull << 32));
+	uint64_t *fault = (uint64_t *)UINTPTR_MAX;
+	raise[1] = UINT64_MAX;
+	assert_int_equal(data_limit(&p, 0, raise, fault), -LXP_EPERM);
+	raise[0] = 1000001;
+	raise[1] = 1000000;
+	assert_int_equal(data_limit(&p, 0, raise, NULL), -LXP_EINVAL);
+	uint64_t lower[] = {0, 262144};
+	assert_int_equal(data_limit(&p, 0, lower, fault), -LXP_EFAULT);
+	assert_int_equal(data_limit(&p, 0, lower, lower), 0);
+	assert_memory_equal(lower, cap, sizeof(cap));
+	assert_int_equal(data_limit(&p, 0, NULL, got), 0);
+	assert_true(got[0] == 0 && got[1] == 262144);
+	const uint64_t soft[] = {262144, 262144};
+	assert_int_equal(data_limit(&p, 0, soft, NULL), 0);
+	assert_int_equal(data_limit(&p, 0, NULL, got), 0);
+	assert_memory_equal(got, soft, sizeof(soft));
+
+	/* A recycled group starts as root and may drop privilege temporarily. */
+	lxp_thread_group_t *group = p.group;
+	lxp_proc_child_discard(&p);
+	assert_int_equal(lxp_proc_init(&p, &arena, 0), 0);
+	assert_ptr_equal(p.group, group);
+	p.mm->region_lo = 1;
+	p.mm->region_hi = UINTPTR_MAX;
+	assert_uids(&p, 0, 0, 0);
+	assert_int_equal(data_limit(&p, 0, cap, NULL), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, -1, 1000, -1, 0, 0, 0), 0);
+	assert_int_equal(data_limit(&p, 0, soft, NULL), 0);
+	assert_int_equal(data_limit(&p, 0, cap, NULL), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, 0, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setreuid32, 1000, -1, 0, 0, 0, 0), 0);
+	assert_int_equal(data_limit(&p, 0, cap, NULL), 0);
+}
+
+static void test_lnx_uid_rules(void **state)
+{
+	(void)state;
+	/* Each case starts with distinct real, effective and saved IDs (11, 22, 33). */
+	static const struct {
+		long nr, a, b, c, rc;
+		uint32_t real, effective, saved;
+	} cases[] = {
+		{LXP_NR_setuid32, -1, 0, 0, -LXP_EINVAL, 11, 22, 33},
+		{LXP_NR_setuid32, 22, 0, 0, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setuid32, 33, 0, 0, 0, 11, 33, 33},
+		{LXP_NR_setreuid32, 33, -1, 0, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setreuid32, -1, 11, 0, 0, 11, 11, 33},
+		{LXP_NR_setreuid32, 11, -1, 0, 0, 11, 22, 22},
+		{LXP_NR_setreuid32, -1, 22, 0, 0, 11, 22, 22},
+		{LXP_NR_setreuid32, 22, 33, 0, 0, 22, 33, 33},
+		{LXP_NR_setreuid32, 22, 44, 0, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setresuid32, 22, 33, 11, 0, 22, 33, 11},
+		{LXP_NR_setresuid32, 22, 33, 44, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setresuid32, UINT32_MAX, -1, 11, 0, 11, 22, 11},
+	};
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		setup_proc(&p, &arena);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, 11, 22, 33, 0, 0, 0), 0);
+		assert_int_equal(lxp_syscall(&p, cases[i].nr, cases[i].a, cases[i].b, cases[i].c, 0,
+					     0, 0),
+				 cases[i].rc);
+		assert_uids(&p, cases[i].real, cases[i].effective, cases[i].saved);
+		lxp_proc_child_discard(&p);
+	}
+	setup_proc(&p, &arena);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, UINT32_MAX, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_uids(&p, 0, 0, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, -LXP_ENOSYS, 0, 0, 0, 0, 0), 0);
+	assert_uids(&p, (uint32_t)-LXP_ENOSYS, (uint32_t)-LXP_ENOSYS, (uint32_t)-LXP_ENOSYS);
+	assert_true(lxp_syscall_flags(LXP_NR_getuid32) & LXP_SYS_QUIET_ENOSYS);
+	assert_true(lxp_syscall_flags(LXP_NR_geteuid32) & LXP_SYS_QUIET_ENOSYS);
+	uint32_t ids[] = {1, 2};
+	for (long bad = -1; bad <= 0; bad++) {
+		assert_int_equal(lxp_syscall(&p, LXP_NR_getresuid32, (long)ids, (long)(ids + 1),
+					     bad, 0, 0, 0),
+				 -LXP_EFAULT);
+		assert_true(ids[0] == 1 && ids[1] == 2);
+	}
+}
+
 static void test_lnx_write(void **state)
 {
 	(void)state;
@@ -121,17 +233,37 @@ static void test_lnx_fast_syscalls(void **state)
 {
 	(void)state;
 	static const long fast[] = {
-		LXP_NR_exit,	    LXP_NR_exit_group,	    LXP_NR_getpid,	 LXP_NR_getppid,
-		LXP_NR_getuid32,    LXP_NR_getgid32,	    LXP_NR_geteuid32,	 LXP_NR_getegid32,
-		LXP_NR_gettid,	    LXP_NR_umask,	    LXP_NR_prctl,	 LXP_NR_sched_yield,
-		LXP_NR_nice,	    LXP_NR_setpgid,	    LXP_NR_getpgrp,	 LXP_NR_setsid,
-		LXP_NR_fchmod,	    LXP_NR_fchown32,	    LXP_NR_setgroups32,	 LXP_NR_setuid32,
-		LXP_NR_setgid32,    LXP_NR_setreuid32,	    LXP_NR_setregid32,	 LXP_NR_setresuid32,
-		LXP_NR_setresgid32, LXP_NR_set_tid_address, LXP_NR_set_robust_list, LXP_NR_mprotect,
-		LXP_NR_reboot,	    LXP_NR_clock_gettime,   LXP_NR_clock_gettime64,
+		LXP_NR_exit,
+		LXP_NR_exit_group,
+		LXP_NR_getpid,
+		LXP_NR_getppid,
+		LXP_NR_getgid32,
+		LXP_NR_getegid32,
+		LXP_NR_gettid,
+		LXP_NR_umask,
+		LXP_NR_prctl,
+		LXP_NR_sched_yield,
+		LXP_NR_nice,
+		LXP_NR_setpgid,
+		LXP_NR_getpgrp,
+		LXP_NR_setsid,
+		LXP_NR_fchmod,
+		LXP_NR_fchown32,
+		LXP_NR_setgroups32,
+		LXP_NR_setgid32,
+		LXP_NR_setregid32,
+		LXP_NR_setresgid32,
+		LXP_NR_set_tid_address,
+		LXP_NR_set_robust_list,
+		LXP_NR_mprotect,
+		LXP_NR_reboot,
+		LXP_NR_clock_gettime,
+		LXP_NR_clock_gettime64,
 		LXP_NR_gettimeofday,
-		LXP_NR_clock_getres, LXP_NR_clock_getres_time64,
-		LXP_NR_sched_get_priority_max, LXP_NR_sched_get_priority_min,
+		LXP_NR_clock_getres,
+		LXP_NR_clock_getres_time64,
+		LXP_NR_sched_get_priority_max,
+		LXP_NR_sched_get_priority_min,
 	};
 	for (long nr = -1; nr < 512; nr++) {
 		int expected = 0;
@@ -2392,6 +2524,8 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_write),
 		cmocka_unit_test(test_lnx_niceness),
 		cmocka_unit_test(test_lnx_fast_syscalls),
+		cmocka_unit_test(test_lnx_uid_data),
+		cmocka_unit_test(test_lnx_uid_rules),
 		cmocka_unit_test(test_lnx_writev),
 		cmocka_unit_test(test_lnx_brk),
 		cmocka_unit_test(test_lnx_mmap),
