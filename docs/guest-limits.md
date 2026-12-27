@@ -49,7 +49,7 @@ to restore root. The stock root login can still raise the hard limit.
 
 The ceiling applies to future pool requests. It does not resize a running
 process or replace a reserved snapshot. Guest IDs do not enforce
-filesystem access, signal permissions or cross-user isolation.
+filesystem access or provide cross-user isolation.
 
 ## Why can a launch fail with free RAM?
 
@@ -88,6 +88,14 @@ limit before releasing the old one. Even a lone process can hit `ENOMEM`.
   stack for the deepest call chain plus signal handlers. Overflow can
   corrupt the heap without a fault.
 
+## Who can send signals?
+
+For `kill`, `tkill` and `tgkill`, a task can signal itself. To signal
+another task, the sender needs effective UID zero or a real or effective
+UID matching the target's real or saved UID. This check also applies to
+signal zero and `SIGCONT`. Only effective UID zero can request shutdown
+by sending `SIGUSR1`, `SIGUSR2` or `SIGTERM` to PID 1.
+
 ## Signal handlers
 
 Handlers use the interrupted stack. LXP switches r9 to the handler's GOT
@@ -98,9 +106,10 @@ depth terminates the guest with `SIGSEGV`.
 With `SA_SIGINFO`, a handler receives the signal number and pointers to
 an ARM `siginfo_t` and `ucontext_t` valid during that handler. Repeated
 signals coalesce and keep the first pending source. User signals report
-the sender's process ID and zero UID. Child events report the child ID,
-event code and status. LXP does not queue real-time signals or write
-signal information for `rt_sigtimedwait`.
+the sender's process ID and real UID at send time. Kernel signals report
+UID zero. Child events report the child ID, event code and status with
+UID zero. LXP does not queue real-time signals or write signal information
+for `rt_sigtimedwait`.
 
 The context shows the saved mask, core registers and Cortex-M xPSR at
 the return or restart point. The floating-point extension area is zero.

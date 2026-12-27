@@ -246,8 +246,13 @@ static void test_world_diagnostic_size_report_matches_compiled_objects(void **st
 	assert_int_equal(sizes.vfork_guard, sizeof(struct vfork_snapshot_guard));
 	assert_int_equal(sizes.debug_record, sizeof(lxp_debug_image_t));
 	assert_int_equal(sizes.slot_table, sizeof(*g_lxp_rt.slots) * LXP_NSLOT);
-	assert_true(sizes.per_slot_core > sizes.proc);
-	assert_true(sizes.coordinator_static > sizes.slot_table);
+	assert_int_equal(sizes.per_slot_core,
+			 sizeof(g_lxp_rt.slots[0]) + sizeof(struct lxp_signal_sources) +
+				 sizes.signal_save_stack + sizes.vfork_guard + sizes.debug_record);
+	assert_int_equal(sizes.coordinator_static,
+			 sizeof(g_lxp_rt) + sizeof(g_lxp_dbg) + sizeof(g_lxp_sig_save) +
+				 sizeof(g_lxp_trap_gate) +
+				 LXP_NSLOT * sizeof(struct lxp_signal_sources));
 	static const char *const host_names[LXP_DIAG_HOST_COUNT] = {
 		"free",	    "starting", "running", "parking", "parked",
 		"resuming", "exiting",	"dead",	   "failed",

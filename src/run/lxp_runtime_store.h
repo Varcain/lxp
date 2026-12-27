@@ -32,7 +32,6 @@ struct deferred_req {
 /* One core-owned record is the authority for a slot incarnation. */
 struct lxp_slot_runtime {
 	lxp_proc_t proc;
-	struct lxp_signal_sources sources;
 	struct lxp_resume_ctx resume;
 	struct deferred_req deferred;
 	/* r0 the parked syscall was issued with (its first argument): what an SA_RESTART

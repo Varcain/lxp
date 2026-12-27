@@ -63,11 +63,12 @@
 #include "run/lxp_validate.h"
 
 struct lxp_runtime g_lxp_rt;
+static struct lxp_signal_sources g_signal_sources[LXP_NSLOT] LXP_FAR_BSS;
 
 struct lxp_signal_sources *lxp_signal_sources(const lxp_proc_t *proc)
 {
 	int slot = lxp_slot_of(proc);
-	return slot < 0 ? NULL : &g_lxp_rt.slots[slot].sources;
+	return slot < 0 ? NULL : &g_signal_sources[slot];
 }
 
 int lxp_slot_runnable_load(int slot)
@@ -940,6 +941,7 @@ static int lxp_run_common(const lxp_os_ops_t *eng, const lxp_run_config_t *cfg,
 			return LXP_ERR_INVALID_PARAM;
 	g_lxp_rt.cfg = cfg;
 	lxp_os_publish(eng);
+	memset(g_signal_sources, 0, sizeof(g_signal_sources));
 	g_lxp_rt.rootfs_lo = cfg->rootfs_image;
 	g_lxp_rt.rootfs_hi = g_lxp_rt.rootfs_lo + cfg->rootfs_image_size;
 	for (int i = 0; i < LXP_NSLOT; i++) {

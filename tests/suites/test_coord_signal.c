@@ -1196,20 +1196,23 @@ static void test_signal_sources(void **state)
 {
 	(void)state;
 	lxp_proc_t *sender = three_tasks(), *target = &g_lxp_rt.slots[2].proc;
-	struct lxp_signal_source *taken = &g_lxp_rt.slots[2].sources.taken;
+	struct lxp_signal_source *taken = &lxp_signal_sources(target)->taken;
 	sender->group->tgid = 70001;
+	sender->group->uid.real = 0xabcdef01u;
 	target->sig_blocked = lxp_sig_bit(LXP_SIGCHLD) | lxp_sig_bit(64);
 	assert_int_equal(trap_call(sender, LXP_NR_kill, 3, LXP_SIGCHLD, 0), 0);
 	assert_int_equal(trap_call(sender, LXP_NR_tgkill, 3, 3, 64), 0);
 	assert_int_equal(trap_call(target, LXP_NR_tkill, 3, LXP_SIGCHLD, 0), 0);
 	sender->alive = 0;
 	sender->group->tgid = 9;
+	sender->group->uid.real = 10;
 	assert_int_equal(lxp_pending_take(target), 0);
 	target->sig_blocked = 0;
 	assert_int_equal(lxp_pending_take(target), LXP_SIGCHLD);
 	/* A second arrival before handler entry must leave the snapshot intact. */
 	lxp_reap_to_parent(3, 42, 3, LXP_SIGTERM, LXP_SIGCHLD, 0, 0);
 	assert_int_equal(taken->pid, 70001);
+	assert_int_equal(taken->uid, 0xabcdef01u);
 	assert_int_equal(taken->code, 0);
 	assert_int_equal(taken->status, 0);
 	assert_int_equal(lxp_pending_take(target), LXP_SIGCHLD);
@@ -1218,6 +1221,7 @@ static void test_signal_sources(void **state)
 	assert_int_equal(taken->status, LXP_SIGTERM);
 	assert_int_equal(lxp_pending_take(target), 64);
 	assert_int_equal(taken->pid, 70001);
+	assert_int_equal(taken->uid, 0xabcdef01u);
 	assert_int_equal(taken->code, -6);
 
 	target->sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
@@ -1242,6 +1246,25 @@ static void test_signal_sources(void **state)
 	assert_int_equal(lxp_pending_take(target), LXP_SIGINT);
 	assert_int_equal(taken->pid, 3);
 	assert_int_equal(taken->code, -6);
+}
+
+static void test_signal_source_bounds(void **state)
+{
+	(void)state;
+	lxp_proc_t outside = {0};
+	assert_null(lxp_signal_sources(&outside));
+	lxp_proc_t *p = lxp_slot_proc(LXP_NSLOT - 1);
+	struct lxp_signal_sources *sources = lxp_signal_sources(p);
+	struct lxp_signal_source source = {.uid = 123};
+	lxp_signal_latch_from(p, 0, source);
+	lxp_signal_latch_from(p, LXP_NSIG, source);
+	assert_int_equal(p->pending_sigs, 0);
+	lxp_signal_latch_from(p, 1, source);
+	assert_int_equal(lxp_pending_take(p), 1);
+	assert_int_equal(sources->taken.uid, 123);
+	reset_state(NULL);
+	assert_int_equal(sources->taken.uid, 0);
+	assert_int_equal(sources->uid[0], 0);
 }
 
 /* tkill signals the task with that tid, not the caller. */
@@ -1544,7 +1567,7 @@ static void test_caught_sigcont_interrupts_parked_wait(void **state)
 	scan = lxp_scan_blocked(1);
 	assert_true(scan.progress);
 	assert_false(proc->stopped);
-	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 42);
+	assert_int_equal(lxp_signal_sources(lxp_slot_proc(0))->taken.pid, 42);
 	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, LXP_SIGCONT);
@@ -1712,7 +1735,7 @@ static void test_masked_cont_delivers_other_signal(void **state)
 	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGCONT));
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
-	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 42);
+	assert_int_equal(lxp_signal_sources(lxp_slot_proc(0))->taken.pid, 42);
 	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 7);
 }
 
@@ -2117,7 +2140,7 @@ static void test_pending_handler_precedes_timer_expiry(void **state)
 	assert_true(lxp_scan_blocked(1000).progress);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, RESTART_SIG);
-	assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, 128);
+	assert_int_equal(lxp_signal_sources(lxp_slot_proc(0))->taken.code, 128);
 	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, -LXP_EINTR);
 	assert_int_equal(proc->wait.kind, LXP_WAIT_NONE);
 	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGUSR1) | lxp_sig_bit(64));
@@ -2173,7 +2196,7 @@ static void test_live_completion_delivers_pending(void **state)
 		assert_int_equal(g_lxp_sig_save[0].depth, 1);
 		assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, cases[i].result);
 		assert_int_equal(g_lxp_sig_save[0].frame[0].pc, 0x2220);
-		assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 72);
+		assert_int_equal(lxp_signal_sources(lxp_slot_proc(0))->taken.pid, 72);
 		assert_int_equal(p->pending_sigs, lxp_sig_bit(LXP_SIGALRM));
 		if (cases[i].a1 == LXP_SIGUSR1)
 			assert_int_equal(g_lxp_rt.slots[1].proc.pending_sigs,
@@ -2193,7 +2216,7 @@ static void test_live_self_first(void **state)
 	f.r[7] = LXP_NR_tkill;
 	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &f), LXP_OK);
 	assert_int_equal(f.r[0], LXP_SIGUSR2);
-	assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, LXP_SI_TKILL);
+	assert_int_equal(lxp_signal_sources(lxp_slot_proc(0))->taken.code, LXP_SI_TKILL);
 	assert_int_equal(g_lxp_sig_save[0].depth, 1);
 	assert_int_equal(lxp_pending_deliverable(p), LXP_SIGUSR1);
 }
@@ -2682,7 +2705,7 @@ static void check_sigtimedwait_handler(int caught, int match)
 		assert_true(lxp_scan_blocked(3).progress);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_r0, caught);
-	assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 72);
+	assert_int_equal(lxp_signal_sources(lxp_slot_proc(0))->taken.pid, 72);
 	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, match ? LXP_SIGUSR1 : -LXP_EINTR);
 	assert_int_equal(g_lxp_sig_save[0].frame[0].saved_mask, blocked);
 	assert_int_equal(p->pending_sigs, lxp_sig_bit(LXP_SIGUSR2));
@@ -2952,9 +2975,13 @@ static void test_siginfo_actions(void **state)
 	assert_int_equal(f.r[2], 22);
 	lxp_sig_restore(&f, p);
 
-	lxp_signal_latch_from(p, LXP_SIGINT,
-			      (struct lxp_signal_source){.pid = 72, .code = LXP_SI_TKILL});
+	p->group->tgid = 72;
+	p->group->uid.real = 0x87654321u;
+	p->sig_blocked = lxp_sig_bit(LXP_SIGINT);
+	assert_int_equal(trap_call(p, LXP_NR_tkill, p->pid, LXP_SIGINT, 0), 0);
+	p->sig_blocked = 0;
 	assert_int_equal(lxp_pending_take(p), LXP_SIGINT);
+	lxp_signal_latch(p, LXP_SIGINT);
 	lxp_deliver_signal(&f, p, LXP_SIGINT, -LXP_EINTR);
 	int32_t *info = (void *)p->sig_snapshots;
 	assert_int_equal(f.r[14], 0x401);
@@ -2962,7 +2989,13 @@ static void test_siginfo_actions(void **state)
 	assert_int_equal(f.r[2], f.r[1] + 128);
 	assert_int_equal(info[2], LXP_SI_TKILL);
 	assert_int_equal(info[3], 72);
+	assert_int_equal((uint32_t)info[4], 0x87654321u);
 	assert_int_equal(info[40], -LXP_EINTR);
+	lxp_sig_restore(&f, p);
+	assert_int_equal(lxp_pending_take(p), LXP_SIGINT);
+	lxp_deliver_signal(&f, p, LXP_SIGINT, -LXP_EINTR);
+	assert_int_equal(info[2], LXP_SI_KERNEL);
+	assert_int_equal(info[4], 0);
 	assert_int_equal(set_action(p, LXP_SIGINT, act, act), 0);
 	assert_true(act[1] & LXP_SA_SIGINFO);
 	assert_int_equal(act[0], 0x301);
@@ -2994,7 +3027,8 @@ static void test_siginfo_restart(void **state)
 	g_lxp_rt.slots[0].syscall_r0 = 42;
 	lxp_signal_latch_from(
 		p, LXP_SIGCHLD,
-		(struct lxp_signal_source){.pid = 47, .code = LXP_CLD_EXITED, .status = 123});
+		(struct lxp_signal_source){
+			.pid = 47, .uid = 0xfedcba98u, .code = LXP_CLD_EXITED, .status = 123});
 	assert_int_equal(lxp_pending_take(p), LXP_SIGCHLD);
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
 	lxp_deliver_signal_parked(0, p, LXP_SIGCHLD, -LXP_EINTR, 1);
@@ -3004,7 +3038,7 @@ static void test_siginfo_restart(void **state)
 					    0,
 					    LXP_CLD_EXITED,
 					    47,
-					    0,
+					    0xfedcba98u,
 					    123,
 					    [35] = 2,
 					    [39] = (uint32_t)saved,
@@ -3213,6 +3247,7 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_shutdown_permissions, reset_state),
 		cmocka_unit_test_setup(test_reboot_permissions, reset_state),
 		cmocka_unit_test_setup(test_signal_sources, reset_state),
+		cmocka_unit_test_setup(test_signal_source_bounds, reset_state),
 		cmocka_unit_test_setup(test_tkill_targets_tid, reset_state),
 		cmocka_unit_test_setup(test_tkill_rejects_bad_tid, reset_state),
 		cmocka_unit_test_setup(test_tkill_self_is_inline, reset_state),

@@ -145,6 +145,7 @@ int lxp_sig_snapshot(lxp_proc_t *proc, int sig, const struct sig_save_s *sv,
 	snapshot->info.signo = sig;
 	snapshot->info.code = source.code;
 	snapshot->info.pid = source.pid;
+	snapshot->info.uid = source.uid;
 	snapshot->info.status = source.status;
 	snapshot->uc.stack_flags = 2; /* SS_DISABLE */
 	snapshot->uc.oldmask = (uint32_t)sv->saved_mask;

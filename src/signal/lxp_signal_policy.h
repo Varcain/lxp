@@ -17,6 +17,7 @@ int lxp_signal_reserve_snapshots(lxp_proc_t *proc);
 
 struct lxp_signal_source {
 	int32_t pid;
+	uint32_t uid;
 	int16_t code;
 	uint8_t status;
 };
@@ -24,6 +25,7 @@ struct lxp_signal_source {
 static inline struct lxp_signal_source lxp_user_source(const lxp_proc_t *sender, int code)
 {
 	return (struct lxp_signal_source){.pid = sender->group ? sender->group->tgid : sender->pid,
+					  .uid = sender->group ? sender->group->uid.real : 0,
 					  .code = code};
 }
 
@@ -31,6 +33,7 @@ static inline struct lxp_signal_source lxp_user_source(const lxp_proc_t *sender,
  * never cloned with a signal frame or copied into a transient image. */
 struct lxp_signal_sources {
 	int32_t pid[LXP_NSIG - 1];
+	uint32_t uid[LXP_NSIG - 1];
 	uint8_t code[LXP_NSIG - 1];
 	uint8_t status[LXP_NSIG - 1];
 	struct lxp_signal_source taken;

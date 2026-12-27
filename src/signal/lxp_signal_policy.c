@@ -44,6 +44,7 @@ int lxp_signal_take(lxp_proc_t *p, int sig)
 		uint8_t code = sources->code[i];
 		sources->taken = (struct lxp_signal_source){
 			.pid = sources->pid[i],
+			.uid = sources->uid[i],
 			.code = code == (uint8_t)LXP_SI_TKILL ? LXP_SI_TKILL : code,
 			.status = sources->status[i],
 		};
@@ -121,6 +122,7 @@ void lxp_signal_latch_from(lxp_proc_t *proc, int sig, struct lxp_signal_source s
 	if (sources && !(pending & lxp_sig_bit(sig))) {
 		int i = sig - 1;
 		sources->pid[i] = source.pid;
+		sources->uid[i] = source.uid;
 		sources->code[i] = (uint8_t)source.code;
 		sources->status[i] = source.status;
 	}

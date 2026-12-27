@@ -32,6 +32,8 @@ int reset_state(void **state)
 	for (int s = 0; s < LXP_NSLOT; s++) {
 		assert_int_equal(lxp_proc_init(&g_lxp_rt.slots[s].proc, &g_mock_arenas[s], 0), 0);
 		g_lxp_rt.slots[s].proc.alive = 0;
+		struct lxp_signal_sources *sources = lxp_signal_sources(lxp_slot_proc(s));
+		memset(sources, 0, sizeof(*sources));
 	}
 	lxp_primary_events_reset();
 	lxp_blocked_fair_reset();
