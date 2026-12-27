@@ -416,11 +416,11 @@ static void conn_drop(void)
 	for (int i = 0; i < NETFS_NREQ; i++)
 		if (g_req[i].state == REQ_QUEUED || g_req[i].state == REQ_INFLIGHT) {
 			struct netfs_req *r = &g_req[i];
+			/* A later cancellation must not touch a reused slot or fid. */
+			r->fid = -1;
 			if (r->op == LXP_NETFSW_OPEN && r->oi >= 0) {
-				/* A later cancellation must not touch a reused slot or fid. */
 				g_open[r->oi].used = 0;
 				r->oi = -1;
-				r->fid = -1;
 			}
 			if (r->owner.index < 0) {
 				r->state = REQ_FREE;

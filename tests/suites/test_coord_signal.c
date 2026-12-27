@@ -343,6 +343,7 @@ static uint8_t g_netfs_last_tx;
 static uint32_t g_netfs_newfid;
 static int g_netfs_eof;
 static int g_netfs_delay_attach;
+static int g_netfs_getattr_failures;
 
 static int mock_netfs_sock_open(lxp_af_t af, lxp_sock_type_t type, int proto, lxp_socket_t *out)
 {
@@ -377,6 +378,12 @@ static int mock_netfs_sock_send(lxp_socket_t s, const void *d, size_t n, size_t 
 {
 	(void)s;
 	const uint8_t *msg = d;
+	if (g_netfs_getattr_failures) {
+		assert_int_equal(n, 19);
+		assert_int_equal(msg[4], 24); /* Tlgetattr */
+		*sent = 0;
+		return --g_netfs_getattr_failures ? LXP_ERR_TIMEOUT : LXP_ERR_IO;
+	}
 	if (n >= 5)
 		g_netfs_last_tx = msg[4];
 	if (n >= 15 && msg[4] == 110) /* Twalk: header, fid, newfid */
@@ -486,6 +493,7 @@ static void init_mock_netfs(void)
 	g_lxp_rt.cfg = &g_mock_cfg;
 	g_netfs_last_tx = 0;
 	g_netfs_newfid = 0;
+	g_netfs_getattr_failures = 0;
 	g_netfs_delay_attach = 0;
 	g_netfs_eof = 0;
 	lxp_async_gate_init(&g_fs_gate);
@@ -630,6 +638,79 @@ static void test_netfs_disconnect_discards_queued_clunk(void **state)
 	lxp_netfs_shutdown();
 	lxp_providers_clear();
 }
+
+static void check_netfs_disconnect_temp_fid(int op)
+{
+	init_mock_netfs();
+	make_valid_running_slot(0, 0);
+	make_valid_running_slot(1, 1);
+	lxp_proc_t *owner = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *peer = &g_lxp_rt.slots[1].proc;
+	lxp_guest_view_t view;
+	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
+#if LXP_ENABLE_NETFS_EXEC
+	if (op == LXP_NETFSW_EXECFETCH)
+		assert_int_equal(lxp_netfs_exec_fetch(owner, "/mnt/pi/file"), 0);
+	else
+#endif
+		assert_int_equal(lxp_netfs_access(owner, "/mnt/pi/file", 0), 0);
+	assert_int_equal(owner->wait.kind, LXP_WAIT_NETFS);
+	assert_int_equal(owner->wait.op, op);
+	int request = owner->wait.data.io.request;
+	assert_true(request >= 0);
+	assert_int_equal(lxp_netfs_retry(owner), -LXP_EAGAIN);
+	assert_int_equal(g_netfs_last_tx, 110); /* Twalk */
+	uint32_t fid = g_netfs_newfid;
+	assert_true(fid > 0);
+	g_netfs_getattr_failures = 2;
+	assert_int_equal(lxp_netfs_retry(owner), -LXP_EAGAIN);
+	assert_int_equal(g_netfs_getattr_failures, 1);
+	lxp_guest_view_end(&view);
+
+	/* The peer flushes the pending send and reconnects before the owner retries. */
+	assert_int_equal(lxp_coordinator_guest_view_begin(1, &view), LXP_OK);
+	assert_int_equal(lxp_netfs_open(peer, "/mnt/pi/file", LXP_O_RDONLY), 0);
+	assert_int_equal(lxp_netfs_retry(peer), -LXP_EIO);
+	assert_int_equal(lxp_wait_complete(peer, LXP_WAIT_NETFS), 0);
+	lxp_netfs_tick(3000000);
+	complete_mock_open(peer, 3);
+	assert_int_equal(g_netfs_newfid, fid);
+	assert_false(lxp_netfs_busy());
+	lxp_guest_view_end(&view);
+
+	assert_int_equal(lxp_coordinator_guest_view_begin(0, &view), LXP_OK);
+	assert_int_equal(owner->wait.data.io.request, request);
+	lxp_netfs_cancel(owner);
+	assert_int_equal(owner->wait.data.io.request, -1);
+	assert_int_equal(lxp_wait_interrupt(owner, LXP_WAIT_NETFS), 0);
+	assert_false(lxp_netfs_busy()); /* No Tclunk for the peer's fid. */
+	lxp_guest_view_end(&view);
+
+	assert_int_equal(lxp_coordinator_guest_view_begin(1, &view), LXP_OK);
+	complete_mock_open(peer, 4);
+	assert_true(g_netfs_newfid > 0);
+	assert_int_not_equal(g_netfs_newfid, fid);
+	assert_int_equal(lxp_syscall(peer, LXP_NR_close, 3, 0, 0, 0, 0, 0), 0);
+	assert_true(lxp_netfs_busy());
+	assert_int_equal(lxp_syscall(peer, LXP_NR_close, 4, 0, 0, 0, 0, 0), 0);
+	lxp_guest_view_end(&view);
+	lxp_netfs_shutdown();
+	lxp_providers_clear();
+}
+
+static void test_netfs_disconnect_stat_fid(void **state)
+{
+	(void)state;
+	check_netfs_disconnect_temp_fid(LXP_NETFSW_STAT);
+}
+
+#if LXP_ENABLE_NETFS_EXEC
+static void test_netfs_disconnect_exec_fid(void **state)
+{
+	(void)state;
+	check_netfs_disconnect_temp_fid(LXP_NETFSW_EXECFETCH);
+}
+#endif
 
 static void test_netfs_disconnect_releases_pending_opens(void **state)
 {
@@ -2438,6 +2519,10 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(test_queued_netfs_owner_exit, reset_state),
 		cmocka_unit_test_setup(test_inflight_netfs_owner_exit, reset_state),
 		cmocka_unit_test_setup(test_netfs_disconnect_discards_queued_clunk, reset_state),
+		cmocka_unit_test_setup(test_netfs_disconnect_stat_fid, reset_state),
+#if LXP_ENABLE_NETFS_EXEC
+		cmocka_unit_test_setup(test_netfs_disconnect_exec_fid, reset_state),
+#endif
 		cmocka_unit_test_setup(test_netfs_disconnect_releases_pending_opens, reset_state),
 		cmocka_unit_test_setup(test_hostfs_open_replay_handoff_to_netfs, reset_state),
 #endif
