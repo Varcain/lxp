@@ -331,19 +331,24 @@ static long sys_readlink(lxp_proc_t *p, int dirfd, const char *path, char *buf, 
 	return lxp_copy_to_guest(p, (uintptr_t)buf, target, (size_t)n) != 0 ? -LXP_EFAULT : n;
 }
 
-/* access/faccessat: permissions are synthetic, but each mount says what it cannot do. */
-static long sys_access(lxp_proc_t *p, int dirfd, const char *path, int mode)
+static long sys_access(lxp_proc_t *p, int dirfd, const char *path, int mode, int flags)
 {
-	if ((mode & ~7) != 0)
+	if ((mode & ~7) || (flags & ~LXP_AT_EACCESS))
 		return -LXP_EINVAL;
+	char first;
+	if (lxp_copy_from_guest(p, &first, (uintptr_t)path, 1) != 0)
+		return -LXP_EFAULT;
+	if (!first)
+		return -LXP_ENOENT;
 	char abspath[LXP_PATH_MAX];
-	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, path, abspath, &m);
+	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath));
 	if (rr == 0)
 		rr = lxp_mount_follow(p, abspath);
 	if (rr < 0)
 		return rr;
-	m = lxp_mount_of(p, abspath);
+	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
+	if (m == &lxp_overlay_mount_ops)
+		return lxp_overlay_access(p, abspath, mode, flags & LXP_AT_EACCESS);
 	if (m->access)
 		return m->access(p, abspath, mode);
 	struct lxp_stat st;
@@ -603,13 +608,19 @@ long lxp_sys_readlinkat(lxp_proc_t *proc, const long a[6])
 /* (path, mode) */
 long lxp_sys_access(lxp_proc_t *proc, const long a[6])
 {
-	return sys_access(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], (int)a[1]);
+	return sys_access(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], (int)a[1], 0);
+}
+
+/* (dirfd, path, mode) */
+long lxp_sys_faccessat(lxp_proc_t *proc, const long a[6])
+{
+	return sys_access(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2], 0);
 }
 
 /* (dirfd, path, mode, flags) */
-long lxp_sys_faccessat(lxp_proc_t *proc, const long a[6])
+long lxp_sys_faccessat2(lxp_proc_t *proc, const long a[6])
 {
-	return sys_access(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2]);
+	return sys_access(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2], (int)a[3]);
 }
 
 /* (path, mode) */

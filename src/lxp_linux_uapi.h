@@ -214,6 +214,7 @@
 /* *at(2), mmap(2), and descriptor flags. */
 #define LXP_AT_FDCWD (-100)
 #define LXP_AT_SYMLINK_NOFOLLOW 0x100
+#define LXP_AT_EACCESS 0x200
 #define LXP_AT_REMOVEDIR 0x200
 #define LXP_AT_EMPTY_PATH 0x1000
 #define LXP_MAP_SHARED 0x01

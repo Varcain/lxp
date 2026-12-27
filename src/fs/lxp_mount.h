@@ -76,6 +76,11 @@ const lxp_mount_ops_t *lxp_mount_of(const lxp_proc_t *p, const char *path);
  *  them while keeping the name the caller used. */
 long lxp_mount_follow(lxp_proc_t *p, char *abspath);
 
+/** Check requested rwx bits against effective IDs, or real IDs when effective is zero. */
+int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint32_t gid,
+			  uint32_t requested, int effective);
+long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective);
+
 /* Any execute bit suffices for a regular file, independent of guest UID. */
 static inline int lxp_overlay_executable(uint32_t mode)
 {

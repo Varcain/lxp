@@ -207,6 +207,8 @@ static const lxp_file_t g_rootfs[] = {
 	ROOTFS_FILE("/etc/hosts", g_hosts, LXP_S_IFREG | 0644u),
 	ROOTFS_LINK("/etclink", "etc"),
 	ROOTFS_LINK("/hosts", "etc/hosts"),
+	{.path = "/etc/private", .mode = LXP_S_IFREG | 0047u, .uid = 0x10001, .gid = 0x20002},
+	ROOTFS_LINK("/private", "etc/private"),
 	ROOTFS_LINK("/etc/tmplink", "../tmp/target"),
 	ROOTFS_DIR("/mnt"),
 	ROOTFS_DIR("/mnt/pi"),
@@ -556,7 +558,7 @@ static const struct row6 g_lookup[] = {
 	{"/etc/hosts", {E(INVAL), 0,        E(ROFS),  E(ACCES), E(NOTDIR), E(ACCES)}},
 	{"/hosts",     {9,        0,        E(ROFS),  E(ACCES), E(NOTDIR), E(ACCES)}},
 	{"/bin/sh",    {7,        0,        E(ROFS),  0,        E(NOTDIR), SKIP}},
-	{"/etclink",   {3,        0,        E(ROFS),  0,        0,         E(ACCES)}},
+	{"/etclink",   {3,        0,        0,        0,        0,         E(ACCES)}},
 	{"/nope",      {E(NOENT), E(NOENT), E(NOENT), E(NOENT), E(NOENT),  E(NOENT)}},
 };
 
@@ -845,6 +847,128 @@ static long str(lxp_conf_t *fx, const char *text)
 	return (long)(uintptr_t)lxp_conf_str(fx, text);
 }
 
+static void test_access_ids(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long dir = open_path(fx, "/etc", LXP_O_RDONLY);
+	assert_true(dir >= 0);
+	long name = str(fx, "private"), link = str(fx, "/private");
+	lxp_thread_group_t *group = g_proc.group;
+	group->uid.effective = 0x10001;
+	group->gid.effective = 0x20002;
+	/* Real root can read, but the effective owner cannot borrow group rights. */
+	assert_int_equal(call(&g_proc, LXP_NR_access, link, 4, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat, dir, name, 4, LXP_AT_EACCESS), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, dir, name, 4, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, dir, name, 4, LXP_AT_EACCESS), E(ACCES));
+	assert_int_equal(open_path(fx, "/private", LXP_O_RDONLY), E(ACCES));
+	group->uid.real = 0x10001;
+	group->uid.effective = 0;
+	assert_int_equal(call(&g_proc, LXP_NR_access, link, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_access, link, 4, 0, 0), E(ACCES));
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, dir, name, 4, LXP_AT_EACCESS), 0);
+	assert_true(open_path(fx, "/private", LXP_O_RDONLY) >= 0);
+
+	/* Primary and supplementary groups take precedence over other. */
+	group->uid.real = group->uid.effective = 1;
+	group->gid.real = 2;
+	assert_int_equal(call(&g_proc, LXP_NR_access, link, 5, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, dir, name, 5, LXP_AT_EACCESS), E(ACCES));
+	group->groups[0] = 3;
+	group->groups[1] = 0x20002;
+	group->ngroups = 2;
+	assert_int_equal(call(&g_proc, LXP_NR_access, link, 4, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_access, link, 5, 0, 0), E(ACCES));
+	assert_int_equal(call(&g_proc, LXP_NR_access, str(fx, "/etclink"), 2, 0, 0), E(ACCES));
+	world_end(&g_proc);
+}
+
+static void test_access_flags(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long cwd = LXP_AT_FDCWD, path = str(fx, "/etc");
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, cwd, path, 0, LXP_AT_EMPTY_PATH),
+			 E(INVAL));
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, cwd, path, 0, LXP_AT_SYMLINK_NOFOLLOW),
+			 E(INVAL));
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, cwd, path, 8, 0), E(INVAL));
+	assert_int_equal(call(&g_proc, LXP_NR_access, str(fx, ""), 0, 0, 0), E(NOENT));
+	assert_int_equal(call(&g_proc, LXP_NR_access, 0, 0, 0, 0), E(FAULT));
+	assert_int_equal(open_path(fx, "/etc/hosts", LXP_O_TRUNC), E(ROFS));
+	assert_int_equal(open_path(fx, "/tmp/wd", LXP_O_TRUNC), E(ISDIR));
+	assert_int_equal(open_path(fx, "/tmp/w", LXP_O_ACCMODE), E(INVAL));
+	world_end(&g_proc);
+}
+
+static void test_directory_only_open(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long writer = open_path(fx, "/tmp/w", LXP_O_WRONLY);
+	assert_true(writer >= 0);
+	assert_int_equal(call(&g_proc, LXP_NR_write, writer, str(fx, "abc"), 3, 0), 3);
+	assert_int_equal(
+		call(&g_proc, LXP_NR_symlink, str(fx, "/tmp/w"), str(fx, "/tmp/link"), 0, 0), 0);
+	const lxp_wnode_t *node = lxp_wnode_at(lxp_wfs_find("/tmp/w"));
+	long result = open_path(fx, "/tmp/link", LXP_O_DIRECTORY | LXP_O_TRUNC);
+	assert_int_equal(node->size, 3);
+	assert_memory_equal(node->data, "abc", 3);
+	assert_int_equal(node->open_refs, 1);
+	assert_int_equal(result, E(NOTDIR));
+	assert_int_equal(open_path(fx, "/hosts", LXP_O_DIRECTORY), E(NOTDIR));
+	assert_int_equal(open_path(fx, "/tmp/new", LXP_O_DIRECTORY | LXP_O_CREAT), E(INVAL));
+	assert_true(lxp_wfs_find("/tmp/new") < 0);
+	assert_int_equal(open_path(fx, "/tmp/wd", LXP_O_DIRECTORY), writer + 1);
+	assert_true(open_path(fx, "/etclink", LXP_O_DIRECTORY) >= 0);
+	world_end(&g_proc);
+}
+
+static void test_open_permissions(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long path = str(fx, "/tmp/w"), link = str(fx, "/tmp/link");
+	assert_int_equal(call(&g_proc, LXP_NR_symlink, path, link, 0, 0), 0);
+	long writer = open_path(fx, "/tmp/w", LXP_O_WRONLY);
+	assert_true(writer >= 0);
+	assert_int_equal(call(&g_proc, LXP_NR_write, writer, str(fx, "abc"), 3, 0), 3);
+	lxp_wnode_t *node = lxp_wnode_at(lxp_wfs_find("/tmp/w"));
+	/* Primary group zero has only read permission, even though other can write. */
+	node->mode = LXP_S_IFREG | 0646u;
+	g_proc.group->uid.effective = 1;
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, LXP_AT_FDCWD, link, 2, LXP_AT_EACCESS),
+			 E(ACCES));
+	const int denied[] = {LXP_O_WRONLY, LXP_O_RDWR, LXP_O_TRUNC, LXP_O_CREAT | LXP_O_TRUNC,
+			      LXP_O_WRONLY | LXP_O_CREAT};
+	for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++)
+		assert_int_equal(call(&g_proc, LXP_NR_open, link, denied[i], 0777, 0), E(ACCES));
+	assert_int_equal(node->size, 3);
+	assert_memory_equal(node->data, "abc", 3);
+	assert_int_equal(node->open_refs, 1);
+	long reader = open_path(fx, "/tmp/w", LXP_O_RDONLY | LXP_O_CREAT);
+	assert_int_equal(reader, writer + 1);
+	assert_int_equal(node->mode, LXP_S_IFREG | 0646u);
+	assert_int_equal(call(&g_proc, LXP_NR_ftruncate64, writer, 0, 2, 0), 0);
+	assert_int_equal(node->size, 2);
+	g_proc.group->uid.effective = 0;
+	reader = open_path(fx, "/tmp/w", LXP_O_RDONLY | LXP_O_TRUNC);
+	assert_true(reader >= 0);
+	assert_int_equal(node->size, 0);
+	assert_int_equal(call(&g_proc, LXP_NR_ftruncate64, reader, 0, 0, 0), E(INVAL));
+
+	lxp_wnode_at(lxp_wfs_find("/tmp/wd"))->uid = 1;
+	g_proc.group->uid.effective = 1;
+	assert_true(open_path(fx, "/tmp/wd/zero", LXP_O_CREAT | LXP_O_RDWR) >= 0);
+	assert_int_equal(open_path(fx, "/tmp/wd/zero", LXP_O_RDONLY), E(ACCES));
+	world_end(&g_proc);
+}
+
 /* The *at() calls resolve a relative path from the directory open on dirfd: a rootfs,
  * tmpfs or /proc directory. An absolute path ignores dirfd; a file is ENOTDIR, a closed
  * descriptor EBADF, a hostfs directory EOPNOTSUPP and an unlinked one ENOENT. */
@@ -941,6 +1065,10 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_chdir_follows_symlinks),
 		cmocka_unit_test(test_tmpfs_symlinks_are_followed),
 		cmocka_unit_test(test_exec_from_tmpfs),
+		cmocka_unit_test(test_access_ids),
+		cmocka_unit_test(test_access_flags),
+		cmocka_unit_test(test_directory_only_open),
+		cmocka_unit_test(test_open_permissions),
 		cmocka_unit_test(test_at_calls_resolve_from_dirfd),
 	};
 	return cmocka_run_group_tests(tests, group_setup, group_teardown);

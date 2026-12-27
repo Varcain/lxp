@@ -64,49 +64,85 @@ static int overlay_create(lxp_proc_t *p, const char *path, uint32_t mode)
 	return wi;
 }
 
+int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint32_t gid,
+			  uint32_t requested, int effective)
+{
+	const lxp_thread_group_t *group = p->group;
+	uint32_t user = effective ? group->uid.effective : group->uid.real;
+	if (user == 0)
+		return !(requested & 1u) || is_dir(mode) || lxp_overlay_executable(mode);
+
+	if (user == uid) {
+		mode >>= 6;
+	} else {
+		int member = (effective ? group->gid.effective : group->gid.real) == gid;
+		for (uint32_t i = 0; !member && i < group->ngroups; i++)
+			member = group->groups[i] == gid;
+		if (member)
+			mode >>= 3;
+	}
+	return (mode & requested) == requested;
+}
+
 static long overlay_open(lxp_proc_t *p, const char *path, int flags, uint32_t create_mode)
 {
+	int access = flags & LXP_O_ACCMODE;
+	if (access == 3 || ((flags & LXP_O_DIRECTORY) && (flags & LXP_O_CREAT)))
+		return -LXP_EINVAL;
+	uint32_t requested = access == LXP_O_RDONLY ? 4u : access == LXP_O_WRONLY ? 2u : 6u;
+	if (flags & LXP_O_TRUNC)
+		requested |= 2u;
+	int modifying = (requested & 2u) || (flags & LXP_O_CREAT);
 	int wi = lxp_wfs_find(path);
-	if ((flags & LXP_O_ACCMODE) != LXP_O_RDONLY || (flags & LXP_O_CREAT)) {
-		int creating = wi < 0;
-		if (creating) {
-			int fi = lxp_fs_lookup(p, path);
-			if (fi >= 0) {
-				/* A rootfs name, followed to what a write would reach. */
-				fi = lxp_fs_follow(p, fi);
-				return fi >= 0 && is_dir(lxp_file_mode(&p->fs[fi])) ? -LXP_EISDIR
-										: -LXP_EROFS;
-			}
-			if (!(flags & LXP_O_CREAT))
+	int creating = wi < 0;
+	if (creating) {
+		int fi = lxp_fs_lookup(p, path);
+		if (fi >= 0) {
+			fi = lxp_fs_follow(p, fi);
+			if (fi < 0)
 				return -LXP_ENOENT;
-			long rc = parent_check(p, path);
-			if (rc < 0)
-				return rc;
-			create_mode &= 0777u & ~p->fs_context->umask;
-			wi = overlay_create(p, path, LXP_S_IFREG | create_mode);
-			if (wi < 0)
-				return -LXP_ENOSPC;
-		} else if (is_dir(lxp_wnode_at(wi)->mode)) {
+			const lxp_file_t *f = &p->fs[fi];
+			uint32_t mode = lxp_file_mode(f);
+			if ((mode & LXP_S_IFMT) == LXP_S_IFLNK)
+				return -LXP_ELOOP;
+			if ((flags & LXP_O_DIRECTORY) && !is_dir(mode))
+				return -LXP_ENOTDIR;
+			/* O_CREAT cannot replace a name held by the image. */
+			if (modifying)
+				return is_dir(mode) ? -LXP_EISDIR : -LXP_EROFS;
+			if (!lxp_overlay_permitted(p, mode, f->uid, f->gid, requested, 1))
+				return -LXP_EACCES;
+			return lxp_sys_fd_alloc(p, LXP_FD_FILE, fi, 0, flags);
+		}
+		if (!(flags & LXP_O_CREAT))
+			return -LXP_ENOENT;
+		long rc = parent_check(p, path);
+		if (rc < 0)
+			return rc;
+		create_mode &= 0777u & ~p->fs_context->umask;
+		wi = overlay_create(p, path, LXP_S_IFREG | create_mode);
+		if (wi < 0)
+			return -LXP_ENOSPC;
+	} else {
+		const lxp_wnode_t *node = lxp_wnode_at(wi);
+		if ((node->mode & LXP_S_IFMT) == LXP_S_IFLNK)
+			return -LXP_ELOOP;
+		if ((flags & LXP_O_DIRECTORY) && !is_dir(node->mode))
+			return -LXP_ENOTDIR;
+		if (modifying && is_dir(node->mode))
 			return -LXP_EISDIR;
-		}
-		int fd = lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);
-		if (fd < 0) {
-			if (creating)
-				lxp_wfs_free(wi);
-			return fd;
-		}
-		if (flags & LXP_O_TRUNC)
-			lxp_wfs_shrink(wi, 0);
+		if (!lxp_overlay_permitted(p, node->mode, node->uid, node->gid, requested, 1))
+			return -LXP_EACCES;
+	}
+	int fd = lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);
+	if (fd < 0) {
+		if (creating)
+			lxp_wfs_free(wi);
 		return fd;
 	}
-	if (wi >= 0)
-		return lxp_sys_fd_alloc(p, LXP_FD_TMPFS, wi, 0, flags);
-	/* Follow symlinks so a read open of e.g. /lib/libc.so.0 -> libuClibc.so returns the
-	 * target ELF (ld.so opens its .so deps by their symlinked SONAMEs). */
-	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path));
-	if (fi >= 0)
-		return lxp_sys_fd_alloc(p, LXP_FD_FILE, fi, 0, flags);
-	return -LXP_ENOENT;
+	if (flags & LXP_O_TRUNC)
+		lxp_wfs_shrink(wi, 0);
+	return fd;
 }
 
 static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp_stat *st)
@@ -320,19 +356,17 @@ long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t
 }
 
 /* A rootfs file cannot be written, but a directory can take new names. */
-static long overlay_access(lxp_proc_t *p, const char *path, int mode)
+long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective)
 {
 	struct lxp_stat st;
-	/* W_OK checks the name itself and already denies rootfs links. */
-	int follow = (mode & 1) && !(mode & 2);
-	long rc = overlay_stat(p, path, follow, &st);
+	long rc = overlay_stat(p, path, 1, &st);
 	if (rc < 0)
 		return rc;
+	if ((st.mode & LXP_S_IFMT) == LXP_S_IFLNK)
+		return -LXP_ELOOP;
 	if ((mode & 2) && lxp_wfs_find(path) < 0 && !is_dir(st.mode))
 		return -LXP_EROFS;
-	if ((mode & 1) && !is_dir(st.mode) && !lxp_overlay_executable(st.mode))
-		return -LXP_EACCES;
-	return 0;
+	return lxp_overlay_permitted(p, st.mode, st.uid, st.gid, mode, effective) ? 0 : -LXP_EACCES;
 }
 
 /* A rootfs symlink is followed, and the cwd names the directory it leads to: paths do
@@ -395,7 +429,6 @@ const lxp_mount_ops_t lxp_overlay_mount_ops = {
 	.chmod = overlay_chmod,
 	.utimens = overlay_utimens,
 	.readlink = overlay_readlink,
-	.access = overlay_access,
 	.chdir = overlay_chdir,
 	.exec = overlay_exec,
 	.magic = LXP_TMPFS_MAGIC,

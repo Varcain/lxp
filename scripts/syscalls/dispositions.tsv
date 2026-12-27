@@ -49,7 +49,7 @@ getdents	implemented	32-bit dirent (uClibc readdir)
 getdents64	implemented
 access	implemented
 faccessat	implemented
-faccessat2	implemented
+faccessat2	implemented	Only AT_EACCESS is supported. Other flags return EINVAL.
 readlink	implemented
 readlinkat	implemented
 unlink	implemented

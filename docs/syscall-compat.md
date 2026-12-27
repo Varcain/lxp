@@ -172,4 +172,4 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 414 | ppoll_time64 | implemented | temporary signal mask |
 | 421 | rt_sigtimedwait_time64 | implemented | waits for a matching signal or timeout; returns the signal number without writing siginfo |
 | 422 | futex_time64 | run-loop-handled | same as futex |
-| 439 | faccessat2 | implemented |  |
+| 439 | faccessat2 | implemented | Only AT_EACCESS is supported. Other flags return EINVAL. |

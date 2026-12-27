@@ -57,6 +57,7 @@ long lxp_sys_readlink(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_readlinkat(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_access(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_faccessat(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_faccessat2(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_mkdir(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_mkdirat(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_rmdir(lxp_proc_t *proc, const long a[6]);

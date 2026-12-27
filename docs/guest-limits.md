@@ -62,7 +62,22 @@ New tmpfs regular files and directories use the requested rwx bits
 minus the mask. Directories also retain the requested sticky bit.
 Reopening or truncating a file leaves its mode unchanged. Symlinks use
 0777 and independent link copies keep the source rwx bits.
-Guest IDs do not enforce filesystem access or provide cross-user isolation.
+
+On rootfs and tmpfs, `access`, `faccessat` and `faccessat2` follow the final
+symlink and check the target using real IDs. `faccessat2` accepts
+`AT_EACCESS` to select effective IDs and rejects other flags with `EINVAL`.
+The owner bits apply to the owner. For other callers, the group bits apply
+if the file's GID matches their primary GID or a supplementary group.
+Everyone else uses the other bits. UID zero bypasses these checks except
+that a regular file needs an execute bit for `X_OK`. Rootfs files remain
+read-only and `O_CREAT` cannot replace an existing rootfs name.
+
+Opening an existing local file checks effective IDs. `O_TRUNC` also
+requires write permission, even on a read-only open. A new file's mode
+applies to subsequent opens. Credential changes leave open descriptors'
+rights intact. These checks cover final objects only. They do not enforce
+directory traversal, name changes or guest execution by identity, and
+provide no cross-user isolation.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports
