@@ -189,3 +189,30 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
 	resume->pc = delivery.entry | 1u;	      /* enter the handler (Thumb) */
 	lxp_coordinator_resume_slot(slot, proc->mm->region.index, resume, sig); /* r0 = signo */
 }
+
+/* A completed call can enter a handler before the guest runs again. Keep the
+ * real result for sigreturn or, if already stopped, for continuation. */
+void lxp_complete_parked_call(lxp_slot_ref_t ref, long result)
+{
+	if (!lxp_slot_ref_is_current(ref) || lxp_slot_host_state(ref.index) != SLOT_PARKED)
+		return;
+	lxp_proc_t *proc = lxp_slot_proc(ref.index);
+	if (proc->intent.kind == LXP_INTENT_EXIT)
+		return;
+	int sig;
+	while (!proc->stopped && (sig = lxp_signal_take_parked(proc, 0)) != 0) {
+		if (lxp_sig_swallowed(proc, sig) ||
+		    (lxp_sig_stops_proc(proc, sig) && lxp_stop_discarded(proc, sig)))
+			continue;
+		lxp_guest_view_t view;
+		int rc = lxp_coordinator_guest_view_begin(ref.index, &view);
+		if (rc != LXP_OK) {
+			lxp_guest_view_failure(ref.index, rc);
+			return;
+		}
+		lxp_deliver_signal_parked(ref.index, proc, sig, result);
+		lxp_guest_view_end(&view);
+		return;
+	}
+	(void)lxp_coordinator_complete_slot(ref, result);
+}

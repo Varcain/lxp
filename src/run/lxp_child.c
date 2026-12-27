@@ -45,35 +45,6 @@ static lxp_proc_t *parent_task_for_child(int ppid, const struct lxp_child_event 
 	return fallback;
 }
 
-/* The parent can enter another syscall as soon as it resumes. Deliver a pending
- * notification over the completed result, using the parent's image for FDPIC. */
-void lxp_complete_child_pid(lxp_slot_ref_t ref, int result, int notify)
-{
-	if (!lxp_slot_ref_is_current(ref) || lxp_slot_host_state(ref.index) != SLOT_PARKED)
-		return;
-	lxp_proc_t *parent = lxp_slot_proc(ref.index);
-	if (parent->intent.kind == LXP_INTENT_EXIT)
-		return;
-	while (!parent->stopped && (parent->pending_sigs & lxp_sig_bit(notify)) &&
-	       !lxp_sig_blocked(parent, notify)) {
-		int sig = lxp_signal_take_parked(parent, 0);
-		if (!sig)
-			break;
-		if (lxp_sig_swallowed(parent, sig))
-			continue;
-		lxp_guest_view_t view;
-		int rc = lxp_coordinator_guest_view_begin(ref.index, &view);
-		if (rc != LXP_OK) {
-			lxp_guest_view_failure(ref.index, rc);
-			return;
-		}
-		lxp_deliver_signal_parked(ref.index, parent, sig, result);
-		lxp_guest_view_end(&view);
-		return;
-	}
-	(void)lxp_coordinator_complete_slot(ref, result);
-}
-
 static void child_notify(lxp_proc_t *parent, const struct lxp_child_event *event)
 {
 	struct lxp_child_info info = lxp_make_child_info(event->pid, event->kind, event->value);
@@ -91,7 +62,7 @@ static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *
 	if (lxp_coordinator_park_slot(slot) != LXP_OK)
 		return;
 	if (!event) {
-		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), -LXP_ECHILD);
+		lxp_complete_parked_call(lxp_slot_ref_at(slot), -LXP_ECHILD);
 		return;
 	}
 	int result = waitid ? 0 : event->pid;
@@ -109,7 +80,7 @@ static void child_wait_finish(lxp_proc_t *parent, const struct lxp_child_event *
 	}
 	if (notify)
 		child_notify(parent, event);
-	lxp_complete_child_pid(lxp_slot_ref_at(slot), result, notify);
+	lxp_complete_parked_call(lxp_slot_ref_at(slot), result);
 }
 
 /* Linux wakes every wait4 of the parent's thread group on a child's exit: each that has
@@ -198,9 +169,9 @@ static int child_event_publish(int ppid, const struct lxp_child_event *event)
 	uintptr_t handler = lxp_sig_handler_get(parent, LXP_SIGCHLD);
 	if (event->kind == LXP_CHILD_EXITED && (!event->clone || event->notify == LXP_SIGCHLD) &&
 	    (handler == LXP_SIG_IGN || lxp_sig_nocldwait(parent))) {
-		child_waiters_echild(ppid);
 		if (event->notify && handler != LXP_SIG_IGN)
 			child_notify(parent, event);
+		child_waiters_echild(ppid);
 		return 0;
 	}
 

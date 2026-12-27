@@ -1962,6 +1962,77 @@ static void install_fdpic_handler(int slot, int sig, uint32_t entry)
 	proc->sighand->restorer = proc->mm->region_lo + 8;
 }
 
+static void test_clone_pending_handler(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = lxp_slot_proc(0);
+	install_fdpic_handler(0, LXP_SIGWINCH, 0x1234);
+	lxp_signal_latch(parent, LXP_SIGCHLD);
+	lxp_signal_latch(parent, LXP_SIGTSTP);
+	lxp_signal_latch(parent, LXP_SIGWINCH);
+	int child = clone_thread_like(0, LXP_SIGCHLD, 21);
+	assert_int_equal(g_mock.resume_calls, 2);
+	assert_int_equal(g_mock.resume_order[0], 0);
+	assert_int_equal(g_mock.resume_results[0], LXP_SIGWINCH);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 21);
+	assert_int_equal(parent->pending_sigs, 0);
+	assert_null(parent->guest_view);
+	assert_int_equal(g_mock.resume_order[1], child);
+	assert_int_equal(g_mock.resume_results[1], 0);
+	assert_int_equal(g_lxp_sig_save[child].depth, 0);
+}
+
+static void test_fork_error_pending_handler(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *parent = lxp_slot_proc(0);
+	install_fdpic_handler(0, LXP_SIGUSR1, 0x1234);
+	lxp_signal_latch(parent, LXP_SIGUSR1);
+	parent->intent.kind = LXP_INTENT_FORK;
+	g_lxp_lifecycle_failpoint = LXP_FAIL_FORK_REGION_ACQUIRED;
+	int pid = 21;
+	lxp_handle_fork(0, &pid);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, -LXP_ENOMEM);
+}
+
+static void test_nocldwait_pending_handler(void **state)
+{
+	(void)state;
+	int status = -1;
+	park_parent_on_child(&status);
+	lxp_proc_t *parent = lxp_slot_proc(0);
+	install_fdpic_handler(0, LXP_SIGCHLD, 0x1234);
+	parent->sighand->nocldwait = 1;
+	exit_slot_127(1);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGCHLD);
+	assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, -LXP_ECHILD);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, 127);
+	assert_int_equal(parent->pending_sigs, 0);
+	assert_int_equal(status, -1);
+}
+
+static void test_silent_wait_pending_handler(void **state)
+{
+	(void)state;
+	int status = -1;
+	park_parent_on_child(&status);
+	lxp_proc_t *parent = lxp_slot_proc(0);
+	parent->wait.data.child.options = LXP_WUNTRACED;
+	parent->sighand->nocldstop = 1;
+	install_fdpic_handler(0, LXP_SIGUSR1, 0x1234);
+	lxp_signal_latch(parent, LXP_SIGUSR1);
+	lxp_notify_parent_stopped(1, 2, LXP_SIGSTOP, 0, 0);
+	assert_int_equal(status, lxp_encode_wstopped(LXP_SIGSTOP));
+	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 2);
+	assert_int_equal(parent->pending_sigs, 0);
+}
+
 static void check_direct_wait_handler(int options, int expected)
 {
 	int *status = (int *)(g_mock_regions[0] + 16);
@@ -2986,6 +3057,7 @@ static void test_exec_resets_exit_signal(void **state)
 	child->group->ppid = parent->group->tgid;
 	child->group->exit_signal = 33;
 	child->group->pgid = 23;
+	parent->sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
 	parent->group->live_children = 1;
 	assert_int_equal(lxp_syscall(parent, LXP_NR_wait4, -1, 0, LXP_WCLONE, 0, 0, 0), 0);
 	assert_int_equal(parent->wait.kind, LXP_WAIT_CHILD);
@@ -3011,6 +3083,7 @@ static void test_exec_resets_exit_signal(void **state)
 	assert_int_equal(parent->group->live_children, 0);
 	assert_true(parent->pending_sigs & lxp_sig_bit(LXP_SIGCHLD));
 	assert_false(parent->pending_sigs & lxp_sig_bit(33));
+	parent->sig_blocked = 0;
 	assert_int_equal(lxp_pending_take(parent), LXP_SIGCHLD);
 	assert_int_equal(g_lxp_rt.slots[0].sources.taken.status, 127);
 	assert_int_equal(parent->group->child_count, 1);
@@ -3159,6 +3232,23 @@ static void test_vfork_exit_delivers_sigchld(void **state)
 	check_vfork_notification(exit_vfork_child_127, 1);
 }
 
+static void test_vfork_pending_handler(void **state)
+{
+	(void)state;
+	make_vfork_pair(0);
+	lxp_proc_t *parent = lxp_slot_proc(0);
+	parent->sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
+	parent->sighand->handler[LXP_SIGUSR1] = 0x1235;
+	parent->sighand->restorer = 0x5679;
+	lxp_signal_latch(parent, LXP_SIGUSR1);
+	exit_vfork_child_127();
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+	assert_int_equal(g_lxp_rt.slots[0].resume.pc, 0x1235);
+	assert_int_equal(g_lxp_sig_save[0].frame[0].r0, 2);
+	assert_int_equal(parent->pending_sigs, lxp_sig_bit(LXP_SIGCHLD));
+}
+
 static void test_vfork_exec_rejection_keeps_parent_suspended(void **state)
 {
 	(void)state;
@@ -3167,9 +3257,15 @@ static void test_vfork_exec_rejection_keeps_parent_suspended(void **state)
 	struct exec_txn tx;
 	uint8_t image[128];
 	reserve_vfork_exec(&tx, image);
+	lxp_proc_t *child = lxp_slot_proc(1);
+	child->sighand->handler[LXP_SIGUSR1] = 0x1235;
+	child->sighand->restorer = 0x5679;
+	lxp_signal_latch(child, LXP_SIGUSR1);
 	lxp_exec_txn_abort(&tx, -LXP_ENOEXEC, LXP_EXIT_REASON_EXEC_RESOURCE);
 	assert_int_equal(g_mock.resume_calls, 1);
 	assert_int_equal(g_mock.resume_sidx, 1);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGUSR1);
+	assert_int_equal((int32_t)g_lxp_sig_save[1].frame[0].r0, -LXP_ENOEXEC);
 	assert_int_equal(g_lxp_rt.slots[0].host_state, SLOT_PARKED);
 	assert_int_equal(g_lxp_rt.slots[0].proc.pending_sigs, 0);
 }
@@ -4420,6 +4516,11 @@ int test_coord_fork_exec_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_exec_commit_discards_older_deferred_request,
 				       reset_state),
+		cmocka_unit_test_setup(test_clone_pending_handler, reset_state),
+		cmocka_unit_test_setup(test_fork_error_pending_handler, reset_state),
+		cmocka_unit_test_setup(test_nocldwait_pending_handler, reset_state),
+		cmocka_unit_test_setup(test_silent_wait_pending_handler, reset_state),
+		cmocka_unit_test_setup(test_vfork_pending_handler, reset_state),
 		cmocka_unit_test_setup(test_wait_handler_on_exit, reset_state),
 		cmocka_unit_test_setup(test_wait_handler_on_stop, reset_state),
 		cmocka_unit_test_setup(test_wait_handler_on_continue, reset_state),

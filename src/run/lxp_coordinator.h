@@ -179,7 +179,7 @@ int lxp_signal_take_parked(lxp_proc_t *proc, int sig);
  * other outcome makes it return -EINTR. */
 #define LXP_ERESTARTSYS 512
 void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret);
-void lxp_complete_child_pid(lxp_slot_ref_t ref, int result, int notify);
+void lxp_complete_parked_call(lxp_slot_ref_t ref, long result);
 /* @p adopted: the child's group was handed to init (lxp_thread_group_t.adopted).
  * @p clone: its exit signal is not SIGCHLD, so only wait4(__WCLONE) sees the event. */
 void lxp_notify_parent_stopped(int ppid, int cpid, int stopsig, int adopted, int clone);

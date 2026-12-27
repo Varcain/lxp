@@ -179,8 +179,8 @@ int lxp_fork_txn_commit(struct fork_txn *tx)
 
 static void fork_parent_resume_error(int parent_slot, long error)
 {
-	(void)lxp_coordinator_park_slot(parent_slot);
-	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(parent_slot), error);
+	if (lxp_coordinator_park_slot(parent_slot) == LXP_OK)
+		lxp_complete_parked_call(lxp_slot_ref_at(parent_slot), error);
 }
 
 void lxp_handle_fork(int parent_slot, int *next_pid)
@@ -240,8 +240,8 @@ void lxp_handle_fork(int parent_slot, int *next_pid)
 			return;
 		}
 		(*next_pid)++;
-		(void)lxp_coordinator_park_slot(parent_slot);
-		(void)lxp_coordinator_complete_slot(tx.parent_ref, child->pid);
+		if (lxp_coordinator_park_slot(parent_slot) == LXP_OK)
+			lxp_complete_parked_call(tx.parent_ref, child->pid);
 		(void)lxp_coordinator_resume_slot(child_slot, child->mm->region.index,
 					      lxp_slot_resume_view(tx.child_ref), 0);
 		return;

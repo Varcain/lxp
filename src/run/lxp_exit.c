@@ -111,7 +111,7 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 		lxp_reparent_children(tgid);
 	}
 	if (parent_slot >= 0)
-		lxp_complete_child_pid(parent_ref, pid, group_is_dead ? notify : 0);
+		lxp_complete_parked_call(parent_ref, pid);
 	lxp_proc_group_put(proc);
 	return result;
 }

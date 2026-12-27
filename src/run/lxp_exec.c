@@ -213,11 +213,11 @@ static void exec_txn_release_saved(struct exec_txn *tx)
 	tx->saved_group = NULL;
 }
 
-static void exec_txn_resume_parent(struct exec_txn *tx, int notify)
+static void exec_txn_resume_parent(struct exec_txn *tx)
 {
 	if (!tx->parent_restored || tx->parent_resumed || !lxp_slot_ref_is_current(tx->parent_ref))
 		return;
-	lxp_complete_child_pid(tx->parent_ref, tx->pid, notify);
+	lxp_complete_parked_call(tx->parent_ref, tx->pid);
 	tx->parent_resumed = 1;
 }
 
@@ -237,7 +237,7 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 	if (group_is_dead)
 		lxp_reap_to_parent(tx->ppid, tx->tgid, tx->pgid, lxp_encode_wstatus(127, 0),
 				   LXP_SIGCHLD, tx->adopted, 0); /* exec reset the exit signal */
-	exec_txn_resume_parent(tx, group_is_dead ? LXP_SIGCHLD : 0);
+	exec_txn_resume_parent(tx);
 }
 
 /*
@@ -257,7 +257,7 @@ void lxp_exec_txn_abort(struct exec_txn *tx, long error, int reason)
 			(void)lxp_region_release_if_owned(tx->region, tx->old_ref);
 		tx->region_acquired = 0;
 		tx->phase = EXEC_TXN_ABORTED;
-		(void)lxp_coordinator_complete_slot(tx->old_ref, error);
+		lxp_complete_parked_call(tx->old_ref, error);
 		return;
 	}
 
@@ -376,7 +376,7 @@ void lxp_handle_exec(int slot)
 		return;
 	}
 
-	exec_txn_resume_parent(&tx, 0);
+	exec_txn_resume_parent(&tx);
 	lxp_slot_proc(slot)->vfork_parent = lxp_slot_ref_none();
 	tx.phase = EXEC_TXN_FINISHED;
 }
