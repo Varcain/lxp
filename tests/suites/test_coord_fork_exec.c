@@ -15,6 +15,7 @@
 #include <cmocka.h>
 
 #include "lxp_internal.h"
+#include "lxp_run_internal.h"
 #include "lxp_stats.h"
 #include "lxp_syscall.h"
 #include "proc/lxp_procfs.h"
@@ -583,10 +584,7 @@ static void make_vfork_pair(int peer)
 	g_mock.resume_calls = 0;
 }
 
-/* The parent returns from vfork() once with the child's pid and finds @p data in the
- * byte the child overwrote, with one 127 record (LXP's status for a failed exec). LXP
- * raises no SIGCHLD for a parent resumed from vfork (Linux queues it and delivers it as
- * vfork returns) so the wait4 the parent issues next is not interrupted. */
+/* Default SIGCHLD disposition leaves the status for the parent's next wait4. */
 static void assert_vfork_parent_reaped_127(uint8_t data)
 {
 	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
@@ -603,14 +601,19 @@ static void assert_vfork_parent_reaped_127(uint8_t data)
 	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
 }
 
+static void reserve_vfork_exec(struct exec_txn *tx, uint8_t image[128])
+{
+	lxp_exec_txn_init(tx, 1);
+	assert_int_equal(lxp_exec_txn_validate_image(tx, image, build_coord_fdpic(image), 0),
+			 LXP_OK);
+	assert_int_equal(lxp_exec_txn_reserve(tx), LXP_OK);
+}
+
 static void fail_vfork_child_exec(void)
 {
 	uint8_t image[128];
 	struct exec_txn tx;
-	lxp_exec_txn_init(&tx, 1);
-	assert_int_equal(lxp_exec_txn_validate_image(&tx, image, build_coord_fdpic(image), 0),
-			 LXP_OK);
-	assert_int_equal(lxp_exec_txn_reserve(&tx), LXP_OK);
+	reserve_vfork_exec(&tx, image);
 	g_lxp_lifecycle_failpoint = LXP_FAIL_EXEC_COMMITTED;
 	assert_true(lxp_exec_txn_commit(&tx) < 0);
 	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
@@ -1878,13 +1881,14 @@ static void test_nocldwait_leaves_no_zombie_but_signals(void **state)
 	assert_int_equal(wait_nohang(parent, -1, 0), -LXP_ECHILD);
 }
 
-/* A vfork child that dies before exec notifies no signal but is still reaped. */
+/* Explicit SIG_IGN auto-reaps the vfork child without notification. */
 static void test_ignored_sigchld_reaps_vfork_child_before_exec(void **state)
 {
 	(void)state;
 	make_vfork_pair(0);
 	g_lxp_rt.slots[0].proc.sighand->handler[LXP_SIGCHLD] = LXP_SIG_IGN;
 	exit_vfork_child_127();
+	assert_int_equal(g_lxp_rt.slots[0].proc.pending_sigs, 0);
 	assert_int_equal(g_mock.resume_r0, 2);
 	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count, 0);
 }
@@ -2594,31 +2598,128 @@ static void test_reap_queues_zombie(void **state)
 	assert_true((g_lxp_rt.slots[0].proc.pending_sigs & lxp_sig_bit(LXP_SIGCHLD)) != 0);
 }
 
-/* ---- lxp_reap_to_parent: a vfork parent (already resumed) reaps WITHOUT SIGCHLD --- */
-/* Regression: a vfork parent resumed at its child's exit has no CHILD wait yet, so the
- * zombie takes the else branch — but the parent will wait4() it immediately. Raising
- * SIGCHLD here would -EINTR that wait4 before it reaps (the shell then prints "waitpid:
- * Interrupted" and loses the 127 exit code), so the vfork callers pass exit signal 0:
- * queue the zombie, do NOT signal. */
-static void test_reap_vfork_parent_suppresses_sigchld(void **state)
+/* Resolve the handler from the restored image and return from it to the child pid. */
+static void check_vfork_notification(void (*end_child)(void), int nocldwait)
+{
+	uint32_t descriptors[] = {0x1234, 0xabcd, 0x5678};
+	memcpy(g_mock_regions[0] + 16, descriptors, sizeof(descriptors));
+	make_vfork_pair(0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->is_fdpic = 1;
+	parent->sighand->handler[LXP_SIGCHLD] = (uintptr_t)g_mock_regions[0] + 16;
+	parent->sighand->restorer = (uintptr_t)g_mock_regions[0] + 24;
+	parent->sighand->nocldwait = nocldwait;
+	memset(g_mock_regions[0] + 16, 0, sizeof(descriptors));
+	g_mock.coord_map_region = -1;
+	g_lxp_rt.slots[0].resume.pc = 0x2000;
+	end_child();
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGCHLD);
+	assert_int_equal(g_mock.coord_map_region, 0);
+	assert_null(parent->guest_view);
+	assert_int_equal(g_lxp_rt.slots[0].resume.pc, 0x1235);
+	assert_int_equal(g_lxp_rt.slots[0].resume.r4_11[5], 0xabcd);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal(parent->pending_sigs, 0);
+	struct lxp_frame frame = {0};
+	lxp_sig_restore(&frame, parent);
+	assert_int_equal(frame.r[0], 2);
+	assert_int_equal(frame.r[15], 0x2000);
+	assert_int_equal(parent->sig_blocked, 0);
+	assert_int_equal(parent->group->live_children, 1);
+	if (!nocldwait) {
+		assert_int_equal(parent->group->child_status[0], 127 << 8);
+		assert_int_equal(wait_nohang(parent, 2, 0), 2);
+	}
+	assert_int_equal(wait_nohang(parent, 2, 0), -LXP_ECHILD);
+	assert_int_equal(lxp_validate_world(NULL), LXP_OK);
+}
+
+static void test_vfork_exit_delivers_sigchld(void **state)
 {
 	(void)state;
-	g_lxp_rt.slots[0].proc.alive = 1;
-	g_lxp_rt.slots[0].proc.pid = 1;
-	g_lxp_rt.slots[0].proc.group->live_children = 1;
-	/* No CHILD wait: just resumed from vfork, about to wait4() the child. */
+	check_vfork_notification(exit_vfork_child_127, 0);
+	reset_state(NULL);
+	check_vfork_notification(exit_vfork_child_127, 1);
+}
 
-	lxp_reap_to_parent(1, 7, 1, 127 << 8, /*exit_signal=*/0, 0, 0);
+static void test_vfork_exec_rejection_keeps_parent_suspended(void **state)
+{
+	(void)state;
+	make_vfork_pair(0);
+	assert_int_equal(lxp_coordinator_park_slot(1), LXP_OK);
+	struct exec_txn tx;
+	uint8_t image[128];
+	reserve_vfork_exec(&tx, image);
+	lxp_exec_txn_abort(&tx, -LXP_ENOEXEC, LXP_EXIT_REASON_EXEC_RESOURCE);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 1);
+	assert_int_equal(g_lxp_rt.slots[0].host_state, SLOT_PARKED);
+	assert_int_equal(g_lxp_rt.slots[0].proc.pending_sigs, 0);
+}
 
+static void test_vfork_exit_does_not_resume_exiting_parent(void **state)
+{
+	(void)state;
+	make_vfork_pair(0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	parent->sighand->handler[LXP_SIGCHLD] = 0x1234;
+	assert_int_equal(lxp_intent_exit(parent, 0), LXP_OK);
+	exit_vfork_child_127();
 	assert_int_equal(g_mock.resume_calls, 0);
-	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_count,
-			 1); /* queued for the imminent wait4 */
-	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_pid[0], 7);
-	/* the exit code is preserved */
-	assert_int_equal(g_lxp_rt.slots[0].proc.group->child_status[0], 127 << 8);
-	assert_int_equal(g_lxp_rt.slots[0].proc.group->live_children, 0);
-	assert_true((g_lxp_rt.slots[0].proc.pending_sigs & lxp_sig_bit(LXP_SIGCHLD)) ==
-		    0); /* NOT signalled */
+	assert_int_equal(g_lxp_sig_save[0].depth, 0);
+}
+
+static void retry_vfork_child_exec_abort(void)
+{
+	struct exec_txn tx;
+	uint8_t image[128];
+	reserve_vfork_exec(&tx, image);
+	g_mock.abort_fail_slot = 1;
+	g_mock.abort_failures = 2;
+	assert_true(lxp_exec_txn_commit(&tx) < 0);
+	lxp_exec_txn_abort(&tx, -LXP_EIO, LXP_EXIT_REASON_EXEC_RESOURCE);
+	assert_int_equal(g_mock.resume_calls, 0);
+	assert_int_equal(g_lxp_rt.slots[0].proc.pending_sigs, 0);
+	lxp_primary_slot_clear(1);
+	(void)lxp_handle_exit(1);
+}
+
+static void test_vfork_committed_failure_delivers_sigchld(void **state)
+{
+	(void)state;
+	check_vfork_notification(fail_vfork_child_exec, 0);
+	reset_state(NULL);
+	check_vfork_notification(retry_vfork_child_exec_abort, 0);
+}
+
+static void check_blocked_vfork_notification(void (*end_child)(void), int sig, int expected)
+{
+	make_vfork_pair(0);
+	lxp_proc_t *parent = &g_lxp_rt.slots[0].proc;
+	g_lxp_rt.slots[1].proc.group->exit_signal = sig;
+	parent->sig_blocked = lxp_sig_bit(expected);
+	end_child();
+	assert_int_equal(g_mock.resume_r0, 2);
+	assert_int_equal(parent->pending_sigs, lxp_sig_bit(expected));
+	assert_int_equal(wait_nohang(parent, 2, expected == LXP_SIGCHLD ? 0 : LXP_WCLONE), 2);
+}
+
+static void test_vfork_exit_keeps_clone_notification(void **state)
+{
+	(void)state;
+	check_blocked_vfork_notification(exit_vfork_child_127, 0, 0);
+	reset_state(NULL);
+	check_blocked_vfork_notification(exit_vfork_child_127, LXP_SIGUSR1, LXP_SIGUSR1);
+	reset_state(NULL);
+	check_blocked_vfork_notification(exit_vfork_child_127, LXP_SIGCHLD, LXP_SIGCHLD);
+}
+
+static void test_vfork_committed_failure_resets_clone_notification(void **state)
+{
+	(void)state;
+	check_blocked_vfork_notification(fail_vfork_child_exec, 0, LXP_SIGCHLD);
 }
 
 /* The zombie queue is bounded (LXP_MAX_CHILD): an overflow is dropped, not overrun. */
@@ -3610,7 +3711,14 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_exec_keeps_ignored_signals_and_pending_set,
 				       reset_state),
 		cmocka_unit_test_setup(test_reap_queues_zombie, reset_state),
-		cmocka_unit_test_setup(test_reap_vfork_parent_suppresses_sigchld, reset_state),
+		cmocka_unit_test_setup(test_vfork_exit_delivers_sigchld, reset_state),
+		cmocka_unit_test_setup(test_vfork_exec_rejection_keeps_parent_suspended,
+				       reset_state),
+		cmocka_unit_test_setup(test_vfork_exit_does_not_resume_exiting_parent, reset_state),
+		cmocka_unit_test_setup(test_vfork_committed_failure_delivers_sigchld, reset_state),
+		cmocka_unit_test_setup(test_vfork_exit_keeps_clone_notification, reset_state),
+		cmocka_unit_test_setup(test_vfork_committed_failure_resets_clone_notification,
+				       reset_state),
 		cmocka_unit_test_setup(test_reap_zombie_queue_full, reset_state),
 		cmocka_unit_test_setup(test_reap_unknown_parent, reset_state),
 		cmocka_unit_test_setup(test_fork_capacity_accounts_live_and_zombie_children,

@@ -52,6 +52,35 @@ static int child_wait_status(const struct lxp_child_event *event)
 	return event->kind == LXP_CHILD_STOPPED ? lxp_encode_wstopped(event->value) : event->value;
 }
 
+/* The parent can enter another syscall as soon as it resumes. Deliver a pending
+ * notification over the completed pid, using the parent's image for FDPIC. */
+void lxp_complete_child_pid(lxp_slot_ref_t ref, int pid, int notify)
+{
+	if (!lxp_slot_ref_is_current(ref) || lxp_slot_host_state(ref.index) != SLOT_PARKED)
+		return;
+	lxp_proc_t *parent = lxp_slot_proc(ref.index);
+	if (parent->intent.kind == LXP_INTENT_EXIT)
+		return;
+	while (!parent->stopped && (parent->pending_sigs & lxp_sig_bit(notify)) &&
+	       !lxp_sig_blocked(parent, notify)) {
+		int sig = lxp_pending_take(parent);
+		if (!sig)
+			break;
+		if (lxp_sig_swallowed(parent, sig))
+			continue;
+		lxp_guest_view_t view;
+		int rc = lxp_coordinator_guest_view_begin(ref.index, &view);
+		if (rc != LXP_OK) {
+			lxp_guest_view_failure(ref.index, rc);
+			return;
+		}
+		lxp_deliver_signal_parked(ref.index, parent, sig, pid);
+		lxp_guest_view_end(&view);
+		return;
+	}
+	(void)lxp_coordinator_complete_slot(ref, pid);
+}
+
 static void child_wait_finish(lxp_proc_t *parent, long result)
 {
 	int slot = lxp_slot_of(parent);

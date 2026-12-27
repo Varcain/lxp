@@ -213,12 +213,11 @@ static void exec_txn_release_saved(struct exec_txn *tx)
 	tx->saved_group = NULL;
 }
 
-static void exec_txn_resume_parent(struct exec_txn *tx)
+static void exec_txn_resume_parent(struct exec_txn *tx, int notify)
 {
-	if (!tx->parent_restored || tx->parent_resumed ||
-	    !lxp_slot_ref_is_current(tx->parent_ref))
+	if (!tx->parent_restored || tx->parent_resumed || !lxp_slot_ref_is_current(tx->parent_ref))
 		return;
-	(void)lxp_coordinator_complete_slot(tx->parent_ref, tx->pid);
+	lxp_complete_child_pid(tx->parent_ref, tx->pid, notify);
 	tx->parent_resumed = 1;
 }
 
@@ -232,13 +231,13 @@ static void exec_txn_report_failure(struct exec_txn *tx, int reason)
 		.exit_reason = (uint8_t)reason,
 	};
 	memcpy(report.comm, tx->comm, sizeof(report.comm));
-	exec_txn_resume_parent(tx);
 	lxp_notify_guest_exit(tx->slot, &report);
 	/* Peers stopped at the commit report the process exit as the last one goes. */
-	if (lxp_thread_group_live_count(tx->group) == 0)
+	int group_is_dead = lxp_thread_group_live_count(tx->group) == 0;
+	if (group_is_dead)
 		lxp_reap_to_parent(tx->ppid, tx->tgid, tx->pgid, lxp_encode_wstatus(127, 0),
-				   lxp_slot_ref_is_current(tx->parent_ref) ? 0 : LXP_SIGCHLD,
-				   tx->adopted, 0); /* the commit reset the exit signal */
+				   LXP_SIGCHLD, tx->adopted, 0); /* exec reset the exit signal */
+	exec_txn_resume_parent(tx, group_is_dead ? LXP_SIGCHLD : 0);
 }
 
 /*
@@ -375,7 +374,7 @@ void lxp_handle_exec(int slot)
 		return;
 	}
 
-	exec_txn_resume_parent(&tx);
+	exec_txn_resume_parent(&tx, 0);
 	lxp_slot_proc(slot)->vfork_parent = lxp_slot_ref_none();
 	tx.phase = EXEC_TXN_FINISHED;
 }

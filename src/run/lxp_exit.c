@@ -105,14 +105,13 @@ struct lxp_exit_result lxp_handle_exit(int slot)
 		return result;
 	}
 
-	if (parent_slot >= 0 && lxp_slot_ref_is_current(parent_ref))
-		(void)lxp_coordinator_complete_slot(parent_ref, pid);
 	if (group_is_dead) {
 		lxp_reap_to_parent(ppid, tgid, group->pgid, lxp_encode_wstatus(status, term_sig),
-				   lxp_slot_ref_is_current(parent_ref) ? 0 : notify, adopted,
-				   exit_signal != LXP_SIGCHLD);
+				   notify, adopted, exit_signal != LXP_SIGCHLD);
 		lxp_reparent_children(tgid);
 	}
+	if (parent_slot >= 0)
+		lxp_complete_child_pid(parent_ref, pid, group_is_dead ? notify : 0);
 	lxp_proc_group_put(proc);
 	return result;
 }
