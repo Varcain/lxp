@@ -322,6 +322,24 @@ static void test_hostfs_retry_error_releases_request(void **state)
 	assert_fs_gate_released();
 }
 
+static void test_hostfs_stopped_term_preserves_wait(void **state)
+{
+	(void)state;
+	lxp_proc_t *proc = park_uncollected_hostfs_read();
+	lxp_signal_latch(proc, LXP_SIGSTOP);
+	assert_true(lxp_scan_blocked(1).progress);
+	lxp_signal_latch(proc, LXP_SIGTERM);
+	assert_false(lxp_scan_blocked(1).progress);
+	assert_true(proc->stopped);
+	assert_int_equal(proc->wait.kind, LXP_WAIT_HOSTFS);
+	lxp_signal_latch(proc, LXP_SIGCONT);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_int_equal(proc->exit_signal, LXP_SIGTERM);
+	assert_int_equal(g_mock.resume_calls, 0);
+	(void)lxp_handle_exit(0);
+	assert_fs_gate_released();
+}
+
 /* SIGKILL to a task stopped in a /data wait (^Z, then kill -9). */
 static void test_hostfs_wait_exit_releases_request(void **state)
 {
@@ -2514,6 +2532,7 @@ int test_coord_signal_run(void)
 				       reset_state),
 #if LXP_ENABLE_FS
 		cmocka_unit_test_setup(test_hostfs_retry_error_releases_request, reset_state),
+		cmocka_unit_test_setup(test_hostfs_stopped_term_preserves_wait, reset_state),
 		cmocka_unit_test_setup(test_hostfs_wait_exit_releases_request, reset_state),
 #if LXP_ENABLE_NETFS
 		cmocka_unit_test_setup(test_queued_netfs_owner_exit, reset_state),

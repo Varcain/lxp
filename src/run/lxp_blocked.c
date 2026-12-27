@@ -227,19 +227,25 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		return 0;
 	scan->any_busy = 1;
 
-	/* A stopped task must not execute guest code after an unmaskable/default-fatal
-	 * signal merely because SIGCONT is pending too. Resolve termination first. */
-	int fatal = lxp_blocked_pending_fatal(proc);
+	/* Only SIGKILL can terminate a stopped task. On continuation, resolve fatal
+	 * signals before resuming the guest or entering a SIGCONT handler. */
+	int pending = (proc->pending_sigs & lxp_sig_bit(LXP_SIGCONT)) != 0;
+	int fatal = 0;
+	if (proc->pending_sigs & lxp_sig_bit(LXP_SIGKILL))
+		fatal = LXP_SIGKILL;
+	else if (pending || proc->resume_pending)
+		fatal = lxp_blocked_pending_fatal(proc);
 	if (fatal) {
 		proc->pending_sigs &= ~lxp_sig_bit(fatal);
 		lxp_blocked_clear_stop(proc);
+		if (fatal != LXP_SIGKILL)
+			lxp_notify_parent_continued(proc);
 		lxp_signal_terminate(proc, fatal, LXP_EXIT_REASON_SIGNAL, 0, 0);
 		lxp_primary_slot_mark(slot);
 		scan->progress = 1;
 		return 1;
 	}
 
-	int pending = (proc->pending_sigs & lxp_sig_bit(LXP_SIGCONT)) != 0;
 	if (pending || proc->resume_pending) {
 		int ready = proc->stop_kind == LXP_STOP_READY;
 		int typed_wait = proc->wait.kind != LXP_WAIT_NONE;

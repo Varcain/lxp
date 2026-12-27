@@ -2348,6 +2348,89 @@ static void install_action(lxp_proc_t *proc, int sig, uint32_t handler)
 		lxp_syscall(proc, LXP_NR_rt_sigaction, sig, (long)(uintptr_t)act, 0, 8, 0, 0), 0);
 }
 
+static void test_stopped_term_waits_for_continue(void **state)
+{
+	(void)state;
+	lxp_proc_t *job;
+	lxp_proc_t *shell = shell_with_job(&job);
+	install_action(job, LXP_SIGCONT, 0x1001);
+	scan_signal(job, LXP_SIGSTOP);
+	int status = -1;
+	set_child_wait(shell, 21, LXP_WCONTINUED, &status);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	g_mock.resume_calls = 0;
+	lxp_signal_latch(job, LXP_SIGTERM);
+	for (int i = 0; i < 2; i++) {
+		struct lxp_blocked_scan scan = lxp_scan_blocked(1);
+		assert_true(scan.any_busy);
+		assert_false(scan.progress);
+		assert_true(job->stopped);
+		assert_true(job->pending_sigs & lxp_sig_bit(LXP_SIGTERM));
+		assert_int_equal(job->intent.kind, LXP_INTENT_NONE);
+		assert_int_equal(job->wait.kind, LXP_WAIT_TIMER);
+		assert_int_equal(shell->group->child_count, 1);
+		assert_int_equal(shell->group->child_kind[0], LXP_CHILD_STOPPED);
+		assert_int_equal(shell->wait.kind, LXP_WAIT_CHILD);
+		assert_int_equal(g_mock.resume_calls, 0);
+	}
+
+	scan_signal(job, LXP_SIGCONT);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_sidx, 0);
+	assert_int_equal(g_mock.resume_r0, 21);
+	assert_int_equal(status, 0xffff);
+	assert_int_equal(shell->group->child_count, 0);
+	assert_false(job->stopped);
+	assert_false(job->continued);
+	unsigned cursor = 0;
+	struct lxp_claimed_event claimed = lxp_coordinator_claim_event(&cursor);
+	assert_int_equal(claimed.slot, 1);
+	assert_int_equal(claimed.type, LXP_EV_EXIT);
+	(void)lxp_handle_primary_event(claimed.slot, claimed.type, NULL);
+	assert_int_equal(shell->group->child_count, 1);
+	assert_int_equal(shell->group->child_status[0], LXP_SIGTERM);
+}
+
+static void test_stopped_kill_precedes_int_and_continue(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	lxp_proc_t *job = &g_lxp_rt.slots[j].proc;
+	stop_at_boundary(j);
+	g_mock.resume_calls = 0;
+	lxp_signal_latch(job, LXP_SIGINT);
+	lxp_signal_latch(job, LXP_SIGKILL);
+	scan_signal(job, LXP_SIGCONT);
+	assert_int_equal(job->exit_signal, LXP_SIGKILL);
+	assert_false(job->continued);
+	assert_int_equal(g_mock.resume_calls, 0);
+}
+
+static void test_stopped_term_on_retained_continue(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	int j = clone_thread_like(0, LXP_SIGCHLD, 21);
+	lxp_proc_t *job = &g_lxp_rt.slots[j].proc;
+	stop_at_boundary(j);
+	job->sig_blocked = lxp_sig_bit(LXP_SIGTERM);
+	lxp_signal_latch(job, LXP_SIGTERM);
+	scan_signal(job, LXP_SIGCONT);
+	assert_false(job->stopped);
+	assert_true(job->pending_sigs & lxp_sig_bit(LXP_SIGTERM));
+
+	stop_at_boundary(j);
+	g_mock.resume_calls = 0;
+	job->sig_blocked = 0;
+	lxp_signal_latch(job, LXP_SIGCONT);
+	lxp_signal_discard(job, LXP_SIGCONT);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_true(job->continued);
+	assert_int_equal(job->exit_signal, LXP_SIGTERM);
+	assert_int_equal(g_mock.resume_calls, 0);
+}
+
 static void test_ignore_pending_in_thread_group(void **state)
 {
 	(void)state;
@@ -3880,6 +3963,9 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_wait_reports_continue_once, reset_state),
 		cmocka_unit_test_setup(test_continue_wakes_only_wcontinued_wait, reset_state),
 		cmocka_unit_test_setup(test_nocldstop_silences_stop_and_continue, reset_state),
+		cmocka_unit_test_setup(test_stopped_term_waits_for_continue, reset_state),
+		cmocka_unit_test_setup(test_stopped_kill_precedes_int_and_continue, reset_state),
+		cmocka_unit_test_setup(test_stopped_term_on_retained_continue, reset_state),
 		cmocka_unit_test_setup(test_ignore_pending_in_thread_group, reset_state),
 		cmocka_unit_test_setup(test_discarded_cont_resumes_without_handler, reset_state),
 		cmocka_unit_test_setup(test_new_stop_drops_uncollected_continue, reset_state),
