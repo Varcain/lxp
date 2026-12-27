@@ -133,18 +133,18 @@ static long sched_call(lxp_proc_t *proc, long nr, const struct lxp_frame *f)
 	return -LXP_EINVAL;
 }
 
-static void signal_self(struct lxp_frame *f, lxp_proc_t *proc, int sig, int code)
+static int signal_self(struct lxp_frame *f, lxp_proc_t *proc, int sig, int code)
 {
 	f->r[0] = 0;
 	if (!sig)
-		return;
+		return 0;
 	lxp_signal_latch_from(proc, sig, lxp_user_source(proc, code));
-	if (!lxp_sig_blocked(proc, sig) && lxp_signal_take(proc, sig))
-		lxp_deliver_signal(f, proc, sig, 0);
+	return lxp_sig_blocked(proc, sig) ? 0 : lxp_signal_take(proc, sig);
 }
 
 void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 {
+	int first = 0;
 	long nr = (long)(int32_t)f->r[7];
 	if (nr == LXP_NR_getpriority || nr == LXP_NR_setpriority) {
 		enum { PRIO_PROCESS = 0, PRIO_PGRP = 1, PRIO_USER = 2 };
@@ -156,7 +156,7 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		int requested = (int)f->r[2];
 		if (which < PRIO_PROCESS || which > PRIO_USER || who < 0) {
 			f->r[0] = -LXP_EINVAL;
-			return;
+			goto complete;
 		}
 		if (requested < -20)
 			requested = -20;
@@ -186,16 +186,16 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		}
 		if (!found) {
 			f->r[0] = -LXP_ESRCH;
-			return;
+			goto complete;
 		}
 		/* The raw syscall returns 40..1; libc translates that to nice -20..19. */
 		f->r[0] = nr == LXP_NR_getpriority ? (uint32_t)(20 - best) : 0u;
-		return;
+		goto complete;
 	}
 	if (nr == LXP_NR_sched_getscheduler || nr == LXP_NR_sched_getparam ||
 	    nr == LXP_NR_sched_setscheduler || nr == LXP_NR_sched_setparam) {
 		f->r[0] = (uint32_t)sched_call(proc, nr, f);
-		return;
+		goto complete;
 	}
 	if (nr == LXP_NR_tkill || nr == LXP_NR_tgkill) {
 		/* tkill(tid, sig) and tgkill(tgid, tid, sig) signal one task by its tid. */
@@ -203,7 +203,7 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		int tgid = (int)f->r[0], tid = (int)f->r[tg ? 1 : 0], sig = (int)f->r[tg ? 2 : 1];
 		if (tid <= 0 || (tg && tgid <= 0) || sig < 0 || sig >= LXP_NSIG) {
 			f->r[0] = -LXP_EINVAL;
-			return;
+			goto complete;
 		}
 		lxp_proc_t *t = NULL;
 		for (int s = 0; s < LXP_NSLOT && !t; s++)
@@ -211,15 +211,15 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 				t = &g_lxp_rt.slots[s].proc;
 		if (!t || (tg && (t->group ? t->group->tgid : t->pid) != tgid)) {
 			f->r[0] = -LXP_ESRCH;
-			return;
+			goto complete;
 		}
 		if (t != proc) {
 			f->r[0] = lxp_signal_send(proc, tid, 0, sig, LXP_SI_TKILL) ? 0 : -LXP_ESRCH;
-			return;
+			goto complete;
 		}
 		/* A task signalling itself (LinuxThreads raise()) takes it inline. */
-		signal_self(f, proc, sig, LXP_SI_TKILL);
-		return;
+		first = signal_self(f, proc, sig, LXP_SI_TKILL);
+		goto complete;
 	}
 	if (nr == LXP_NR_kill) {
 		int sig = (int)f->r[1];
@@ -230,20 +230,20 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		if (sig < 0 ||
 		    sig >= LXP_NSIG) { /* sig indexes sig_handler[]/pending_sig — reject OOB */
 			f->r[0] = -LXP_EINVAL;
-			return;
+			goto complete;
 		}
 		/* init is parked and can't receive its shutdown signal, so honor one sent to
 		 * pid 1 directly as a system halt. */
 		if (target == 1 && init_shutdown_signal(sig)) {
 			lxp_request_halt();
 			f->r[0] = 0; /* kill() succeeds; the run loop stops next iteration */
-			return;
+			goto complete;
 		}
 		/* A kill to the caller's own pid is delivered inline. Signal 0 only probes
 		 * that the target exists, and the caller does. */
 		if (target == proc->pid) {
-			signal_self(f, proc, sig, LXP_SI_USER);
-			return;
+			first = signal_self(f, proc, sig, LXP_SI_USER);
+			goto complete;
 		}
 		/* Latch a cross-process signal on the target proc(s); it is
 		 * delivered at the target's next syscall boundary (running) or by the coordinator
@@ -257,15 +257,16 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		 * Linux; only the kill(-1) broadcast leaves the caller out. The other members
 		 * were latched above; the caller takes its signal here, inline. */
 		if (target <= 0 && target != -1 && proc->group && proc->group->pgid == want_pgid) {
-			signal_self(f, proc, sig, LXP_SI_USER);
-			return;
+			first = signal_self(f, proc, sig, LXP_SI_USER);
+			goto complete;
 		}
 		f->r[0] = recipients ? 0 : -LXP_ESRCH;
-		return;
+		goto complete;
 	}
 	if (nr == LXP_NR_rt_sigreturn || nr == LXP_NR_sigreturn) {
-		lxp_sig_restore(f, proc);
-		return;
+		if (!lxp_sig_restore(f, proc))
+			return;
+		goto complete;
 	}
 	/* fork/vfork/clone: capture the parent's resume context and ask the coordinator
 	 * to spawn a child. The parent's host task stays parked through the vfork window
@@ -281,7 +282,7 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		     (clone_flags & (LXP_CLONE_VM | LXP_CLONE_SIGHAND)) !=
 			     (LXP_CLONE_VM | LXP_CLONE_SIGHAND))) {
 			f->r[0] = -LXP_EINVAL;
-			return;
+			goto complete;
 		}
 		lxp_intent_t intent = {
 			.kind = LXP_INTENT_FORK,
@@ -299,12 +300,9 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 	 * it is coordinator-handled, not a plain dispatch case). */
 	if (nr == LXP_NR_futex || nr == LXP_NR_futex_time64) {
 		lxp_futex(f, proc, nr == LXP_NR_futex_time64);
-		/* A call that did not park is a signal boundary too: a lock retry loop on -EAGAIN
-		 * re-enters only futex, and must still take a latched SIGINT or SIGKILL. */
-		int psig = proc->wait.kind == LXP_WAIT_NONE ? lxp_pending_take(proc) : 0;
-		if (psig)
-			lxp_deliver_signal(f, proc, psig, (int32_t)f->r[0]);
-		return;
+		if (proc->wait.kind != LXP_WAIT_NONE || proc->intent.kind != LXP_INTENT_NONE)
+			return;
+		goto complete;
 	}
 	if (!(lxp_syscall_flags(nr) & LXP_SYS_FAST)) {
 		defer_syscall(f, proc);
@@ -326,16 +324,14 @@ void lxp_trap_dispatch(struct lxp_frame *f, lxp_proc_t *proc)
 		lxp_park_frame(f, proc);
 		return;
 	}
-	/* Another proc's kill() latched a signal on us; deliver it at this syscall
-	 * boundary (Linux at-the-boundary async delivery) unless the
-	 * proc has blocked it (rt_sigprocmask) — a blocked signal stays latched and is delivered
-	 * at a later boundary once unblocked. */
-	int psig = lxp_pending_take(proc);
-	if (psig) {
-		lxp_deliver_signal(f, proc, psig, r);
-		return;
-	}
 	f->r[0] = (uint32_t)r;
+
+complete:
+	/* Prefer the explicit self-signal. Only ignored signals leave the completed
+	 * frame available for another delivery at this boundary. */
+	for (int sig = first ? first : lxp_pending_take(proc); sig; sig = lxp_pending_take(proc))
+		if (lxp_deliver_signal(f, proc, sig, (int32_t)f->r[0]) != LXP_SIGNAL_IGNORE)
+			return;
 }
 
 int lxp_dispatch_slot(lxp_slot_ref_t ref, struct lxp_frame *frame)

@@ -167,11 +167,11 @@ int lxp_sig_snapshot(lxp_proc_t *proc, int sig, const struct sig_save_s *sv,
 
 /* Deliver signal `sig` to `proc`; `ret` is the interrupted syscall's result
  * (0 for a kill/tkill, -EINTR for a console-interrupted read). */
-void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret)
+enum lxp_signal_action lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret)
 {
 	if (!proc || sig < 1 || sig >= LXP_NSIG) {
 		f->r[0] = (uint32_t)-LXP_EINVAL;
-		return;
+		return LXP_SIGNAL_INVALID;
 	}
 	/* A handler automatically blocks its own signal unless userspace requested
 	 * re-entry. The personality does not model SA_NODEFER, so a self-kill from
@@ -179,7 +179,7 @@ void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret
 	if (lxp_sig_blocked(proc, sig)) {
 		lxp_signal_latch(proc, sig);
 		f->r[0] = (uint32_t)ret;
-		return;
+		return LXP_SIGNAL_IGNORE;
 	}
 	struct lxp_signal_delivery delivery;
 	enum lxp_signal_action action = lxp_signal_prepare(proc, sig, f->r[13], &delivery);
@@ -194,20 +194,20 @@ void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret
 		proc->stop_sig = (uint8_t)sig;
 		proc->stop_r0 = ret;
 		lxp_park_frame(f, proc);
-		return;
+		return action;
 	}
 	if (action == LXP_SIGNAL_IGNORE) {
 		f->r[0] = (uint32_t)
 			ret; /* SIG_IGN, or a default-ignore signal (SIGCHLD/SIGCONT/...) */
-		return;
+		return action;
 	}
 	if (action == LXP_SIGNAL_TERMINATE) {
 		lxp_park_frame(f, proc); /* the coordinator reaps it */
-		return;
+		return action;
 	}
 	if (action != LXP_SIGNAL_HANDLER) {
 		f->r[0] = (uint32_t)-LXP_EINVAL;
-		return;
+		return action;
 	}
 	struct sig_save_s *sv = delivery.save;
 	sv->r0 = (uint32_t)ret;
@@ -229,7 +229,7 @@ void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret
 #endif
 	if (lxp_sig_snapshot(proc, sig, sv, &f->r[4], &f->r[1], &f->r[2]) != 0) {
 		lxp_park_frame(f, proc);
-		return;
+		return LXP_SIGNAL_TERMINATE;
 	}
 	if (proc->is_fdpic)
 		f->r[9] = delivery.got;	   /* FDPIC: r9 = the handler's own GOT */
@@ -237,14 +237,15 @@ void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret
 	f->r[0] = (uint32_t)sig;	   /* r0 = signo */
 	f->r[14] = delivery.restorer | 1u; /* lr -> sa_restorer */
 	f->xpsr |= (1u << 24);
+	return action;
 }
 
 /* rt_sigreturn: restore the context saved at delivery. */
-void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc)
+int lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc)
 {
 	int slot = lxp_slot_of(proc);
 	if (slot < 0 || slot >= LXP_NSLOT)
-		return;
+		return 0;
 	struct sig_save_stack_s *stack = &g_lxp_sig_save[slot];
 	/* The restorer runs at its handler's entry SP; frames below that SP belong
 	 * to nested handlers that were left by longjmp. */
@@ -253,7 +254,7 @@ void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc)
 	if (stack->depth == 0) {
 		lxp_signal_terminate(proc, LXP_SIGSEGV, LXP_EXIT_REASON_SIGNAL_DEPTH, 0, 0);
 		lxp_park_frame(f, proc);
-		return;
+		return 0;
 	}
 	struct sig_save_s *sv = &stack->frame[stack->depth - 1u];
 	proc->sig_blocked =
@@ -274,4 +275,5 @@ void lxp_sig_restore(struct lxp_frame *f, lxp_proc_t *proc)
 		*f->fp = sv->fp;
 #endif
 	stack->depth--;
+	return 1;
 }

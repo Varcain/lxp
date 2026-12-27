@@ -1074,13 +1074,15 @@ static void test_signal_sources(void **state)
 
 	target->sig_blocked = lxp_sig_bit(LXP_SIGCHLD);
 	assert_int_equal(trap_call(target, LXP_NR_tkill, 3, LXP_SIGCHLD, 0), 0);
-	target->sig_blocked = 0;
+	/* Keep SIGINT pending while inspecting the coalesced SIGCHLD source. */
+	target->sig_blocked = lxp_sig_bit(LXP_SIGINT);
 	lxp_signal_latch(target, LXP_SIGINT);
 	assert_int_equal(trap_call(target, LXP_NR_kill, 3, LXP_SIGCHLD, 0), 0);
 	assert_int_equal(taken->pid, 3);
 	assert_int_equal(taken->code, -6);
 	assert_int_equal(target->pending_sigs, lxp_sig_bit(LXP_SIGINT));
 	lxp_signal_discard(target, LXP_SIGINT);
+	target->sig_blocked = 0;
 	assert_int_equal(trap_call(target, LXP_NR_kill, 3, LXP_SIGCHLD, 0), 0);
 	assert_int_equal(taken->pid, 3);
 	assert_int_equal(taken->code, 0);
@@ -1907,6 +1909,108 @@ static lxp_proc_t *catching_task(int sig)
 	proc->sighand->handler[sig] = 0x1234u;
 	proc->sighand->restorer = 0x5678u;
 	return proc;
+}
+
+static void test_live_completion_delivers_pending(void **state)
+{
+	const struct {
+		int nr, a0, a1, result;
+	} cases[] = {
+		{LXP_NR_getpriority, 0, 0, 20},
+		{LXP_NR_setpriority, 3, 0, -LXP_EINVAL},
+		{LXP_NR_sched_getscheduler, 0, 0, 0},
+		{LXP_NR_sched_getscheduler, 99, 0, -LXP_ESRCH},
+		{LXP_NR_kill, 2, LXP_SIGUSR1, 0},
+		{LXP_NR_tkill, 2, LXP_SIGUSR1, 0},
+		{LXP_NR_tgkill, 99, 2, -LXP_ESRCH},
+		{LXP_NR_clone, LXP_CLONE_SIGHAND, 0, -LXP_EINVAL},
+		{LXP_NR_kill, 1, 0, 0},
+		{LXP_NR_tkill, 1, LXP_SIGCHLD, 0},
+		{LXP_NR_tkill, 1, LXP_SIGALRM, 0},
+		{LXP_NR_futex, 0, 1, 0},
+		{LXP_NR_getpid, 0, 0, 1},
+	};
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		reset_state(state);
+		lxp_proc_t *p = catching_task(64);
+		make_valid_running_slot(1, 1);
+		p->sig_blocked = lxp_sig_bit(LXP_SIGALRM);
+		lxp_signal_latch(p, LXP_SIGALRM);
+		lxp_signal_latch(p, LXP_SIGCHLD);
+		lxp_signal_latch(p, LXP_SIGTSTP);
+		lxp_signal_latch_from(p, 64, (struct lxp_signal_source){.pid = 72});
+		struct lxp_frame f = {0};
+		f.r[0] = cases[i].a0;
+		f.r[1] = cases[i].a1;
+		f.r[7] = cases[i].nr;
+		f.r[15] = 0x2220;
+		assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &f), LXP_OK);
+		assert_int_equal(f.r[15], 0x1234);
+		assert_int_equal(f.r[0], 64);
+		assert_int_equal(g_lxp_sig_save[0].depth, 1);
+		assert_int_equal((int32_t)g_lxp_sig_save[0].frame[0].r0, cases[i].result);
+		assert_int_equal(g_lxp_sig_save[0].frame[0].pc, 0x2220);
+		assert_int_equal(g_lxp_rt.slots[0].sources.taken.pid, 72);
+		assert_int_equal(p->pending_sigs, lxp_sig_bit(LXP_SIGALRM));
+		if (cases[i].a1 == LXP_SIGUSR1)
+			assert_int_equal(g_lxp_rt.slots[1].proc.pending_sigs,
+					 lxp_sig_bit(LXP_SIGUSR1));
+	}
+}
+
+static void test_live_self_first(void **state)
+{
+	reset_state(state);
+	lxp_proc_t *p = catching_task(LXP_SIGUSR2);
+	p->sighand->handler[LXP_SIGUSR1] = 0x4320;
+	lxp_signal_latch(p, LXP_SIGUSR1);
+	struct lxp_frame f = {0};
+	f.r[0] = p->pid;
+	f.r[1] = LXP_SIGUSR2;
+	f.r[7] = LXP_NR_tkill;
+	assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &f), LXP_OK);
+	assert_int_equal(f.r[0], LXP_SIGUSR2);
+	assert_int_equal(g_lxp_rt.slots[0].sources.taken.code, LXP_SI_TKILL);
+	assert_int_equal(g_lxp_sig_save[0].depth, 1);
+	assert_int_equal(lxp_pending_deliverable(p), LXP_SIGUSR1);
+}
+
+static void test_live_sigreturn_delivers_unblocked(void **state)
+{
+	const uint32_t calls[] = {LXP_NR_sigreturn, LXP_NR_rt_sigreturn};
+	for (unsigned i = 0; i < 2; i++) {
+		reset_state(state);
+		lxp_proc_t *p = catching_task(LXP_SIGUSR2);
+		p->sighand->handler[LXP_SIGUSR1] = 0x4320;
+		p->sighand->mask[LXP_SIGUSR2] = lxp_sig_bit(LXP_SIGUSR1);
+		p->sig_blocked = lxp_sig_bit(LXP_SIGALRM);
+		struct lxp_frame f = {0};
+		f.r[7] = LXP_NR_getpriority;
+		f.r[9] = 0x6780;
+		f.r[13] = 0x20008000;
+		f.r[15] = 0x2220;
+		f.xpsr = 0x81000000;
+		lxp_deliver_signal(&f, p, LXP_SIGUSR2, -LXP_ESRCH);
+		lxp_signal_latch(p, LXP_SIGUSR1);
+		assert_int_equal(lxp_pending_deliverable(p), 0);
+		f.r[7] = calls[i];
+		f.r[9] = f.xpsr = 0;
+		assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &f), LXP_OK);
+		assert_int_equal(f.r[15], 0x4320);
+		assert_int_equal(f.r[0], LXP_SIGUSR1);
+		assert_int_equal(g_lxp_sig_save[0].depth, 1);
+		assert_int_equal(p->sig_blocked,
+				 lxp_sig_bit(LXP_SIGALRM) | lxp_sig_bit(LXP_SIGUSR1));
+		f.r[7] = calls[i];
+		assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(0), &f), LXP_OK);
+		assert_int_equal(g_lxp_sig_save[0].depth, 0);
+		assert_int_equal(p->sig_blocked, lxp_sig_bit(LXP_SIGALRM));
+		assert_int_equal((int32_t)f.r[0], -LXP_ESRCH);
+		assert_int_equal(f.r[7], LXP_NR_getpriority);
+		assert_int_equal(f.r[9], 0x6780);
+		assert_int_equal(f.r[15], 0x2220);
+		assert_int_equal(f.xpsr, 0x81000000);
+	}
 }
 
 static void test_action_mask_during_nested_delivery(void **state)
@@ -2832,6 +2936,7 @@ static void test_invalid_sigreturn_parks_for_exit(void **state)
 		f.r[7] = calls[i];
 		f.r[13] = 0x20008000u;
 		f.r[15] = 0x2220u;
+		lxp_signal_latch(&g_lxp_rt.slots[1].proc, LXP_SIGUSR1);
 		if (calls[i] == LXP_NR_rt_sigreturn) {
 			/* A longjmp left the only saved frame below the current SP. */
 			g_lxp_sig_save[1].depth = 1;
@@ -2840,6 +2945,8 @@ static void test_invalid_sigreturn_parks_for_exit(void **state)
 
 		assert_int_equal(lxp_dispatch_slot(lxp_slot_ref_at(1), &f), LXP_OK);
 		assert_int_equal(g_lxp_sig_save[1].depth, 0);
+		assert_int_equal(g_lxp_rt.slots[1].proc.exit_signal, LXP_SIGSEGV);
+		assert_int_equal(g_lxp_rt.slots[1].proc.pending_sigs, lxp_sig_bit(LXP_SIGUSR1));
 		assert_int_equal(f.r[15], (uint32_t)(uintptr_t)g_lxp_os_ops->task.park_entry & ~1u);
 		unsigned cursor = 0;
 		struct lxp_claimed_event event = lxp_coordinator_claim_event(&cursor);
@@ -2898,6 +3005,9 @@ int test_coord_signal_run(void)
 				       reset_state),
 		cmocka_unit_test_setup(test_sa_restart_does_not_restart_a_sleep, reset_state),
 		cmocka_unit_test_setup(test_parked_longjmp_frames_do_not_accumulate, reset_state),
+		cmocka_unit_test(test_live_completion_delivers_pending),
+		cmocka_unit_test(test_live_self_first),
+		cmocka_unit_test(test_live_sigreturn_delivers_unblocked),
 		cmocka_unit_test(test_invalid_sigreturn_parks_for_exit),
 		cmocka_unit_test_setup(test_parked_handler_returns_to_parked_context, reset_state),
 		cmocka_unit_test_setup(
