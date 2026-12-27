@@ -1550,6 +1550,49 @@ static void test_blocked_caught_sigcont_resumes_boundary_but_stays_pending(void 
 	assert_int_equal(g_lxp_sig_save[0].depth, 0);
 }
 
+/* A valid GID can have the same bits as Linux's internal restart code. */
+static void check_completed_gid(void **state, int restart)
+{
+	for (int stopped = 0; stopped <= 1; stopped++) {
+		reset_state(state);
+		g_lxp_rt.cfg = &g_mock_cfg;
+		make_valid_running_slot(0, 0);
+		lxp_proc_t *proc = &g_lxp_rt.slots[0].proc;
+		assert_int_equal(lxp_syscall(proc, LXP_NR_setgid32, -512, 0, 0, 0, 0, 0), 0);
+		int32_t result = (int32_t)lxp_syscall(proc, LXP_NR_getgid32, 0, 0, 0, 0, 0, 0);
+		assert_int_equal(result, -512);
+		int sig = stopped ? LXP_SIGCONT : LXP_SIGUSR1;
+		proc->sighand->handler[sig] = 0x1234;
+		proc->sighand->restorer = 0x5678;
+		if (restart)
+			proc->sighand->restart = lxp_sig_bit(sig);
+		assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+		g_lxp_rt.slots[0].resume.pc = 0x2221;
+		lxp_signal_latch(proc, stopped ? LXP_SIGSTOP : sig);
+		lxp_complete_parked_call(lxp_slot_ref_at(0), result);
+		if (stopped) {
+			assert_true(proc->stopped);
+			assert_int_equal(proc->stop_r0, result);
+			lxp_signal_latch(proc, sig);
+			assert_true(lxp_scan_blocked(1).progress);
+		}
+		assert_int_equal(g_mock.resume_r0, sig);
+		assert_int_equal(g_lxp_sig_save[0].depth, 1);
+		assert_int_equal(g_lxp_sig_save[0].frame[0].pc, 0x2221);
+		assert_int_equal(g_lxp_sig_save[0].frame[0].r0, (uint32_t)result);
+	}
+}
+
+static void test_completed_gid(void **state)
+{
+	check_completed_gid(state, 0);
+}
+
+static void test_completed_gid_sa_restart(void **state)
+{
+	check_completed_gid(state, 1);
+}
+
 static void test_masked_cont_delivers_other_signal(void **state)
 {
 	(void)state;
@@ -2858,7 +2901,7 @@ static void test_siginfo_restart(void **state)
 		(struct lxp_signal_source){.pid = 47, .code = LXP_CLD_EXITED, .status = 123});
 	assert_int_equal(lxp_pending_take(p), LXP_SIGCHLD);
 	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
-	lxp_deliver_signal_parked(0, p, LXP_SIGCHLD, -LXP_ERESTARTSYS);
+	lxp_deliver_signal_parked(0, p, LXP_SIGCHLD, -LXP_EINTR, 1);
 	assert_int_equal(r->r1, (uint32_t)(uintptr_t)words);
 	assert_int_equal(r->r2, r->r1 + 128);
 	const uint32_t expected[752 / 4] = {LXP_SIGCHLD,
@@ -2900,7 +2943,7 @@ static void test_siginfo_storage_fault(void **state)
 		p->sighand->siginfo = lxp_sig_bit(LXP_SIGINT);
 		if (parked) {
 			assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
-			lxp_deliver_signal_parked(0, p, LXP_SIGINT, 0);
+			lxp_deliver_signal_parked(0, p, LXP_SIGINT, 0, 0);
 			assert_true(lxp_primary_slot_pending(0));
 			assert_int_equal(g_mock.resume_calls, 0);
 		} else {
@@ -3097,6 +3140,8 @@ int test_coord_signal_run(void)
 		cmocka_unit_test_setup(
 			test_blocked_caught_sigcont_resumes_boundary_but_stays_pending,
 			reset_state),
+		cmocka_unit_test_setup(test_completed_gid, reset_state),
+		cmocka_unit_test_setup(test_completed_gid_sa_restart, reset_state),
 		cmocka_unit_test_setup(test_masked_cont_delivers_other_signal, reset_state),
 		cmocka_unit_test_setup(test_blocked_caught_sigcont_keeps_parked_wait, reset_state),
 		cmocka_unit_test_setup(test_caught_sigcont_does_not_resume_vfork_owned_park,

@@ -114,17 +114,10 @@ int lxp_signal_process_group(int pgid, int sig)
 	return lxp_signal_send(NULL, 0, pgid, sig, LXP_SI_KERNEL);
 }
 
-/* Deliver `sig` to a proc PARKED in rt_sigsuspend (the LinuxThreads restart). There is no live
- * frame — the interrupted context is the slot's captured resume context. Save that as the
- * slot's sigreturn frame (to resume with `ret` = -EINTR), then resume the proc INTO its
- * handler; the handler's sa_restorer -> rt_sigreturn restores the saved frame and the syscall
- * returns -EINTR. SIG_IGN just resumes with `ret`; SIG_DFL terminates (the LXP_EV_EXIT pass
- * reaps it). */
-void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
+/* The parked task has no live trap frame. Save its captured context and the
+ * syscall result for sigreturn unless an interrupted wait will restart. */
+void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret, int restartable)
 {
-	int restartable = ret == -LXP_ERESTARTSYS;
-	if (restartable)
-		ret = -LXP_EINTR;
 	struct lxp_signal_delivery delivery;
 	enum lxp_signal_action action =
 		lxp_signal_prepare(proc, sig, g_lxp_rt.slots[slot].resume.sp, &delivery);
@@ -163,7 +156,7 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
 	sv->r9 = resume->r4_11[5]; /* the parked code's FDPIC GOT; overwritten below (r9) */
 	sv->r12 = resume->r12;
 	sv->lr = resume->lr;
-	sv->pc = resume->pc;		      /* the rt_sigsuspend resume point */
+	sv->pc = resume->pc;
 	sv->xpsr = resume->xpsr | (1u << 24); /* preserve APSR flags + Thumb */
 	if (restartable && lxp_sig_restarts(proc, sig)) {
 		/* SA_RESTART: the handler returns into the 2-byte svc with the call's first
@@ -210,7 +203,7 @@ void lxp_complete_parked_call(lxp_slot_ref_t ref, long result)
 			lxp_guest_view_failure(ref.index, rc);
 			return;
 		}
-		lxp_deliver_signal_parked(ref.index, proc, sig, result);
+		lxp_deliver_signal_parked(ref.index, proc, sig, result, 0);
 		lxp_guest_view_end(&view);
 		return;
 	}

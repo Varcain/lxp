@@ -178,13 +178,18 @@ static void lxp_blocked_clear_stop(lxp_proc_t *proc)
 
 /* A caught handler with SA_RESTART can reissue an untimed futex wait. A timed wait
  * returns EINTR so the original timeout is never started over. */
-static long lxp_blocked_interrupted_result(const lxp_wait_t *wait)
+static void lxp_blocked_interrupt_wait(int slot, lxp_proc_t *proc, int sig)
 {
-	switch (wait->kind) {
+	lxp_wait_kind_t kind = proc->wait.kind;
+	long ret = -LXP_EINTR;
+	int restartable = 0;
+	switch (kind) {
 	case LXP_WAIT_FUTEX:
-		if (wait->data.futex.woken)
-			return 0; /* WAKE already counted this waiter */
-		return wait->data.futex.deadline_us ? -LXP_EINTR : -LXP_ERESTARTSYS;
+		if (proc->wait.data.futex.woken)
+			ret = 0; /* WAKE already counted this waiter */
+		else
+			restartable = !proc->wait.data.futex.deadline_us;
+		break;
 	case LXP_WAIT_CHILD:
 	case LXP_WAIT_PIPE:
 	case LXP_WAIT_CONSOLE:
@@ -193,15 +198,11 @@ static long lxp_blocked_interrupted_result(const lxp_wait_t *wait)
 	case LXP_WAIT_NETFS:
 	case LXP_WAIT_HOSTFS:
 	case LXP_WAIT_PTY:
-		return -LXP_ERESTARTSYS;
+		restartable = 1;
+		break;
 	default:
-		return -LXP_EINTR;
+		break;
 	}
-}
-
-static void lxp_blocked_interrupt_wait(lxp_proc_t *proc)
-{
-	lxp_wait_kind_t kind = proc->wait.kind;
 #if LXP_ENABLE_DEV
 	if (kind == LXP_WAIT_DEVICE)
 		lxp_dev_cancel(proc);
@@ -215,6 +216,7 @@ static void lxp_blocked_interrupt_wait(lxp_proc_t *proc)
 		lxp_hostfs_cancel(proc);
 #endif
 	(void)lxp_wait_interrupt(proc, kind);
+	lxp_deliver_signal_parked(slot, proc, sig, ret, restartable);
 }
 
 /* A filesystem or raw-block request may have completed its native side effect
@@ -243,7 +245,7 @@ static void complete_with_pending_signal(int slot, lxp_proc_t *proc, long result
 		if (lxp_sig_swallowed(proc, sig) ||
 		    (lxp_sig_stops_proc(proc, sig) && lxp_stop_discarded(proc, sig)))
 			continue;
-		lxp_deliver_signal_parked(slot, proc, sig, result);
+		lxp_deliver_signal_parked(slot, proc, sig, result, 0);
 		return;
 	}
 	(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), result);
@@ -294,12 +296,10 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		if (can_deliver || ready)
 			lxp_coord_map(proc->mm->region.index);
 		if (can_deliver) {
-			long ret = stop_r0;
-			if (!ready) {
-				ret = lxp_blocked_interrupted_result(&proc->wait);
-				lxp_blocked_interrupt_wait(proc);
-			}
-			lxp_deliver_signal_parked(slot, proc, LXP_SIGCONT, ret);
+			if (ready)
+				lxp_deliver_signal_parked(slot, proc, LXP_SIGCONT, stop_r0, 0);
+			else
+				lxp_blocked_interrupt_wait(slot, proc, LXP_SIGCONT);
 		} else if (ready) {
 			/* Masked CONT stays pending but cannot keep this task stopped. */
 			complete_with_pending_signal(slot, proc, stop_r0);
@@ -370,9 +370,7 @@ static int lxp_blocked_handle_signal(int slot, lxp_proc_t *proc, struct lxp_bloc
 			continue;
 		if (lxp_sig_swallowed(proc, sig))
 			continue;
-		long ret = lxp_blocked_interrupted_result(&proc->wait);
-		lxp_blocked_interrupt_wait(proc);
-		lxp_deliver_signal_parked(slot, proc, sig, ret);
+		lxp_blocked_interrupt_wait(slot, proc, sig);
 		scan->progress = 1;
 		return 0;
 	}
@@ -499,7 +497,7 @@ static void lxp_blocked_retry_hostfs(int slot, lxp_proc_t *proc, struct lxp_bloc
 	(void)lxp_wait_complete(proc, LXP_WAIT_HOSTFS);
 	int sig = lxp_signal_take_parked(proc, 0);
 	if (sig) {
-		lxp_deliver_signal_parked(slot, proc, sig, rc);
+		lxp_deliver_signal_parked(slot, proc, sig, rc, 0);
 	} else {
 		(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), rc);
 	}
@@ -541,7 +539,7 @@ static void lxp_blocked_retry_poll(int slot, lxp_proc_t *proc, struct lxp_blocke
 			sig = lxp_signal_take_parked(proc, 0);
 		}
 		if (sig)
-			lxp_deliver_signal_parked(slot, proc, sig, rc);
+			lxp_deliver_signal_parked(slot, proc, sig, rc, 0);
 		else
 			(void)lxp_coordinator_complete_slot(lxp_slot_ref_at(slot), rc);
 		scan->progress = 1;

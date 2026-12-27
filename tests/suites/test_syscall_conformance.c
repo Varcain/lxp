@@ -2259,12 +2259,13 @@ static void test_conf_deliberate(void **state)
 			 -LXP_EBUSY);
 	assert_int_equal(SC(&p, LXP_NR_utimensat, LXP_AT_FDCWD, 0, 0, 0, 0, 0), 0);
 
-	/* UID changes are visible through both scalar and tuple getters. */
+	/* UID and GID changes are visible through both scalar and tuple getters. */
+	assert_int_equal(SC(&p, LXP_NR_setresgid32, 12, 23, 34, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_setuid32, 0, 0, 0, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_setresuid32, 11, 22, 33, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_getuid32, 0, 0, 0, 0, 0, 0), 11);
 	assert_int_equal(SC(&p, LXP_NR_geteuid32, 0, 0, 0, 0, 0, 0), 22);
-	assert_int_equal(SC(&p, LXP_NR_getgid32, 0, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_getgid32, 0, 0, 0, 0, 0, 0), 12);
 	assert_int_equal(SC(&p, LXP_NR_setpgid, 0, 0, 0, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_sched_yield, 0, 0, 0, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_prctl, 0, 0, 0, 0, 0, 0), 0);
@@ -2284,13 +2285,12 @@ static void test_conf_deliberate(void **state)
 	assert_int_equal(SC(&p, LXP_NR_getresgid32, (long)(uintptr_t)ids,
 			    (long)(uintptr_t)(ids + 1), (long)(uintptr_t)(ids + 2), 0, 0, 0),
 			 0);
-	assert_int_equal(ids[0], 0);
+	assert_true(ids[0] == 12 && ids[1] == 23 && ids[2] == 34);
 
-	/* the remaining inert privilege / sync / mode / times stubs all accept and return 0. */
+	/* the remaining inert / sync / mode / times stubs all accept and return 0. */
 	static const long inert0[] = {
-		LXP_NR_setgid32,  LXP_NR_setregid32,	   LXP_NR_setresgid32, LXP_NR_setgroups32,
-		LXP_NR_fchown32,  LXP_NR_fchmod,	   LXP_NR_fsync,       LXP_NR_fdatasync,
-		LXP_NR_getegid32, LXP_NR_utimensat_time64,
+		LXP_NR_fchown32,  LXP_NR_fchmod,	   LXP_NR_fsync,
+		LXP_NR_fdatasync, LXP_NR_utimensat_time64,
 	};
 	for (unsigned i = 0; i < sizeof(inert0) / sizeof(inert0[0]); i++)
 		assert_int_equal(SC(&p, inert0[i], 0, 0, 0, 0, 0, 0), 0);

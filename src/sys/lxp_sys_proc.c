@@ -199,9 +199,37 @@ long lxp_sys_geteuid(lxp_proc_t *proc, const long a[6])
 	return (long)proc->group->uid.effective;
 }
 
-long lxp_sys_getresuid(lxp_proc_t *proc, const long a[6])
+long lxp_sys_setgid(lxp_proc_t *proc, const long a[6])
 {
-	const struct lxp_ids *ids = &proc->group->uid;
+	return set_id(&proc->group->gid, proc->group->uid.effective == 0, (uint32_t)a[0]);
+}
+
+long lxp_sys_setregid(lxp_proc_t *proc, const long a[6])
+{
+	return set_reid(&proc->group->gid, proc->group->uid.effective == 0, (uint32_t)a[0],
+			(uint32_t)a[1]);
+}
+
+long lxp_sys_setresgid(lxp_proc_t *proc, const long a[6])
+{
+	return set_resid(&proc->group->gid, proc->group->uid.effective == 0, (uint32_t)a[0],
+			 (uint32_t)a[1], (uint32_t)a[2]);
+}
+
+long lxp_sys_getgid(lxp_proc_t *proc, const long a[6])
+{
+	(void)a;
+	return (long)proc->group->gid.real;
+}
+
+long lxp_sys_getegid(lxp_proc_t *proc, const long a[6])
+{
+	(void)a;
+	return (long)proc->group->gid.effective;
+}
+
+static long get_resid(lxp_proc_t *proc, const long a[6], const struct lxp_ids *ids)
+{
 	const uint32_t values[] = {ids->real, ids->effective, ids->saved};
 	for (int i = 0; i < 3; i++)
 		if (!a[i] ||
@@ -213,17 +241,57 @@ long lxp_sys_getresuid(lxp_proc_t *proc, const long a[6])
 	return 0;
 }
 
-/* GIDs still read as zero. */
+long lxp_sys_getresuid(lxp_proc_t *proc, const long a[6])
+{
+	return get_resid(proc, a, &proc->group->uid);
+}
+
 long lxp_sys_getresgid(lxp_proc_t *proc, const long a[6])
 {
-	/* Validate every output before writing any, so a bad pointer changes nothing. */
-	for (int i = 0; i < 3; i++)
-		if (a[i] && !lxp_guest_access_ok(proc, (void *)(uintptr_t)a[i], sizeof(uint32_t), 1))
-			return -LXP_EFAULT;
-	for (int i = 0; i < 3; i++)
-		if (a[i] && lxp_guest_put_u32(proc, (uintptr_t)a[i], 0) != 0)
-			return -LXP_EFAULT;
+	return get_resid(proc, a, &proc->group->gid);
+}
+
+long lxp_sys_setgroups(lxp_proc_t *proc, const long a[6])
+{
+	lxp_thread_group_t *group = proc->group;
+	if (group->uid.effective != 0)
+		return -LXP_EPERM;
+	uint32_t n = (uint32_t)a[0];
+	if (n > LXP_MAX_GROUPS)
+		return -LXP_EINVAL;
+	uint32_t gids[LXP_MAX_GROUPS];
+	size_t bytes = n * sizeof(*gids);
+	if (n && (!a[1] || lxp_copy_from_guest(proc, gids, (uintptr_t)a[1], bytes) != 0))
+		return -LXP_EFAULT;
+	/* Sort the staged list, retaining duplicates, before replacing the old list. */
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t gid = gids[i];
+		if (gid == UINT32_MAX)
+			return -LXP_EINVAL;
+		uint32_t j = i;
+		while (j && gids[j - 1] > gid) {
+			gids[j] = gids[j - 1];
+			j--;
+		}
+		gids[j] = gid;
+	}
+	memcpy(group->groups, gids, bytes);
+	group->ngroups = n;
 	return 0;
+}
+
+long lxp_sys_getgroups(lxp_proc_t *proc, const long a[6])
+{
+	const lxp_thread_group_t *group = proc->group;
+	int32_t capacity = (int32_t)a[0];
+	uint32_t n = group->ngroups;
+	if (capacity < 0 || (capacity && (uint32_t)capacity < n))
+		return -LXP_EINVAL;
+	if (capacity && n &&
+	    (!a[1] ||
+	     lxp_copy_to_guest(proc, (uintptr_t)a[1], group->groups, n * sizeof(uint32_t)) != 0))
+		return -LXP_EFAULT;
+	return (long)n;
 }
 
 long lxp_sys_nice(lxp_proc_t *proc, const long a[6])
@@ -302,8 +370,8 @@ long lxp_sys_setsid(lxp_proc_t *proc, const long a[6])
 
 /* Process-control and fs-mode setup, accepted and inert: prctl; sched_yield (a hint —
  * host preemption/admission owns fairness); fchmod/fchown32/chown32 (modes and
- * ownership are not tracked: login chmods the tty, dropbear chowns the pty over SSH);
- * and GID setup. CPU privilege remains engine-enforced (nPRIV/user). */
+ * ownership are not tracked: login chmods the tty, dropbear chowns the pty over SSH).
+ * CPU privilege remains engine-enforced (nPRIV/user). */
 long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 {
 	(void)a;

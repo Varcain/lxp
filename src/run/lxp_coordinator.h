@@ -173,12 +173,9 @@ int lxp_signal_send(const lxp_proc_t *sender, int pid, int pgid, int sig, int co
 /* Coordinator-only operations. A zero sig on take selects the first deliverable signal. */
 void lxp_signal_post(lxp_proc_t *proc, int sig, struct lxp_signal_source source);
 int lxp_signal_take_parked(lxp_proc_t *proc, int sig);
-/* Deliver @p sig to the parked proc in @p slot, whose call returns @p ret. -LXP_ERESTARTSYS
- * (Linux's ERESTARTSYS, never seen by the guest) marks a call the signal interrupted that
- * may be restarted: a handler with SA_RESTART returns into its svc to issue it again, any
- * other outcome makes it return -EINTR. */
-#define LXP_ERESTARTSYS 512
-void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret);
+/* Only interrupted waits may set @p restartable. A completed call can return
+ * any 32-bit value, including a UID or GID that looks like a negative errno. */
+void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret, int restartable);
 void lxp_complete_parked_call(lxp_slot_ref_t ref, long result);
 /* @p adopted: the child's group was handed to init (lxp_thread_group_t.adopted).
  * @p clone: its exit signal is not SIGCHLD, so only wait4(__WCLONE) sees the event. */

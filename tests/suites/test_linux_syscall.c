@@ -88,6 +88,113 @@ static void assert_uids(lxp_proc_t *p, uint32_t real, uint32_t effective, uint32
 	assert_int_equal((uint32_t)lxp_syscall(p, LXP_NR_geteuid32, 0, 0, 0, 0, 0, 0), effective);
 }
 
+static void assert_gids(lxp_proc_t *p, uint32_t real, uint32_t effective, uint32_t saved)
+{
+	uint32_t ids[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+	assert_int_equal(lxp_syscall(p, LXP_NR_getresgid32, (long)ids, (long)(ids + 1),
+				     (long)(ids + 2), 0, 0, 0),
+			 0);
+	assert_int_equal(ids[0], real);
+	assert_int_equal(ids[1], effective);
+	assert_int_equal(ids[2], saved);
+	assert_int_equal((uint32_t)lxp_syscall(p, LXP_NR_getgid32, 0, 0, 0, 0, 0, 0), real);
+	assert_int_equal((uint32_t)lxp_syscall(p, LXP_NR_getegid32, 0, 0, 0, 0, 0, 0), effective);
+}
+
+static void test_lnx_gid_sessions(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup_proc(&p, &arena);
+	/* Root login initializes supplementary groups before dropping IDs. */
+	uint32_t groups[] = {0, 10};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 2, (long)groups, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgid32, 0, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, 0, 0, 0, 0, 0, 0), 0);
+	assert_gids(&p, 0, 0, 0);
+	uint32_t got[2];
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 2, (long)got, 0, 0, 0, 0), 2);
+	assert_memory_equal(got, groups, sizeof(groups));
+
+	/* Dropbear checks public keys under temporary effective IDs. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, -1, 1001, -1, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, -1, 1000, -1, 0, 0, 0), 0);
+	assert_gids(&p, 0, 1001, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, -1, 0, -1, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, -1, 0, -1, 0, 0, 0), 0);
+
+	/* Dropbear retains the utmp GID for later effective switches. */
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgid32, 1001, 0, 0, 0, 0, 0), 0);
+	assert_gids(&p, 1001, 1001, 1001);
+	groups[0] = 1001;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 2, (long)groups, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, -1, -1, 43, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, 1000, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, -1, 43, -1, 0, 0, 0), 0);
+	assert_gids(&p, 1001, 43, 43);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, -1, 1001, -1, 0, 0, 0), 0);
+	assert_gids(&p, 1001, 1001, 43);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 2, (long)got, 0, 0, 0, 0), 2);
+	assert_true(got[0] == 10 && got[1] == 1001);
+
+	lxp_thread_group_t *group = p.group;
+	lxp_proc_child_discard(&p);
+	assert_int_equal(lxp_proc_init(&p, &arena, 0), 0);
+	assert_ptr_equal(p.group, group);
+	p.mm->region_lo = 1;
+	p.mm->region_hi = UINTPTR_MAX;
+	assert_gids(&p, 0, 0, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 0, 0, 0, 0, 0, 0), 0);
+}
+
+static void test_lnx_groups(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup_proc(&p, &arena);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 0, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, 1000, 0, 0, 0, 0, 0), 0);
+	uint32_t groups[] = {0x80000001, 10, 0, 10, 12};
+	const uint32_t sorted[] = {0, 10, 10, 0x80000001};
+	uint32_t got[5] = {0, 0, 0, 0, 123};
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 4, (long)groups, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 0, -1, 0, 0, 0, 0), 4);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 3, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, -1, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 4, (long)got, 0, 0, 0, 0), 4);
+	assert_memory_equal(got, sorted, sizeof(sorted));
+	for (long bad = -1; bad <= 0; bad++) {
+		assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 4, bad, 0, 0, 0, 0),
+				 -LXP_EFAULT);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 4, bad, 0, 0, 0, 0),
+				 -LXP_EFAULT);
+	}
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 5, (long)groups, 0, 0, 0, 0),
+			 -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, -1, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	groups[0] = 1;
+	groups[3] = UINT32_MAX;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 4, (long)groups, 0, 0, 0, 0),
+			 -LXP_EINVAL);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, 0, 1000, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgid32, 1, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setregid32, 1, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, 1, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_gids(&p, 0, 0, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 0, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 5, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 1, 0, 0, 0, 0, 0), -LXP_EPERM);
+	memset(got, 0, sizeof(sorted));
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 5, (long)got, 0, 0, 0, 0), 4);
+	assert_memory_equal(got, sorted, sizeof(sorted));
+	assert_int_equal(got[4], 123);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, 0, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgroups32, 0, -1, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_getgroups32, 1, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_lnx_uid_data(void **state)
 {
 	(void)state;
@@ -139,32 +246,37 @@ static void test_lnx_uid_data(void **state)
 	assert_int_equal(data_limit(&p, 0, cap, NULL), 0);
 }
 
-static void test_lnx_uid_rules(void **state)
+static void test_lnx_id_rules(void **state)
 {
 	(void)state;
 	/* Each case starts with distinct real, effective and saved IDs (11, 22, 33). */
 	static const struct {
-		long nr, a, b, c, rc;
+		long nr, gid_nr, a, b, c, rc;
 		uint32_t real, effective, saved;
 	} cases[] = {
-		{LXP_NR_setuid32, -1, 0, 0, -LXP_EINVAL, 11, 22, 33},
-		{LXP_NR_setuid32, 22, 0, 0, -LXP_EPERM, 11, 22, 33},
-		{LXP_NR_setuid32, 33, 0, 0, 0, 11, 33, 33},
-		{LXP_NR_setreuid32, 33, -1, 0, -LXP_EPERM, 11, 22, 33},
-		{LXP_NR_setreuid32, -1, 11, 0, 0, 11, 11, 33},
-		{LXP_NR_setreuid32, 11, -1, 0, 0, 11, 22, 22},
-		{LXP_NR_setreuid32, -1, 22, 0, 0, 11, 22, 22},
-		{LXP_NR_setreuid32, 22, 33, 0, 0, 22, 33, 33},
-		{LXP_NR_setreuid32, 22, 44, 0, -LXP_EPERM, 11, 22, 33},
-		{LXP_NR_setresuid32, 22, 33, 11, 0, 22, 33, 11},
-		{LXP_NR_setresuid32, 22, 33, 44, -LXP_EPERM, 11, 22, 33},
-		{LXP_NR_setresuid32, UINT32_MAX, -1, 11, 0, 11, 22, 11},
+		{LXP_NR_setuid32, LXP_NR_setgid32, -1, 0, 0, -LXP_EINVAL, 11, 22, 33},
+		{LXP_NR_setuid32, LXP_NR_setgid32, 22, 0, 0, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setuid32, LXP_NR_setgid32, 33, 0, 0, 0, 11, 33, 33},
+		{LXP_NR_setreuid32, LXP_NR_setregid32, 33, -1, 0, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setreuid32, LXP_NR_setregid32, -1, 11, 0, 0, 11, 11, 33},
+		{LXP_NR_setreuid32, LXP_NR_setregid32, 11, -1, 0, 0, 11, 22, 22},
+		{LXP_NR_setreuid32, LXP_NR_setregid32, -1, 22, 0, 0, 11, 22, 22},
+		{LXP_NR_setreuid32, LXP_NR_setregid32, 22, 33, 0, 0, 22, 33, 33},
+		{LXP_NR_setreuid32, LXP_NR_setregid32, 22, 44, 0, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setresuid32, LXP_NR_setresgid32, 22, 33, 11, 0, 22, 33, 11},
+		{LXP_NR_setresuid32, LXP_NR_setresgid32, 22, 33, 44, -LXP_EPERM, 11, 22, 33},
+		{LXP_NR_setresuid32, LXP_NR_setresgid32, UINT32_MAX, -1, 11, 0, 11, 22, 11},
 	};
 	lxp_proc_t p;
 	lxp_arena_t arena;
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		setup_proc(&p, &arena);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_setresgid32, 11, 22, 33, 0, 0, 0), 0);
 		assert_int_equal(lxp_syscall(&p, LXP_NR_setresuid32, 11, 22, 33, 0, 0, 0), 0);
+		assert_int_equal(lxp_syscall(&p, cases[i].gid_nr, cases[i].a, cases[i].b,
+					     cases[i].c, 0, 0, 0),
+				 cases[i].rc);
+		assert_gids(&p, cases[i].real, cases[i].effective, cases[i].saved);
 		assert_int_equal(lxp_syscall(&p, cases[i].nr, cases[i].a, cases[i].b, cases[i].c, 0,
 					     0, 0),
 				 cases[i].rc);
@@ -172,6 +284,12 @@ static void test_lnx_uid_rules(void **state)
 		lxp_proc_child_discard(&p);
 	}
 	setup_proc(&p, &arena);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgid32, UINT32_MAX, 0, 0, 0, 0, 0), -LXP_EINVAL);
+	assert_gids(&p, 0, 0, 0);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_setgid32, -LXP_ENOSYS, 0, 0, 0, 0, 0), 0);
+	assert_gids(&p, (uint32_t)-LXP_ENOSYS, (uint32_t)-LXP_ENOSYS, (uint32_t)-LXP_ENOSYS);
+	assert_true(lxp_syscall_flags(LXP_NR_getgid32) & LXP_SYS_QUIET_ENOSYS);
+	assert_true(lxp_syscall_flags(LXP_NR_getegid32) & LXP_SYS_QUIET_ENOSYS);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, UINT32_MAX, 0, 0, 0, 0, 0), -LXP_EINVAL);
 	assert_uids(&p, 0, 0, 0);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_setuid32, -LXP_ENOSYS, 0, 0, 0, 0, 0), 0);
@@ -181,6 +299,10 @@ static void test_lnx_uid_rules(void **state)
 	uint32_t ids[] = {1, 2};
 	for (long bad = -1; bad <= 0; bad++) {
 		assert_int_equal(lxp_syscall(&p, LXP_NR_getresuid32, (long)ids, (long)(ids + 1),
+					     bad, 0, 0, 0),
+				 -LXP_EFAULT);
+		assert_true(ids[0] == 1 && ids[1] == 2);
+		assert_int_equal(lxp_syscall(&p, LXP_NR_getresgid32, (long)ids, (long)(ids + 1),
 					     bad, 0, 0, 0),
 				 -LXP_EFAULT);
 		assert_true(ids[0] == 1 && ids[1] == 2);
@@ -237,8 +359,6 @@ static void test_lnx_fast_syscalls(void **state)
 		LXP_NR_exit_group,
 		LXP_NR_getpid,
 		LXP_NR_getppid,
-		LXP_NR_getgid32,
-		LXP_NR_getegid32,
 		LXP_NR_gettid,
 		LXP_NR_umask,
 		LXP_NR_prctl,
@@ -249,10 +369,6 @@ static void test_lnx_fast_syscalls(void **state)
 		LXP_NR_setsid,
 		LXP_NR_fchmod,
 		LXP_NR_fchown32,
-		LXP_NR_setgroups32,
-		LXP_NR_setgid32,
-		LXP_NR_setregid32,
-		LXP_NR_setresgid32,
 		LXP_NR_set_tid_address,
 		LXP_NR_set_robust_list,
 		LXP_NR_mprotect,
@@ -2524,8 +2640,10 @@ int test_linux_syscall_run(void)
 		cmocka_unit_test(test_lnx_write),
 		cmocka_unit_test(test_lnx_niceness),
 		cmocka_unit_test(test_lnx_fast_syscalls),
+		cmocka_unit_test(test_lnx_gid_sessions),
+		cmocka_unit_test(test_lnx_groups),
 		cmocka_unit_test(test_lnx_uid_data),
-		cmocka_unit_test(test_lnx_uid_rules),
+		cmocka_unit_test(test_lnx_id_rules),
 		cmocka_unit_test(test_lnx_writev),
 		cmocka_unit_test(test_lnx_brk),
 		cmocka_unit_test(test_lnx_mmap),

@@ -150,19 +150,20 @@ setsid	benign-stub	Sets the group to the caller's task ID and returns that ID. S
 fchmod	benign-stub	modes not tracked
 fchown32	benign-stub	ownership not enforced
 chown32	benign-stub	ownership not enforced (dropbear chowns the pty)
-setgroups32	benign-stub	GID changes ignored
+getgroups32	implemented	size zero queries the count, short buffers return EINVAL
+setgroups32	implemented	effective UID zero may set up to four supplementary GIDs, sorted with duplicates retained
 setuid32	implemented	effective UID zero sets all three UIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL
-setgid32	benign-stub	GID changes ignored
+setgid32	implemented	effective UID zero sets all three GIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL
 setreuid32	implemented	unless privileged, real may take old real or effective, effective may take any old UID. Supplying real or an effective UID different from old real refreshes saved
-setregid32	benign-stub	privilege drop accepted (inert)
+setregid32	implemented	unless effective UID is zero, real may take old real or effective, effective may take any old GID. Supplying real or an effective GID different from old real refreshes saved
 setresuid32	implemented	effective UID zero may choose any UIDs, others may reuse old UIDs only. As for setreuid32, UINT32_MAX skips a field
-setresgid32	benign-stub	privilege drop accepted (inert)
+setresgid32	implemented	effective UID zero may choose any GIDs, others may reuse old GIDs only. As for setregid32, UINT32_MAX skips a field
 getresuid32	implemented	thread group real, effective and saved UIDs. Requires three writable outputs
-getresgid32	benign-stub	all root (0)
+getresgid32	implemented	thread group real, effective and saved GIDs. Requires three writable outputs
 getuid32	implemented	thread group real UID
 geteuid32	implemented	thread group effective UID
-getgid32	benign-stub	returns 0 (root)
-getegid32	benign-stub	returns 0 (root)
+getgid32	implemented	thread group real GID
+getegid32	implemented	thread group effective GID
 set_robust_list	benign-stub	returns 0
 set_tid_address	benign-stub	returns the caller's tid
 

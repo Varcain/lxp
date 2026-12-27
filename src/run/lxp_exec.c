@@ -177,6 +177,7 @@ void lxp_exec_txn_adopt_old_resources(struct exec_txn *tx)
 	image->fs_context = tx->saved_fs;
 	image->group = tx->saved_group;
 	image->group->uid.saved = image->group->uid.effective;
+	image->group->gid.saved = image->group->gid.effective;
 	image->sig_blocked = tx->saved_mask;
 	image->pending_sigs = tx->saved_pending;
 	image->mm->cpu_us = tx->saved_cpu_us;

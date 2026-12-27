@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 160 LXP_NR_* — 126 implemented, 18 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -95,20 +95,21 @@ Surface: 160 LXP_NR_* — 126 implemented, 18 benign-stub, 0 refused-eopnotsupp,
 | 196 | lstat64 | implemented |  |
 | 197 | fstat64 | implemented |  |
 | 199 | getuid32 | implemented | thread group real UID |
-| 200 | getgid32 | benign-stub | returns 0 (root) |
+| 200 | getgid32 | implemented | thread group real GID |
 | 201 | geteuid32 | implemented | thread group effective UID |
-| 202 | getegid32 | benign-stub | returns 0 (root) |
+| 202 | getegid32 | implemented | thread group effective GID |
 | 203 | setreuid32 | implemented | unless privileged, real may take old real or effective, effective may take any old UID. Supplying real or an effective UID different from old real refreshes saved |
-| 204 | setregid32 | benign-stub | privilege drop accepted (inert) |
-| 206 | setgroups32 | benign-stub | GID changes ignored |
+| 204 | setregid32 | implemented | unless effective UID is zero, real may take old real or effective, effective may take any old GID. Supplying real or an effective GID different from old real refreshes saved |
+| 205 | getgroups32 | implemented | size zero queries the count, short buffers return EINVAL |
+| 206 | setgroups32 | implemented | effective UID zero may set up to four supplementary GIDs, sorted with duplicates retained |
 | 207 | fchown32 | benign-stub | ownership not enforced |
 | 208 | setresuid32 | implemented | effective UID zero may choose any UIDs, others may reuse old UIDs only. As for setreuid32, UINT32_MAX skips a field |
 | 209 | getresuid32 | implemented | thread group real, effective and saved UIDs. Requires three writable outputs |
-| 210 | setresgid32 | benign-stub | privilege drop accepted (inert) |
-| 211 | getresgid32 | benign-stub | all root (0) |
+| 210 | setresgid32 | implemented | effective UID zero may choose any GIDs, others may reuse old GIDs only. As for setregid32, UINT32_MAX skips a field |
+| 211 | getresgid32 | implemented | thread group real, effective and saved GIDs. Requires three writable outputs |
 | 212 | chown32 | benign-stub | ownership not enforced (dropbear chowns the pty) |
 | 213 | setuid32 | implemented | effective UID zero sets all three UIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL |
-| 214 | setgid32 | benign-stub | GID changes ignored |
+| 214 | setgid32 | implemented | effective UID zero sets all three GIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL |
 | 217 | getdents64 | implemented |  |
 | 221 | fcntl64 | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 224 | gettid | implemented | single-threaded: tid == pid |

@@ -847,7 +847,7 @@ void lxp_execute_deferred(int slot)
 
 	int psig = lxp_signal_take_parked(proc, 0);
 	if (psig) {
-		lxp_deliver_signal_parked(slot, proc, psig, r);
+		lxp_deliver_signal_parked(slot, proc, psig, r, 0);
 		lxp_guest_view_end(&view);
 		return;
 	}

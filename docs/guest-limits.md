@@ -23,21 +23,28 @@ address space. The child remains a separate waitable process unless
 
 ## Who can raise the DATA limit?
 
-The initial process starts with real, effective and saved UIDs of zero.
-Threads in a group share these IDs and both DATA limits. Each new process
-inherits its own copy, even with `CLONE_VM`. Successful `exec` preserves
-the limits and the real and effective UIDs, then copies the effective UID
-to the saved UID. Executable mode bits never grant privilege.
+The initial process starts with real, effective and saved UIDs and GIDs
+of zero and no supplementary groups. Threads in a group share these IDs,
+the supplementary list and both DATA limits. Each new process inherits
+its own copy, even with `CLONE_VM`. Successful `exec` preserves the limits,
+supplementary groups and real and effective IDs, then copies each
+effective ID to its saved ID. Executable mode bits never grant privilege.
+
+Only effective UID zero may replace or clear the supplementary groups.
+`setgroups32` accepts up to four GIDs, sorts them and retains duplicates.
+Changing the primary GID leaves this list alone. uClibc's `initgroups`
+includes the primary GID in the list.
 
 Only a caller with effective UID zero may raise the hard `RLIMIT_DATA`
 limit. Any caller may lower it and adjust the soft limit up to the hard
 limit. To cap future requests, set both limits at a pool size boundary
-before calling `setuid32` as root with a nonzero UID. Changing only the
-effective UID can leave a way to restore root.
+and set the supplementary groups and GIDs before calling `setuid32` as
+root with a nonzero UID. Changing only the effective UID can leave a way
+to restore root. The stock root login can still raise the hard limit.
 
 The ceiling applies to future pool requests. It does not resize a running
-process or replace a reserved snapshot. UIDs do not enforce filesystem
-access, signal permissions or cross-user isolation. GID changes remain inert.
+process or replace a reserved snapshot. Guest IDs do not enforce
+filesystem access, signal permissions or cross-user isolation.
 
 ## Why can a launch fail with free RAM?
 

@@ -162,6 +162,7 @@
 #define LXP_NR_fchmod 94
 #define LXP_NR_setitimer 104
 #define LXP_NR_clone 120
+#define LXP_NR_getgroups32 205
 #define LXP_NR_setgroups32 206
 #define LXP_NR_fchown32 207
 #define LXP_NR_chown32 212

@@ -176,6 +176,8 @@ typedef struct lxp_mm {
 	uint64_t cpu_us; /**< Guest CPU for all tasks sharing this address space. */
 } lxp_mm_t;
 
+#define LXP_MAX_GROUPS 4
+
 struct lxp_ids {
 	uint32_t real, effective, saved;
 };
@@ -201,7 +203,9 @@ typedef struct lxp_thread_group {
 	uint8_t child_clone[LXP_MAX_CHILD]; /* exit signal was not SIGCHLD */
 	int child_count;
 	int live_children;
-	struct lxp_ids uid;
+	struct lxp_ids uid, gid;
+	uint32_t groups[LXP_MAX_GROUPS];
+	uint32_t ngroups;
 	uint64_t rlim_data[2]; /**< RLIMIT_DATA {soft, hard} for future pool requests. */
 } lxp_thread_group_t;
 
