@@ -30,25 +30,44 @@ long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 	/* As on Linux, SIGKILL and SIGSTOP keep their default action; only reading it is allowed. */
 	if (uact && (sig == LXP_SIGKILL || sig == LXP_SIGSTOP))
 		return -LXP_EINVAL;
+	if (uoact && !lxp_guest_access_ok(proc, (void *)uoact, sizeof(act), 1))
+		return -LXP_EFAULT;
+	int info = uact && (act[1] & LXP_SA_SIGINFO);
+	if (info && act[0] > LXP_SIG_IGN && lxp_signal_reserve_snapshots(proc) != LXP_OK)
+		return -LXP_ENOMEM;
 	if (uoact) {
+		uintptr_t restorer = lxp_sig_restorer_get(proc, sig);
 		uint32_t oflags =
+			(lxp_sig_has_info(proc, sig) ? LXP_SA_SIGINFO : 0u) |
 			(lxp_sig_restarts(proc, sig) ? LXP_SA_RESTART : 0u) |
-			(lxp_sig_restorer_get(proc) ? LXP_SA_RESTORER : 0u) |
+			(restorer ? LXP_SA_RESTORER : 0u) |
 			(sig == LXP_SIGCHLD && lxp_sig_nocldwait(proc) ? LXP_SA_NOCLDWAIT : 0u) |
 			(sig == LXP_SIGCHLD && lxp_sig_nocldstop(proc) ? LXP_SA_NOCLDSTOP : 0u);
 		uint64_t mask = proc->sighand->mask[sig];
 		const uint32_t old[5] = {(uint32_t)lxp_sig_handler_get(proc, sig), oflags,
-					 (uint32_t)lxp_sig_restorer_get(proc), (uint32_t)mask,
+					 (uint32_t)restorer, (uint32_t)mask,
 					 (uint32_t)(mask >> 32)};
 		if (lxp_copy_to_guest(proc, uoact, old, sizeof(old)) != 0)
 			return -LXP_EFAULT;
 	}
 	if (uact) {
+		/* A sibling can deliver inline from SVC using this shared table. */
+		int lock = g_lxp_os_ops && g_lxp_os_ops->core.crit_enter;
+		lxp_critical_token_t token = lock ? g_lxp_os_ops->core.crit_enter() : 0;
 		proc->sighand->handler[sig] = act[0];
 		uint64_t mask = act[3] | ((uint64_t)act[4] << 32);
 		proc->sighand->mask[sig] = mask &
 					   ~(lxp_sig_bit(LXP_SIGKILL) | lxp_sig_bit(LXP_SIGSTOP));
-		proc->sighand->restorer = act[2];
+		if (act[0] > LXP_SIG_IGN) {
+			if (info)
+				proc->sighand->info_restorer = act[2];
+			else
+				proc->sighand->restorer = act[2];
+		}
+		if (info)
+			proc->sighand->siginfo |= lxp_sig_bit(sig);
+		else
+			proc->sighand->siginfo &= ~lxp_sig_bit(sig);
 		if (act[1] & LXP_SA_RESTART)
 			proc->sighand->restart |= lxp_sig_bit(sig);
 		else
@@ -57,6 +76,8 @@ long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 			proc->sighand->nocldwait = (act[1] & LXP_SA_NOCLDWAIT) != 0;
 			proc->sighand->nocldstop = (act[1] & LXP_SA_NOCLDSTOP) != 0;
 		}
+		if (lock)
+			g_lxp_os_ops->core.crit_exit(token);
 		if (lxp_sig_swallowed(proc, sig))
 			lxp_signal_discard_group(proc, sig);
 	}

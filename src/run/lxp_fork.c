@@ -116,11 +116,21 @@ static int fork_txn_validate(const struct fork_txn *tx)
 	return LXP_OK;
 }
 
+/* SIG_DFL and SIG_IGN retain their flags but never enter a handler. */
+static int needs_signal_snapshots(const lxp_sighand_t *actions)
+{
+	for (uint64_t bits = actions->siginfo; bits; bits &= bits - 1)
+		if (actions->handler[__builtin_ctzll(bits) + 1] > LXP_SIG_IGN)
+			return 1;
+	return 0;
+}
+
 int lxp_fork_txn_publish(struct fork_txn *tx)
 {
 	if (fork_txn_validate(tx) != LXP_OK)
 		return -LXP_EINVAL;
-	if (tx->child->sighand->siginfo && lxp_signal_reserve_snapshots(tx->child) != LXP_OK)
+	if (needs_signal_snapshots(tx->child->sighand) &&
+	    lxp_signal_reserve_snapshots(tx->child) != LXP_OK)
 		return -LXP_ENOMEM;
 	tx->child->alive = 1;
 	tx->phase = FORK_TXN_PUBLISHED;

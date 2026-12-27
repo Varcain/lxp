@@ -11,6 +11,9 @@
  * variant, which resumes via the engine) stays with the coordinator. Which signal is
  * delivered, and what its disposition means, is policy (signal/lxp_signal_policy.c).
  */
+#include <string.h>
+
+#include "lxp_internal.h"
 #include "lxp_run_internal.h"
 #include "signal/lxp_signal_policy.h"
 
@@ -27,7 +30,7 @@ int lxp_resolve_handler(const lxp_proc_t *proc, int sig, uintptr_t *entry, uint3
 		    uintptr_t *restorer)
 {
 	uintptr_t h = lxp_sig_handler_get(proc, sig);
-	uintptr_t r = lxp_sig_restorer_get(proc);
+	uintptr_t r = lxp_sig_restorer_get(proc, sig);
 	if (proc->is_fdpic) {
 		uint32_t descriptor[2];
 		uint32_t restore_entry;
@@ -106,6 +109,62 @@ enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig, uint32_t sp
 	return LXP_SIGNAL_HANDLER;
 }
 
+/* ARM uClibc layout. Only the host-owned frame participates in sigreturn. */
+struct arm_signal_snapshot {
+	struct lxp_child_info info;
+	uint8_t padding[LXP_SIGINFO_SIZE - sizeof(struct lxp_child_info)];
+	struct {
+		uint32_t flags, link, stack_sp, stack_flags, stack_size;
+		uint32_t trap, error, oldmask, r[16], xpsr, fault_address;
+		uint64_t mask;
+		uint32_t regspace[128];
+	} uc;
+};
+_Static_assert(offsetof(struct arm_signal_snapshot, uc) == 128, "ARM siginfo");
+_Static_assert(offsetof(struct arm_signal_snapshot, uc.r) == 128 + 32, "ARM mcontext");
+_Static_assert(offsetof(struct arm_signal_snapshot, uc.mask) == 128 + 104, "ARM uc_sigmask");
+_Static_assert(sizeof(struct arm_signal_snapshot) == LXP_SIG_SNAPSHOT_SIZE, "ARM signal ABI");
+
+int lxp_sig_snapshot(lxp_proc_t *proc, int sig, const struct sig_save_s *sv,
+		     const uint32_t r4_11[8], uint32_t *r1, uint32_t *r2)
+{
+	if (!lxp_sig_has_info(proc, sig))
+		return 0;
+	const struct sig_save_stack_s *stack = &g_lxp_sig_save[lxp_slot_of(proc)];
+	struct arm_signal_snapshot *snapshot = (void *)proc->sig_snapshots;
+	if (snapshot)
+		snapshot += stack->depth - 1u;
+	if (!snapshot || !lxp_guest_access_ok(proc, snapshot, sizeof(*snapshot), 1)) {
+		lxp_signal_terminate(proc, LXP_SIGSEGV, LXP_EXIT_REASON_MEMORY_FAULT, 0,
+				     (uintptr_t)snapshot);
+		return -LXP_EFAULT;
+	}
+
+	struct lxp_signal_source source = lxp_signal_sources(proc)->taken;
+	memset(snapshot, 0, sizeof(*snapshot));
+	snapshot->info.signo = sig;
+	snapshot->info.code = source.code;
+	snapshot->info.pid = source.pid;
+	snapshot->info.status = source.status;
+	snapshot->uc.stack_flags = 2; /* SS_DISABLE */
+	snapshot->uc.oldmask = (uint32_t)sv->saved_mask;
+	snapshot->uc.mask = sv->saved_mask;
+	uint32_t *r = snapshot->uc.r;
+	r[0] = sv->r0;
+	r[1] = sv->r1;
+	r[2] = sv->r2;
+	r[3] = sv->r3;
+	memcpy(r + 4, r4_11, 8 * sizeof(*r));
+	r[12] = sv->r12;
+	r[13] = sv->sp;
+	r[14] = sv->lr;
+	r[15] = sv->pc & ~1u;
+	snapshot->uc.xpsr = sv->xpsr;
+	*r1 = (uint32_t)(uintptr_t)snapshot;
+	*r2 = (uint32_t)(uintptr_t)&snapshot->uc;
+	return 0;
+}
+
 /* Deliver signal `sig` to `proc`; `ret` is the interrupted syscall's result
  * (0 for a kill/tkill, -EINTR for a console-interrupted read). */
 void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret)
@@ -168,6 +227,10 @@ void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret
 	else
 		sv->fp.active = 0;
 #endif
+	if (lxp_sig_snapshot(proc, sig, sv, &f->r[4], &f->r[1], &f->r[2]) != 0) {
+		lxp_park_frame(f, proc);
+		return;
+	}
 	if (proc->is_fdpic)
 		f->r[9] = delivery.got;	   /* FDPIC: r9 = the handler's own GOT */
 	f->r[15] = delivery.entry & ~1u;   /* pc -> handler entry (Thumb via xPSR.T) */

@@ -2995,7 +2995,7 @@ static void test_exec_keeps_ignored_signals_and_pending_set(void **state)
 	assert_int_equal(proc->sighand->mask[LXP_SIGINT], 0);
 	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGCHLD), LXP_SIG_IGN);
 	assert_int_equal(lxp_sig_handler_get(proc, LXP_SIGINT), LXP_SIG_DFL);
-	assert_int_equal(lxp_sig_restorer_get(proc), 0);
+	assert_int_equal(lxp_sig_restorer_get(proc, LXP_SIGINT), 0);
 	assert_int_equal(proc->sighand->restart, 0);
 	assert_int_equal(proc->sig_blocked, lxp_sig_bit(LXP_SIGUSR1));
 	assert_int_equal(proc->pending_sigs, lxp_sig_bit(LXP_SIGUSR1));
@@ -3188,6 +3188,7 @@ static void test_signal_snapshot_peers(void **state)
 	assert_false(lxp_arena_free_tracked(arena, kept, SNAPSHOT_BYTES));
 	lxp_proc_t *a = signal_clone(0, 1, LXP_CLONE_SIGHAND);
 	lxp_proc_t *b = signal_clone(0, 2, LXP_CLONE_SIGHAND);
+	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGINT); /* SIG_DFL */
 	lxp_proc_t *other = signal_clone(0, 3, 0);
 	assert_int_equal(lxp_arena_used(arena), SNAPSHOT_CHARGE);
 
@@ -3221,7 +3222,9 @@ static void test_signal_snapshot_fork_abort(void **state)
 {
 	(void)state;
 	lxp_proc_t *parent = signal_parent();
-	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGCHLD);
+	parent->sighand->handler[LXP_SIGUSR1] = 0x301;
+	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGUSR1);
+	parent->sighand->info_restorer = 0x401;
 	struct fork_txn tx;
 	lxp_proc_child_discard(lxp_slot_proc(1));
 	assert_int_equal(lxp_fork_txn_prepare(&tx, 0, 1, LXP_CLONE_VM, 2), LXP_OK);
@@ -3230,6 +3233,7 @@ static void test_signal_snapshot_fork_abort(void **state)
 	assert_int_equal(lxp_fork_txn_publish(&tx), -LXP_ENOMEM);
 	assert_int_equal(g_mock.coord_map_region, 0);
 	assert_non_null(tx.child->sig_snapshots);
+	assert_int_equal(lxp_sig_restorer_get(tx.child, LXP_SIGUSR1), 0x401);
 	assert_ptr_not_equal(parent->sig_snapshots, tx.child->sig_snapshots);
 	g_mock.coord_map_region = -1;
 	lxp_fork_txn_abort(&tx);
@@ -3245,7 +3249,8 @@ static void test_signal_snapshot_vfork(void **state)
 		for (int exec = 0; exec <= 1; exec++) {
 			reset_state(NULL);
 			lxp_proc_t *parent = signal_parent();
-			parent->sighand->siginfo = lxp_sig_bit(LXP_SIGCHLD);
+			parent->sighand->handler[LXP_SIGUSR1] = 0x301;
+			parent->sighand->siginfo = lxp_sig_bit(LXP_SIGUSR1);
 			if (shared)
 				assert_non_null(
 					signal_clone(0, 2, LXP_CLONE_SIGHAND)->sig_snapshots);
@@ -3273,7 +3278,8 @@ static void test_signal_snapshot_vfork_retry(void **state)
 {
 	(void)state;
 	lxp_proc_t *parent = signal_parent();
-	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGCHLD);
+	parent->sighand->handler[LXP_SIGUSR1] = 0x301;
+	parent->sighand->siginfo = lxp_sig_bit(LXP_SIGUSR1);
 	vfork_child(0, 1, 2);
 	lxp_proc_t *child = lxp_slot_proc(1);
 	uint8_t *kept = child->sig_snapshots;
@@ -3303,7 +3309,13 @@ static void test_signal_snapshot_vfork_retry(void **state)
 	lxp_primary_slot_clear(1);
 	(void)lxp_handle_exit(1);
 	exit_slot_127(3);
-	exit_slot_127(2);
+	/* The surviving peer must not write through its rewound reservation. */
+	struct lxp_frame frame = {0};
+	lxp_deliver_signal(&frame, peer, LXP_SIGUSR1, 0);
+	assert_int_equal(peer->exit_signal, LXP_SIGSEGV);
+	assert_int_equal(peer->exit_reason, LXP_EXIT_REASON_MEMORY_FAULT);
+	lxp_primary_slot_clear(2);
+	(void)lxp_handle_exit(2);
 	assert_int_equal(lxp_arena_used(parent->mm->arena), 2 * SNAPSHOT_CHARGE);
 }
 

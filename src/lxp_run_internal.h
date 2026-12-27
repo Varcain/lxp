@@ -69,6 +69,8 @@ int lxp_resolve_handler(const lxp_proc_t *proc, int sig, uintptr_t *entry, uint3
 struct sig_save_s *lxp_sig_save_push(lxp_proc_t *proc, int sig, uint32_t sp);
 enum lxp_signal_action lxp_signal_prepare(lxp_proc_t *proc, int sig, uint32_t sp,
 					  struct lxp_signal_delivery *delivery);
+int lxp_sig_snapshot(lxp_proc_t *proc, int sig, const struct sig_save_s *sv,
+		     const uint32_t r4_11[8], uint32_t *r1, uint32_t *r2);
 void lxp_deliver_signal(struct lxp_frame *f, lxp_proc_t *proc, int sig, long ret);
 /* 1 if the default stop @p sig is dropped: @p proc's group is orphaned (lxp_signal_route.c). */
 int lxp_stop_discarded(const lxp_proc_t *proc, int sig);

@@ -175,6 +175,10 @@ void lxp_deliver_signal_parked(int slot, lxp_proc_t *proc, int sig, long ret)
 #if LXP_ENABLE_FPU_CONTEXT
 	sv->fp = resume->fp;
 #endif
+	if (lxp_sig_snapshot(proc, sig, sv, resume->r4_11, &resume->r1, &resume->r2) != 0) {
+		lxp_primary_slot_mark(slot);
+		return;
+	}
 	/* Reuse the slot ctx as the handler-entry frame; sp + r4-r11 stay = the thread's, except r9
 	 * (the handler's own GOT for FDPIC: lxp_resolve_handler derefs the {entry,GOT} funcdescs,
 	 * and the restart handler lives in libpthread, a different module than the interrupted

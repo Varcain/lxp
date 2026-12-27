@@ -294,6 +294,7 @@
 /* struct sigaction sa_flags kept by rt_sigaction */
 #define LXP_SA_NOCLDSTOP 0x00000001u
 #define LXP_SA_NOCLDWAIT 0x00000002u
+#define LXP_SA_SIGINFO 0x00000004u
 #define LXP_SA_RESTORER 0x04000000u
 #define LXP_SA_RESTART 0x10000000u
 #define LXP_SIGINT 2

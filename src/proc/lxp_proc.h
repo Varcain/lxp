@@ -141,10 +141,11 @@ typedef struct lxp_sighand {
 	uint8_t nocldstop;
 	uintptr_t handler[LXP_NSIG];
 	uint64_t mask[LXP_NSIG]; /**< Additional signals blocked during each handler. */
-	uintptr_t restorer;
+	/* uClibc uses one trampoline per handler ABI. */
+	uintptr_t restorer, info_restorer;
 	/** Signals whose handler has SA_RESTART, as lxp_sig_bit() masks. */
 	uint64_t restart;
-	uint64_t siginfo; /**< Caught signals requiring a guest siginfo and context. */
+	uint64_t siginfo; /**< Signals with SA_SIGINFO, including default and ignored actions. */
 } lxp_sighand_t;
 
 /** Refcounted NOMMU address-space state. CLONE_VM shares this object; a
@@ -359,10 +360,6 @@ typedef struct lxp_proc {
 	uint8_t continued; /**< Continued since the last stop; wait4(WCONTINUED) not yet told. */
 	uint8_t resume_pending; /**< SIGCONT discarded while stopped; still resume. */
 	long stop_r0;	   /**< LXP_STOP_READY: result restored when SIGCONT resumes. */
-	/* Signal disposition: per-signal handler address (or SIG_DFL/SIG_IGN). The
-	 * sa_restorer the engine returns to after a handler is ONE value per proc, not one
-	 * per signal — uClibc-ng installs the same __restore_rt trampoline for every signal
-	 * — which saves ~3K of .bss across the slot table. */
 	lxp_sighand_t *sighand; /**< Refcounted signal dispositions. */
 	/* Blocked-signal mask (rt_sigprocmask): signals 1..64 map to bits 0..63. A pending
 	 * signal whose bit is set is deferred at delivery until unblocked; a handler blocks
@@ -441,9 +438,16 @@ static inline uintptr_t lxp_sig_handler_get(const lxp_proc_t *proc, int sig)
 								     : LXP_SIG_DFL;
 }
 
-static inline uintptr_t lxp_sig_restorer_get(const lxp_proc_t *proc)
+static inline int lxp_sig_has_info(const lxp_proc_t *proc, int sig)
 {
-	return (proc && proc->sighand) ? proc->sighand->restorer : 0;
+	return proc && proc->sighand && (proc->sighand->siginfo & lxp_sig_bit(sig)) != 0;
+}
+
+static inline uintptr_t lxp_sig_restorer_get(const lxp_proc_t *proc, int sig)
+{
+	if (!proc || !proc->sighand)
+		return 0;
+	return lxp_sig_has_info(proc, sig) ? proc->sighand->info_restorer : proc->sighand->restorer;
 }
 
 /** Whether the handler of @p sig has SA_RESTART. */

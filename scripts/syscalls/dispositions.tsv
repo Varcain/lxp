@@ -104,7 +104,7 @@ getrusage	implemented	SELF only (others EINVAL), 72-byte ARM time32 layout. User
 setitimer	implemented	ITIMER_REAL -> SIGALRM
 getrandom	implemented	host `random_fill`; bounded; fails closed when unavailable
 reboot	implemented	HALT/POWEROFF/RESTART latch the run
-rt_sigaction	implemented	records the per-signal disposition, sa_mask, SA_RESTART and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP
+rt_sigaction	implemented	records disposition, sa_mask, SA_RESTART, SA_SIGINFO and SIGCHLD SA_NOCLDWAIT and SA_NOCLDSTOP. SA_SIGINFO supplies sender or child details and an informational ARM context
 rt_sigprocmask	implemented	maintains the per-proc blocked mask; honored at delivery
 rt_sigsuspend	implemented	LinuxThreads suspend(): parks, returns -EINTR
 pause	implemented	parks until a signal runs a handler or terminates; returns -EINTR

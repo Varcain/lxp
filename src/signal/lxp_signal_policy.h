@@ -13,6 +13,8 @@
 
 #include "proc/lxp_proc.h"
 
+int lxp_signal_reserve_snapshots(lxp_proc_t *proc);
+
 struct lxp_signal_source {
 	int32_t pid;
 	int16_t code;

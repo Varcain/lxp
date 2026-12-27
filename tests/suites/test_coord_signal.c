@@ -2569,6 +2569,167 @@ static void test_armed_alarm_keeps_a_paused_run_busy(void **state)
 	assert_int_equal(scan.next_deadline_us, 10000000);
 }
 
+static long set_action(lxp_proc_t *p, int sig, uint32_t *act, uint32_t *old)
+{
+	return lxp_syscall(p, LXP_NR_rt_sigaction, sig, (uintptr_t)act, (uintptr_t)old, 8, 0, 0);
+}
+
+static void test_siginfo_actions(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = lxp_slot_proc(0);
+	uint32_t act[5] = {0x101, 0, 0x201};
+	p->mm->region_lo = (uintptr_t)act;
+	p->mm->region_hi = (uintptr_t)act + sizeof(act);
+	assert_int_equal(set_action(p, LXP_SIGINT, act, NULL), 0);
+	assert_int_equal(set_action(p, LXP_SIGUSR1, act, NULL), 0);
+	act[1] = LXP_SA_SIGINFO;
+	act[2] = 0;
+	for (uint32_t h = LXP_SIG_DFL; h <= LXP_SIG_IGN; h++) {
+		act[0] = h;
+		assert_int_equal(set_action(p, LXP_SIGUSR2, act, NULL), 0);
+		assert_int_equal(set_action(p, LXP_SIGUSR2, NULL, act), 0);
+		assert_int_equal(act[0], h);
+		assert_true(act[1] & LXP_SA_SIGINFO);
+		assert_null(p->sig_snapshots);
+	}
+	act[0] = 0x301;
+	act[2] = 0x401;
+	assert_int_equal(set_action(p, LXP_SIGINT, act, act + 1), -LXP_EFAULT);
+	assert_int_equal(set_action(p, LXP_SIGINT, act, act), -LXP_ENOMEM);
+	assert_int_equal(act[0], 0x301);
+	assert_int_equal(p->sighand->handler[LXP_SIGINT], 0x101);
+	assert_null(p->sig_snapshots);
+
+	_Alignas(16) uint8_t pool[LXP_SIG_SNAPSHOT_SIZE * LXP_SIGNAL_NEST_MAX + 64];
+	assert_int_equal(lxp_arena_init(p->mm->arena, pool, sizeof(pool)), LXP_OK);
+	p->mm->pool_lo = (uintptr_t)pool;
+	p->mm->pool_hi = (uintptr_t)pool + sizeof(pool);
+	assert_int_equal(set_action(p, LXP_SIGINT, act, act), 0);
+	assert_int_equal(act[0], 0x101);
+	assert_int_equal(act[2], 0x201);
+	assert_non_null(p->sig_snapshots);
+	act[0] = LXP_SIG_DFL;
+	act[2] = 0;
+	assert_int_equal(set_action(p, LXP_SIGUSR2, act, NULL), 0);
+	act[1] = LXP_SA_SIGINFO;
+	assert_int_equal(set_action(p, LXP_SIGUSR2, act, NULL), 0);
+	assert_int_equal(set_action(p, LXP_SIGUSR1, NULL, act), 0);
+	assert_int_equal(act[2], 0x201);
+	assert_false(act[1] & LXP_SA_SIGINFO);
+	struct lxp_frame f = {.r = {[1] = 11, [2] = 22, [13] = 4096}};
+	lxp_deliver_signal(&f, p, LXP_SIGUSR1, 0);
+	assert_int_equal(f.r[14], 0x201);
+	assert_int_equal(f.r[1], 11);
+	assert_int_equal(f.r[2], 22);
+	lxp_sig_restore(&f, p);
+
+	lxp_signal_latch_from(p, LXP_SIGINT,
+			      (struct lxp_signal_source){.pid = 72, .code = LXP_SI_TKILL});
+	assert_int_equal(lxp_pending_take(p), LXP_SIGINT);
+	lxp_deliver_signal(&f, p, LXP_SIGINT, -LXP_EINTR);
+	int32_t *info = (void *)p->sig_snapshots;
+	assert_int_equal(f.r[14], 0x401);
+	assert_int_equal(f.r[1], (uint32_t)(uintptr_t)info);
+	assert_int_equal(f.r[2], f.r[1] + 128);
+	assert_int_equal(info[2], LXP_SI_TKILL);
+	assert_int_equal(info[3], 72);
+	assert_int_equal(info[40], -LXP_EINTR);
+	assert_int_equal(set_action(p, LXP_SIGINT, act, act), 0);
+	assert_true(act[1] & LXP_SA_SIGINFO);
+	assert_int_equal(act[0], 0x301);
+	assert_int_equal(act[2], 0x401);
+	assert_false(lxp_sig_has_info(p, LXP_SIGINT));
+	lxp_sig_restore(&f, p);
+	assert_int_equal(f.r[1], 11);
+	assert_int_equal(f.r[2], 22);
+}
+
+static void test_siginfo_restart(void **state)
+{
+	(void)state;
+	make_valid_running_slot(0, 0);
+	lxp_proc_t *p = lxp_slot_proc(0);
+	_Alignas(8) uint32_t words[752 / 4];
+	memset(words, 0xff, sizeof(words));
+	p->sig_snapshots = (void *)words;
+	p->mm->region_lo = (uintptr_t)words;
+	p->mm->region_hi = (uintptr_t)words + sizeof(words);
+	p->sighand->handler[LXP_SIGCHLD] = 0x101;
+	p->sighand->siginfo = p->sighand->restart = lxp_sig_bit(LXP_SIGCHLD);
+	uint64_t saved = lxp_sig_bit(64) | lxp_sig_bit(LXP_SIGINT);
+	p->sigsuspend_saved_mask = saved;
+	p->sigsuspend_active = 1;
+	struct lxp_resume_ctx *r = &g_lxp_rt.slots[0].resume;
+	*r = (struct lxp_resume_ctx){
+		.r1 = 11, .r2 = 22, .r4_11 = {[5] = 99}, .sp = 4096, .pc = 0x203};
+	g_lxp_rt.slots[0].syscall_r0 = 42;
+	lxp_signal_latch_from(
+		p, LXP_SIGCHLD,
+		(struct lxp_signal_source){.pid = 47, .code = LXP_CLD_EXITED, .status = 123});
+	assert_int_equal(lxp_pending_take(p), LXP_SIGCHLD);
+	assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+	lxp_deliver_signal_parked(0, p, LXP_SIGCHLD, -LXP_ERESTARTSYS);
+	assert_int_equal(r->r1, (uint32_t)(uintptr_t)words);
+	assert_int_equal(r->r2, r->r1 + 128);
+	const uint32_t expected[752 / 4] = {LXP_SIGCHLD,
+					    0,
+					    LXP_CLD_EXITED,
+					    47,
+					    0,
+					    123,
+					    [35] = 2,
+					    [39] = (uint32_t)saved,
+					    42,
+					    11,
+					    22,
+					    [49] = 99,
+					    [53] = 4096,
+					    [55] = 0x200,
+					    1u << 24,
+					    [58] = (uint32_t)saved,
+					    saved >> 32};
+	assert_memory_equal(words, expected, sizeof(words));
+	memset(words, 0, sizeof(words));
+	struct lxp_frame f = {.r = {[13] = 4096}};
+	lxp_sig_restore(&f, p);
+	assert_int_equal(f.r[0], 42);
+	assert_int_equal(f.r[9], 99);
+	assert_int_equal(f.r[15], 0x200);
+	assert_int_equal(p->sig_blocked, saved);
+	assert_int_equal(g_lxp_sig_save[0].depth, 0);
+}
+
+static void test_siginfo_storage_fault(void **state)
+{
+	(void)state;
+	for (int parked = 0; parked <= 1; parked++) {
+		reset_state(NULL);
+		make_valid_running_slot(0, 0);
+		lxp_proc_t *p = lxp_slot_proc(0);
+		p->sighand->handler[LXP_SIGINT] = 0x101;
+		p->sighand->siginfo = lxp_sig_bit(LXP_SIGINT);
+		if (parked) {
+			assert_int_equal(lxp_coordinator_park_slot(0), LXP_OK);
+			lxp_deliver_signal_parked(0, p, LXP_SIGINT, 0);
+			assert_true(lxp_primary_slot_pending(0));
+			assert_int_equal(g_mock.resume_calls, 0);
+		} else {
+			_Alignas(8) uint8_t buffer[752] = {42};
+			p->sig_snapshots = buffer;
+			p->mm->region_lo = (uintptr_t)buffer;
+			p->mm->region_hi = (uintptr_t)buffer + sizeof(buffer) - 1;
+			struct lxp_frame f = {0};
+			lxp_deliver_signal(&f, p, LXP_SIGINT, 0);
+			assert_int_equal(buffer[0], 42);
+			assert_true(lxp_primary_slot_pending(0));
+		}
+		assert_int_equal(p->exit_signal, LXP_SIGSEGV);
+		assert_int_equal(p->exit_reason, LXP_EXIT_REASON_MEMORY_FAULT);
+	}
+}
+
 /* SIGKILL and SIGSTOP cannot be caught or ignored: rt_sigaction refuses a new action for
  * them without touching the table, but still reports their default one. */
 static void test_sigaction_refuses_sigkill_and_sigstop(void **state)
@@ -2687,6 +2848,9 @@ int test_coord_signal_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_kill_targets_process_group, reset_state),
 		cmocka_unit_test_setup(test_kill_group_includes_caller, reset_state),
+		cmocka_unit_test_setup(test_siginfo_actions, reset_state),
+		cmocka_unit_test_setup(test_siginfo_restart, reset_state),
+		cmocka_unit_test_setup(test_siginfo_storage_fault, reset_state),
 		cmocka_unit_test_setup(test_signal_sources, reset_state),
 		cmocka_unit_test_setup(test_tkill_targets_tid, reset_state),
 		cmocka_unit_test_setup(test_tkill_rejects_bad_tid, reset_state),

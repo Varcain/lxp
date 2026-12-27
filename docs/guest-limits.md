@@ -65,6 +65,27 @@ and restores it on signal return. The host saves up to
 `LXP_SIGNAL_NEST_MAX` contexts per thread (default two). Exceeding that
 depth terminates the guest with `SIGSEGV`.
 
+With `SA_SIGINFO`, a handler receives the signal number and pointers to
+an ARM `siginfo_t` and `ucontext_t` valid during that handler. Repeated
+signals coalesce and keep the first pending source. User signals report
+the sender's process ID and zero UID. Child events report the child ID,
+event code and status. LXP does not queue real-time signals or write
+signal information for `rt_sigtimedwait`.
+
+The context shows the saved mask, core registers and Cortex-M xPSR at
+the return or restart point. The floating-point extension area is zero.
+Edits to the snapshot have no effect on signal return, which uses the
+host's saved state. LXP keeps one restorer per handler style, as used
+by uClibc. Custom per-signal restorers within a style are unsupported.
+
+Installing a caught `SA_SIGINFO` action reserves 752 guest arena bytes
+per nesting level for each task sharing the dispositions. At the default
+depth this costs 1,520 bytes per task including the allocator header,
+plus up to 16 bytes of unused tail space. Installation or cloning can
+fail with `ENOMEM`. Each reservation lasts until exec or exit, even if
+the handler is removed. If a vfork restore invalidates a surviving
+task's reservation, delivery without a new reservation raises `SIGSEGV`.
+
 After a handler leaves via `longjmp`, LXP discards its saved context on
 signal delivery at or above the interrupted stack pointer, or on signal
 return above it. Avoid switching stacks or taking a nested signal during

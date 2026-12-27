@@ -168,6 +168,12 @@ int g_lxp_test_signal_calls;
 int g_lxp_test_signal_pgid;
 int g_lxp_test_signal_number;
 
+int lxp_signal_reserve_snapshots(lxp_proc_t *proc)
+{
+	(void)proc;
+	return -LXP_ENOMEM;
+}
+
 void lxp_signal_discard_group(lxp_proc_t *proc, int sig)
 {
 	lxp_signal_discard(proc, sig);
