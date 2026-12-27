@@ -88,7 +88,7 @@ static const uint8_t k_host[] = "overtos\n";		/* 8 bytes */
 static const uint8_t k_elf[] = {0x7f, 'E', 'L', 'F'};
 
 static const lxp_file_t k_rootfs[] = {
-	{"/", NULL, 0, LXP_S_IFDIR, 0, 0},
+	{"/", NULL, 0, LXP_S_IFDIR | 0755u, 0, 0},
 	{"/etc", NULL, 0, LXP_S_IFDIR, 0, 0},
 	{"/etc/motd", k_motd, sizeof(k_motd) - 1, 0, 0, 0},	/* rootfs idx 2 -> ino 3 */
 	{"/etc/hostname", k_host, sizeof(k_host) - 1, 0, 0, 0}, /* idx 3 -> ino 4 */

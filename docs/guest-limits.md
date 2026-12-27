@@ -83,8 +83,15 @@ interpreters and dynamic loaders must also be executable regular files
 on rootfs. Execute permission alone suffices, and even root needs at
 least one execute bit.
 
-These checks cover final objects only. They do not enforce directory
-traversal or name changes by identity and provide no cross-user isolation.
+Local path lookup requires search permission on each known directory
+before consuming a component, including `.` and `..`. Relative lookups
+start at the cwd or supplied directory descriptor. The same IDs apply
+through final symlink chains, including for `F_OK`. Other operations use
+effective IDs. `chdir` also requires search on its destination. Guest
+execution checks the parents of the saved image and interpreters too.
+Flat archive tables may omit directory entries. Leading symlinks remain
+unsupported. These checks do not enforce write permission for name
+changes or provide cross-user isolation.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports

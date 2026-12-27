@@ -33,8 +33,8 @@ int lxp_initial_resolve(const lxp_run_config_t *config, const char *path, int ar
 			out->argv[i] = argv[i];
 	} else {
 		char interpreter[LXP_PATH_MAX];
-		if (lxp_resolve_path_trusted(out->script.interpreter, interpreter,
-					 sizeof(interpreter)) != 0)
+		if (lxp_resolve_path_trusted(NULL, out->script.interpreter, interpreter,
+					     sizeof(interpreter)) != 0)
 			return -LXP_ENOEXEC;
 		image_index =
 			lxp_rootfs_resolve_index(config->rootfs, config->rootfs_count, interpreter);

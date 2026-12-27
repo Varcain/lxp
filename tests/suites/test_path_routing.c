@@ -197,6 +197,13 @@ static const uint8_t g_hosts[] = "127.0.0.1 localhost\n";
 
 static const lxp_file_t g_rootfs[] = {
 	ROOTFS_DIR("/"),
+	{.path = "/closed", .mode = LXP_S_IFDIR | 0010u, .gid = 42},
+	ROOTFS_LINK("/closed/x", "/etc/hosts"),
+	ROOTFS_LINK("/chain", "closed/x"),
+	ROOTFS_LINK("/escape", "closed/../etc/hosts"),
+	{.path = "/closed/pass", .mode = LXP_S_IFDIR | 0711u},
+	ROOTFS_LINK("/closed/pass/x", "file"),
+	ROOTFS_FILE("/closed/pass/file", g_hosts, LXP_S_IFREG | 0644u),
 	ROOTFS_DIR("/bin"),
 	ROOTFS_FILE("/bin/busybox", g_busybox, LXP_S_IFREG | 0755u),
 	ROOTFS_LINK("/bin/sh", "busybox"),
@@ -872,6 +879,69 @@ static long str(lxp_conf_t *fx, const char *text)
 	return (long)(uintptr_t)lxp_conf_str(fx, text);
 }
 
+static void test_directory_search(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	lxp_wnode_at(lxp_wfs_find("/tmp/wd"))->mode = LXP_S_IFDIR;
+	tmpfs_symlink(fx, "wd/../w", "/tmp/alias");
+	assert_int_equal(run_op(&g_proc, fx, OP_CHDIR, "/tmp/wd", NULL), 0);
+	g_proc.group->uid.effective = 1;
+	long buf = (long)(uintptr_t)lxp_conf_alloc(fx, 256);
+	assert_int_equal(call(&g_proc, LXP_NR_stat64, str(fx, "/closed"), buf, 0, 0), 0);
+	const char *paths[] = {"/closed/x",  "/closed/missing", "/closed/.", "/closed/../etc",
+			       "/tmp/alias", "/escape",		"/chain",    "../w"};
+	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+		assert_int_equal(call(&g_proc, LXP_NR_stat64, str(fx, paths[i]), buf, 0, 0),
+				 E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_CHDIR, "/closed", NULL), E(ACCES));
+	assert_string_equal(g_proc.fs_context->cwd, "/tmp/wd");
+	assert_int_equal(run_op(&g_proc, fx, OP_STATFS, "/chain", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_READLINK, "/closed/x", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_READLINK, "/chain", NULL), 8);
+	assert_int_equal(open_path(fx, "/chain", LXP_O_NOFOLLOW), E(LOOP));
+	assert_int_equal(open_path(fx, "/chain", 0), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/w", "/tmp/wd/new"), E(ACCES));
+	assert_true(lxp_wfs_find("/tmp/w") >= 0);
+	assert_int_equal(g_host_op[0], 0);
+	static const lxp_file_t restricted[] = {
+		{.path = "/", .mode = LXP_S_IFDIR | 0700u},
+		ROOTFS_DIR("/etc"),
+	};
+	lxp_proc_set_rootfs(&g_proc, restricted, 2);
+	assert_int_equal(open_path(fx, "/etc", 0), E(ACCES));
+	world_end(&g_proc);
+}
+
+static void test_search_base_and_ids(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long dir = open_path(fx, "/closed", 0);
+	assert_true(dir >= 0);
+	assert_int_equal(run_op(&g_proc, fx, OP_CHDIR, "/closed/pass", NULL), 0);
+	long alias = str(fx, "/chain");
+	lxp_thread_group_t *group = g_proc.group;
+	group->uid.real = 1;
+	assert_int_equal(call(&g_proc, LXP_NR_access, alias, 0, 0, 0), E(ACCES));
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, dir, alias, 0, LXP_AT_EACCESS), 0);
+	group->uid.real = 0;
+	group->uid.effective = 1;
+	assert_int_equal(call(&g_proc, LXP_NR_access, alias, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_faccessat2, dir, alias, 0, LXP_AT_EACCESS), E(ACCES));
+	assert_int_equal(call(&g_proc, LXP_NR_openat, dir, str(fx, "../etc/hosts"), 0, 0),
+			 E(ACCES));
+	assert_true(call(&g_proc, LXP_NR_openat, dir, str(fx, "/etc/hosts"), 0, 0) >= 0);
+	assert_true(open_path(fx, "x", 0) >= 0);
+	group->groups[0] = 42;
+	group->ngroups = 1;
+	assert_int_equal(run_op(&g_proc, fx, OP_CHDIR, "/closed", NULL), 0);
+	assert_true(open_path(fx, "x", 0) >= 0);
+	world_end(&g_proc);
+}
+
 static void test_access_ids(void **state)
 {
 	(void)state;
@@ -1090,6 +1160,8 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_chdir_follows_symlinks),
 		cmocka_unit_test(test_tmpfs_symlinks_are_followed),
 		cmocka_unit_test(test_exec_from_tmpfs),
+		cmocka_unit_test(test_directory_search),
+		cmocka_unit_test(test_search_base_and_ids),
 		cmocka_unit_test(test_access_ids),
 		cmocka_unit_test(test_access_flags),
 		cmocka_unit_test(test_directory_only_open),

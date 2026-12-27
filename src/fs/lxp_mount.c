@@ -75,22 +75,22 @@ const lxp_mount_ops_t *lxp_mount_of(const lxp_proc_t *p, const char *path)
 	}
 }
 
-long lxp_mount_follow(lxp_proc_t *p, char *abspath)
+long lxp_mount_follow(lxp_proc_t *p, char *abspath, int effective)
 {
 	for (int hop = 0;; hop++) {
 		char target[LXP_PATH_MAX];
 		long n = lxp_mount_of(p, abspath) == &lxp_overlay_mount_ops
-				 ? lxp_overlay_foreign_link(p, abspath, target, sizeof(target))
+				 ? lxp_overlay_foreign_link(p, abspath, target, sizeof(target),
+							    effective)
 				 : 0;
-		if (n == 0)
-			return 0;
+		if (n <= 0)
+			return n;
 		if (hop == LXP_SYMLOOP_MAX)
 			return -LXP_ELOOP;
-		char next[LXP_PATH_MAX];
-		long rc = lxp_path_link_target(abspath, target, (size_t)n, next, sizeof(next));
+		long rc = lxp_path_link_target(&(struct lxp_walk){p, effective, 0}, abspath, target,
+					       (size_t)n, abspath, LXP_PATH_MAX);
 		if (rc < 0)
 			return rc;
-		memcpy(abspath, next, strlen(next) + 1);
 	}
 }
 

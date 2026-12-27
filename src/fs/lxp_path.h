@@ -15,42 +15,48 @@
 
 #include "proc/lxp_proc.h"
 
+struct lxp_walk {
+	const lxp_proc_t *proc; /* NULL at host launch */
+	int effective;
+	int archive; /* rootfs-only lookup */
+};
+
 /* Resolve user path `in` against p->fs_context->cwd into out[outlen] as a normalized absolute
- * path. Returns 0, or a negative errno (-EFAULT / -ENAMETOOLONG).
+ * path. Returns 0, or a negative errno (-EFAULT / -ENAMETOOLONG / -EACCES).
  *
  * `in` MUST be a guest pointer: this rejects anything not wholly inside the
  * program's memory, which is what guards every path syscall. Do not hand it a
  * string the kernel owns — see lxp_resolve_path_trusted(). */
-long lxp_resolve_path(const lxp_proc_t *p, const char *in, char *out, size_t outlen);
+long lxp_resolve_path(lxp_proc_t *p, const char *in, char *out, size_t outlen);
 
 /* lxp_resolve_path() for the *at() calls: a relative `in` resolves against the directory
  * open on @p dirfd (LXP_AT_FDCWD: the cwd). -EBADF, -ENOTDIR, or -EOPNOTSUPP for a
  * directory whose kind cannot name it (hostfs, netfs). */
-long lxp_resolve_path_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen);
+long lxp_resolve_path_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen,
+			 int effective);
 
 /* Normalize an ABSOLUTE path the kernel itself owns — one copied out of a file's
  * bytes rather than handed over by the guest, so there is no user pointer to
  * validate and lxp_resolve_path()'s -EFAULT guard would reject it outright.
  *
- * Only for kernel-owned input. Requires `in` to be absolute: the sole caller is
- * the #! interpreter, and Linux does not PATH-search one either. Returns 0, or a
- * negative errno (-EINVAL if relative, -ENAMETOOLONG). */
-long lxp_resolve_path_trusted(const char *in, char *out, size_t outlen);
+ * Use NULL for pre-process launch. Relative input gives -EINVAL. */
+long lxp_resolve_path_trusted(const lxp_proc_t *p, const char *in, char *out, size_t outlen);
 
 /* Look `abspath` up in p's read-only rootfs; returns the file index, or -1. */
 int lxp_fs_lookup(const lxp_proc_t *p, const char *abspath);
 
-/* Follow symlinks from rootfs index `idx` to the final target index, or -1. */
-int lxp_fs_follow(const lxp_proc_t *p, int idx);
+/* Follow symlinks from rootfs index `idx` to the final target index, -ENOENT or -EACCES. */
+int lxp_fs_follow(const lxp_proc_t *p, int idx, int effective);
+int lxp_fs_interpreter(const lxp_proc_t *p, const char *path, int script);
 
 /** How many symlinks a lookup follows before it gives up (ELOOP). */
 #define LXP_SYMLOOP_MAX 8
 
 /** The normalized absolute path that the symlink at @p link leads to, @p target being its
  *  @p len target bytes (not NUL-terminated); a relative target resolves against the link's
- *  directory. Written to out[outlen]: 0, or -ENAMETOOLONG. */
-long lxp_path_link_target(const char *link, const char *target, size_t len, char *out,
-			  size_t outlen);
+ *  directory. Written to out[outlen]: 0, -EACCES or -ENAMETOOLONG. */
+long lxp_path_link_target(const struct lxp_walk *walk, const char *link, const char *target,
+			  size_t len, char *out, size_t outlen);
 
 /* Resolve a trusted absolute rootfs path to its final non-symlink index. */
 int lxp_rootfs_resolve_index(const lxp_file_t *fs, int count, const char *abspath);

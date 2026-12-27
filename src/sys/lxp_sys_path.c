@@ -43,7 +43,7 @@ static long sys_openat(lxp_proc_t *p, int dirfd, const char *path, int flags, ui
 	if (!path)
 		return -LXP_EFAULT;
 	char abspath[LXP_PATH_MAX];
-	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath));
+	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath), 1);
 	if (rr < 0)
 		return rr;
 	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
@@ -53,7 +53,7 @@ static long sys_openat(lxp_proc_t *p, int dirfd, const char *path, int flags, ui
 		    (st.mode & LXP_S_IFMT) == LXP_S_IFLNK)
 			return -LXP_ELOOP;
 	} else {
-		rr = lxp_mount_follow(p, abspath);
+		rr = lxp_mount_follow(p, abspath, 1);
 		if (rr < 0)
 			return rr;
 		m = lxp_mount_of(p, abspath);
@@ -131,7 +131,9 @@ static int mount_target_is_dir(lxp_proc_t *p, const char *target)
 	int wi = lxp_wfs_find(target);
 	if (wi >= 0)
 		return (lxp_wnode_at(wi)->mode & LXP_S_IFMT) == LXP_S_IFDIR;
-	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, target));
+	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, target), 1);
+	if (fi == -LXP_EACCES)
+		return fi;
 	return fi >= 0 && (lxp_file_mode(&p->fs[fi]) & LXP_S_IFMT) == LXP_S_IFDIR;
 }
 #endif
@@ -181,8 +183,11 @@ static long sys_mount(lxp_proc_t *p, const char *source, const char *target,
 		return -LXP_EINVAL;
 	if (lxp_mount_occupied(target_path))
 		return -LXP_EBUSY; /* /proc, /dev and the netfs mount cannot be covered */
-	if (strcmp(target_path, "/") == 0 || !mount_target_is_dir(p, target_path))
+	if (strcmp(target_path, "/") == 0)
 		return -LXP_ENOTDIR;
+	rc = mount_target_is_dir(p, target_path);
+	if (rc <= 0)
+		return rc < 0 ? rc : -LXP_ENOTDIR;
 	char source_path[LXP_PATH_MAX];
 	rc = lxp_resolve_path(p, source, source_path, sizeof(source_path));
 	if (rc < 0)
@@ -258,9 +263,9 @@ static long sys_stat_path(lxp_proc_t *p, int dirfd, const char *path, int follow
 	if (!lxp_guest_access_ok(p, statbuf, sizeof(struct lxp_kstat64), 1))
 		return -LXP_EFAULT; /* path is validated by lxp_resolve_path below */
 	char abspath[LXP_PATH_MAX];
-	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath));
+	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath), 1);
 	if (rr == 0 && follow)
-		rr = lxp_mount_follow(p, abspath);
+		rr = lxp_mount_follow(p, abspath, 1);
 	if (rr < 0)
 		return rr;
 	return path_stat(p, abspath, follow, (uintptr_t)statbuf, 0);
@@ -297,7 +302,7 @@ static long resolve_in_mount(lxp_proc_t *p, int dirfd, const char *path, char *a
 {
 	if (!path)
 		return -LXP_EFAULT;
-	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, LXP_PATH_MAX);
+	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, LXP_PATH_MAX, 1);
 	if (rr < 0)
 		return rr;
 	*mount = lxp_mount_of(p, abspath);
@@ -340,15 +345,16 @@ static long sys_access(lxp_proc_t *p, int dirfd, const char *path, int mode, int
 		return -LXP_EFAULT;
 	if (!first)
 		return -LXP_ENOENT;
+	int effective = flags & LXP_AT_EACCESS;
 	char abspath[LXP_PATH_MAX];
-	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath));
+	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath), effective);
 	if (rr == 0)
-		rr = lxp_mount_follow(p, abspath);
+		rr = lxp_mount_follow(p, abspath, effective);
 	if (rr < 0)
 		return rr;
 	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
 	if (m == &lxp_overlay_mount_ops)
-		return lxp_overlay_access(p, abspath, mode, flags & LXP_AT_EACCESS);
+		return lxp_overlay_access(p, abspath, mode, effective);
 	if (m->access)
 		return m->access(p, abspath, mode);
 	struct lxp_stat st;
@@ -530,9 +536,9 @@ static long sys_statx(lxp_proc_t *p, int dirfd, const char *path, int flags, voi
 	if (plen > 0 && !(flags & LXP_AT_EMPTY_PATH)) {
 		char abspath[LXP_PATH_MAX];
 		int follow = !(flags & LXP_AT_SYMLINK_NOFOLLOW);
-		long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath));
+		long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath), 1);
 		if (rr == 0 && follow)
-			rr = lxp_mount_follow(p, abspath);
+			rr = lxp_mount_follow(p, abspath, 1);
 		if (rr < 0)
 			return rr;
 		return path_stat(p, abspath, follow, (uintptr_t)buf, 1);
@@ -770,7 +776,7 @@ long lxp_sys_chdir(lxp_proc_t *proc, const long a[6])
 	const lxp_mount_ops_t *m;
 	long rr = resolve_in_mount(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], abspath, &m);
 	if (rr == 0)
-		rr = lxp_mount_follow(proc, abspath);
+		rr = lxp_mount_follow(proc, abspath, 1);
 	if (rr < 0)
 		return rr;
 	m = lxp_mount_of(proc, abspath);

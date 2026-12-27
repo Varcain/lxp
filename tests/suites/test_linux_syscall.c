@@ -2012,7 +2012,7 @@ static void test_lnx_exec_checks_interpreter(void **state)
 		{"/bin/stat", stat, sizeof(stat), LXP_S_IFREG | 0755u, 0, 0},
 		{"/lib/ld-real.so", ld, sizeof(ld), LXP_S_IFREG | 0755u, 0, 0},
 		{"/lib/ld-bad.so", k_elf, sizeof(k_elf), LXP_S_IFREG | 0755u, 0, 0},
-		{.path = "/lib", .mode = LXP_S_IFDIR},
+		{.path = "/lib", .mode = LXP_S_IFDIR | 0755u},
 		{.path = "/lib/ld-x.so", .mode = LXP_S_IFDIR},
 		{.path = "/lib/unused", .data = to_bad, .size = 9, .mode = LXP_S_IFLNK},
 		{.path = "/lib/unused", .data = to_real, .size = 10, .mode = LXP_S_IFLNK},
@@ -2104,6 +2104,29 @@ static void test_lnx_exec_checks_interpreter(void **state)
 		target->uid = 0;
 		target->mode = LXP_S_IFREG | 0755u;
 	}
+
+	/* Search applies to the saved image, the script interpreter and the loader. */
+	fs[8].path = "/lib/ld-x.so";
+	fs[5].mode = LXP_S_IFDIR;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_EACCES);
+	fs[5].path = "/hidden";
+	static const uint8_t indirect[] = "/hidden/../lib/ld-real.so";
+	fs[8].data = indirect;
+	fs[8].size = sizeof(indirect) - 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, dyn_path, vec, 0, 0, 0, 0), -LXP_EACCES);
+	fs[8].data = to_real;
+	fs[8].size = sizeof(to_real) - 1;
+	fs[5].path = "/bin";
+	fs[11].path = "/script";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, self, vec, 0, 0, 0, 0), -LXP_EACCES);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_execve, (long)(uintptr_t) "/script", vec, 0, 0, 0,
+				     0),
+			 -LXP_EACCES);
+	assert_int_equal(p.intent.kind, LXP_INTENT_NONE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fcntl64, pfd[1], LXP_F_GETFD, 0, 0, 0, 0),
+			 LXP_FD_CLOEXEC);
+	fs[5].path = "/lib";
+	fs[5].mode = LXP_S_IFDIR | 0755u;
 
 	/* A supplementary group grants execute-only access to the default loader. */
 	fs[8].path = "/lib/ld-uClibc.so.0";

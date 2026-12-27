@@ -72,9 +72,9 @@ const lxp_mount_ops_t *lxp_mount_of(const lxp_proc_t *p, const char *path);
 
 /** Follow @p abspath (LXP_PATH_MAX bytes) through the symlinks the root overlay cannot
  *  follow itself, rewriting it to where they lead: 0, -ELOOP after LXP_SYMLOOP_MAX links,
- *  or -ENAMETOOLONG. Links that stay in the rootfs are left to the overlay, which follows
+ *  -EACCES or -ENAMETOOLONG. Links that stay in the rootfs are left to the overlay, which follows
  *  them while keeping the name the caller used. */
-long lxp_mount_follow(lxp_proc_t *p, char *abspath);
+long lxp_mount_follow(lxp_proc_t *p, char *abspath, int effective);
 
 /** Check requested rwx bits against effective IDs, or real IDs when effective is zero. */
 int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint32_t gid,
@@ -86,8 +86,9 @@ int lxp_rootfs_executable(const lxp_proc_t *p, const lxp_file_t *file);
 
 /** The target of the symlink at @p path when the overlay cannot follow it itself (a tmpfs
  *  link, or a rootfs link leading out of the rootfs), written to @p out without a NUL:
- *  its length, or 0 for any other name. (src/fs/lxp_overlay.c) */
-long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t cap);
+ *  its length, -EACCES, or 0 for any other name. (src/fs/lxp_overlay.c) */
+long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t cap,
+			      int effective);
 
 /** Whether @p path is at or below a mountpoint that mount(2) cannot cover: /proc, /dev
  * and the netfs mount. The root and the hostfs point (which mount(2) moves) are free. */

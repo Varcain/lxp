@@ -6,11 +6,13 @@
  *
  * Path resolution: normalize "." / ".." / duplicate slashes, resolve a user path
  * against the process cwd to an absolute path, and look a path up in the read-only
- * cpio rootfs. Pure string + rootfs-table work — the dispatcher calls lxp_resolve_path()
+ * cpio rootfs. The dispatcher calls lxp_resolve_path()
  * and lxp_fs_lookup() (see fs/lxp_path.h).
  */
 #include "fs/lxp_path.h"
 
+#include "fs/lxp_mount.h"
+#include "fs/lxp_tmpfs.h"
 #include "fs/lxp_vfs.h"
 #include "lxp_internal.h" /* lxp_guest_strnlen, lxp_file_mode */
 #include "lxp_linux_uapi.h"
@@ -18,11 +20,36 @@
 
 #include <string.h>
 
-/*
- * Collapse ".", "..", and duplicate/trailing slashes in absolute path `in` into
- * out[outlen]. Returns 0, or -ENAMETOOLONG on overflow.
- */
-static long normalize_abs(const char *in, char *out, size_t outlen)
+/* Flat rootfs tables may omit directory entries. Check known directories only,
+ * without following a leading link or asking an asynchronous provider for stat. */
+static int searchable(const struct lxp_walk *walk, const char *path)
+{
+	const lxp_proc_t *p = walk->proc;
+	int effective = walk->effective;
+	if (!p || !(effective ? p->group->uid.effective : p->group->uid.real))
+		return 1;
+	if (!walk->archive) {
+		if (lxp_mount_of(p, path) != &lxp_overlay_mount_ops)
+			return 1;
+		int wi = lxp_wfs_find(path);
+		if (wi >= 0) {
+			const lxp_wnode_t *n = lxp_wnode_at(wi);
+			return (n->mode & LXP_S_IFMT) != LXP_S_IFDIR ||
+			       lxp_overlay_permitted(p, n->mode, n->uid, n->gid, 1, effective);
+		}
+	}
+	int fi = lxp_fs_lookup(p, path);
+	if (fi < 0)
+		return 1;
+	const lxp_file_t *f = &p->fs[fi];
+	uint32_t mode = lxp_file_mode(f);
+	return (mode & LXP_S_IFMT) != LXP_S_IFDIR ||
+	       lxp_overlay_permitted(p, mode, f->uid, f->gid, 1, effective);
+}
+
+/* The prefix before start is an already held cwd, dirfd or link directory. */
+static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t start, char *out,
+			  size_t outlen)
 {
 	size_t ol = 0;
 	out[0] = '\0';
@@ -32,6 +59,8 @@ static long normalize_abs(const char *in, char *out, size_t outlen)
 			s++;
 		if (!*s)
 			break;
+		if ((size_t)(s - in) >= start && !searchable(walk, ol ? out : "/"))
+			return -LXP_EACCES;
 		const char *seg = s;
 		while (*s && *s != '/')
 			s++;
@@ -63,7 +92,8 @@ static long normalize_abs(const char *in, char *out, size_t outlen)
 
 /* Join a relative @p in onto the absolute @p base (an absolute @p in ignores it) and
  * normalize into out[outlen]. */
-static long resolve_from(const char *base, const char *in, char *out, size_t outlen)
+static long resolve_from(const struct lxp_walk *walk, const char *base, const char *in, char *out,
+			 size_t outlen)
 {
 	char joined[LXP_PATH_MAX];
 	size_t jl = 0;
@@ -75,44 +105,35 @@ static long resolve_from(const char *base, const char *in, char *out, size_t out
 		}
 		joined[jl++] = '/';
 	}
+	size_t start = jl;
 	for (const char *c = in; *c; c++) {
 		if (jl + 1 >= sizeof(joined))
 			return -LXP_ENAMETOOLONG;
 		joined[jl++] = *c;
 	}
 	joined[jl] = '\0';
-	return normalize_abs(joined, out, outlen);
+	return normalize_abs(walk, joined, start, out, outlen);
 }
 
-/*
- * Resolve `in` (absolute, or relative to the process cwd) into a normalized
- * absolute path in out[outlen]. Returns 0, or -ENAMETOOLONG on overflow.
- */
-long lxp_resolve_path(const lxp_proc_t *p, const char *in, char *out, size_t outlen)
+long lxp_resolve_path(lxp_proc_t *p, const char *in, char *out, size_t outlen)
 {
-	/* Every path syscall funnels through here, so one check guards them all: reject a
-	 * path pointer that isn't a NUL-terminated string wholly inside the program's memory
-	 * (-EFAULT) before any deref — else a bad `in` faults the kernel or walks a strlen
-	 * off the region. */
+	return lxp_resolve_path_at(p, LXP_AT_FDCWD, in, out, outlen, 1);
+}
+
+long lxp_resolve_path_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen,
+			 int effective)
+{
 	if (lxp_guest_strnlen(p, in, LXP_PATH_MAX) < 0)
 		return -LXP_EFAULT;
-	return resolve_from(p->fs_context->cwd, in, out, outlen);
+	struct lxp_walk walk = {p, effective, 0};
+	if (dirfd == LXP_AT_FDCWD || in[0] == '/')
+		return resolve_from(&walk, p->fs_context->cwd, in, out, outlen);
+	/* resolve_from copies the base before writing the normalized path. */
+	long rc = lxp_vfs_dir_path(p, dirfd, out, outlen);
+	return rc < 0 ? rc : resolve_from(&walk, out, in, out, outlen);
 }
 
-long lxp_resolve_path_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen)
-{
-	if (dirfd == LXP_AT_FDCWD)
-		return lxp_resolve_path(p, in, out, outlen);
-	if (lxp_guest_strnlen(p, in, LXP_PATH_MAX) < 0)
-		return -LXP_EFAULT;
-	if (in[0] == '/') /* an absolute path ignores dirfd */
-		return resolve_from("/", in, out, outlen);
-	char base[LXP_PATH_MAX];
-	long rc = lxp_vfs_dir_path(p, dirfd, base, sizeof(base));
-	return rc < 0 ? rc : resolve_from(base, in, out, outlen);
-}
-
-long lxp_resolve_path_trusted(const char *in, char *out, size_t outlen)
+long lxp_resolve_path_trusted(const lxp_proc_t *p, const char *in, char *out, size_t outlen)
 {
 	/* No lxp_guest_strnlen() here, and that is the point: `in` is a string the kernel
 	 * copied out of a file's own bytes, so it does not live in the guest's
@@ -121,7 +142,7 @@ long lxp_resolve_path_trusted(const char *in, char *out, size_t outlen)
 	 * unrunnable on target. There is no pointer to validate here, only content. */
 	if (!in || in[0] != '/')
 		return -LXP_EINVAL;
-	return normalize_abs(in, out, outlen);
+	return normalize_abs(&(struct lxp_walk){p, 1, 1}, in, 0, out, outlen);
 }
 
 /* Find the rootfs index for an absolute path in (fs,count), or -1. */
@@ -133,8 +154,8 @@ static int fsx_lookup(const lxp_file_t *fs, int count, const char *abspath)
 	return -1;
 }
 
-long lxp_path_link_target(const char *link, const char *target, size_t len, char *out,
-			  size_t outlen)
+long lxp_path_link_target(const struct lxp_walk *walk, const char *link, const char *target,
+			  size_t len, char *out, size_t outlen)
 {
 	char raw[LXP_PATH_MAX];
 	size_t rl = 0;
@@ -149,15 +170,16 @@ long lxp_path_link_target(const char *link, const char *target, size_t len, char
 		return -LXP_ENAMETOOLONG;
 	memcpy(raw + rl, target, len);
 	raw[rl + len] = '\0';
-	return normalize_abs(raw, out, outlen);
+	return normalize_abs(walk, raw, rl, out, outlen);
 }
 
 /*
  * Follow symlinks from rootfs index `idx` (up to LXP_SYMLOOP_MAX hops), each target
  * normalized against the link's own directory (so e.g. /sbin/init -> ../bin/busybox
- * resolves to /bin/busybox). Returns the final non-symlink index, or -1.
+ * resolves to /bin/busybox). Returns the final non-symlink index, -EACCES or -1.
  */
-static int fsx_follow(const lxp_file_t *fs, int count, int idx)
+static int fsx_follow(const struct lxp_walk *walk, const lxp_file_t *fs, int count, int idx,
+		      char *abs)
 {
 	for (int hop = 0; hop < LXP_SYMLOOP_MAX && idx >= 0; hop++) {
 		const lxp_file_t *lnk = &fs[idx];
@@ -167,9 +189,9 @@ static int fsx_follow(const lxp_file_t *fs, int count, int idx)
 		size_t tl = lnk->size;
 		if (!tgt || tl == 0)
 			return -1;
-		char abs[LXP_PATH_MAX];
-		if (lxp_path_link_target(lnk->path, tgt, tl, abs, sizeof(abs)) < 0)
-			return -1;
+		long rc = lxp_path_link_target(walk, lnk->path, tgt, tl, abs, LXP_PATH_MAX);
+		if (rc < 0)
+			return rc == -LXP_EACCES ? -LXP_EACCES : -1;
 		idx = fsx_lookup(fs, count, abs);
 	}
 	return idx;
@@ -181,9 +203,23 @@ int lxp_fs_lookup(const lxp_proc_t *p, const char *abspath)
 	return fsx_lookup(p->fs, p->fs_count, abspath);
 }
 
-int lxp_fs_follow(const lxp_proc_t *p, int idx)
+int lxp_fs_follow(const lxp_proc_t *p, int idx, int effective)
 {
-	return fsx_follow(p->fs, p->fs_count, idx);
+	char abs[LXP_PATH_MAX];
+	int fi = fsx_follow(&(struct lxp_walk){p, effective, 1}, p->fs, p->fs_count, idx, abs);
+	return fi == -1 ? -LXP_ENOENT : fi;
+}
+
+/* PT_INTERP must still match the raw name used when committing the image. */
+int lxp_fs_interpreter(const lxp_proc_t *p, const char *path, int script)
+{
+	char abs[LXP_PATH_MAX];
+	long rc = lxp_resolve_path_trusted(p, path, abs, sizeof(abs));
+	if (rc < 0)
+		return rc == -LXP_EACCES ? -LXP_EACCES : -LXP_ENOENT;
+	int idx = lxp_fs_lookup(p, script ? abs : path);
+	int fi = fsx_follow(&(struct lxp_walk){p, 1, 1}, p->fs, p->fs_count, idx, abs);
+	return fi == -1 ? -LXP_ENOENT : fi;
 }
 
 /*
@@ -208,7 +244,9 @@ int lxp_rootfs_resolve_index(const lxp_file_t *fs, int count, const char *abspat
 {
 	if (!fs || count < 0 || !abspath)
 		return -1;
-	return fsx_follow(fs, count, fsx_lookup(fs, count, abspath));
+	char abs[LXP_PATH_MAX];
+	return fsx_follow(&(struct lxp_walk){NULL, 1, 1}, fs, count, fsx_lookup(fs, count, abspath),
+			  abs);
 }
 
 size_t lxp_path_under(const char *path, const char *prefix)

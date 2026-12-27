@@ -166,9 +166,9 @@ long lxp_sys_exec_interp_check(const lxp_proc_t *p, const uint8_t *image, size_t
 		return -LXP_ENOEXEC;
 	if (!interp)
 		return 0;
-	int idx = lxp_fs_follow(p, lxp_fs_lookup(p, interp));
+	int idx = lxp_fs_interpreter(p, interp, 0);
 	if (idx < 0)
-		return -LXP_ENOENT;
+		return idx;
 	const lxp_file_t *ld = &p->fs[idx];
 	if ((lxp_file_mode(ld) & LXP_S_IFMT) == LXP_S_IFLNK) /* out of symlink hops */
 		return -LXP_ELOOP;
@@ -202,12 +202,13 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 	char execabs[LXP_PATH_MAX];
 	long rr = lxp_resolve_path(p, path, execabs, sizeof(execabs));
 	if (rr == 0)
-		rr = lxp_mount_follow(p, execabs);
+		rr = lxp_mount_follow(p, execabs, 1);
 	if (rr < 0)
 		return rr;
 	const uint8_t *image;
 	size_t image_size;
 	int idx;
+	const char *script_path = execabs;
 	uint8_t busybox_reexec = 0;
 	if (strcmp(execabs, "/proc/self/exe") == 0) {
 		/* BusyBox re-execs its own image via execv("/proc/self/exe", argv) on NOMMU
@@ -217,6 +218,10 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 		idx = p->exec_file_idx;
 		if (idx < 0 || idx >= p->fs_count)
 			return -LXP_ENOENT;
+		script_path = "/proc/self/exe";
+		rr = lxp_resolve_path_trusted(p, p->fs[idx].path, execabs, sizeof(execabs));
+		if (rr < 0)
+			return rr == -LXP_EACCES ? rr : -LXP_ENOENT;
 		if (!lxp_rootfs_executable(p, &p->fs[idx]))
 			return -LXP_EACCES;
 		image = p->fs[idx].data;
@@ -245,22 +250,14 @@ static long sys_execve(lxp_proc_t *p, const char *path, char *const argv[], char
 		return script_rc;
 	int argc = raw_argc;
 	if (script_rc == LXP_SCRIPT_PRESENT) {
-		char interpabs[LXP_PATH_MAX];
-		/* _trusted, not lxp_resolve_path(): interp was copied out of the script's
-		 * own bytes into this stack buffer, so it is not a guest pointer and
-		 * lxp_resolve_path()'s lxp_guest_strnlen guard rejects it -EFAULT. That made
-		 * every #! script unrunnable — BusyBox init's /etc/init.d/rcS included. */
-		if (lxp_resolve_path_trusted(script.interpreter, interpabs, sizeof(interpabs)) < 0)
-			return -LXP_ENOENT;
-		/* from the rootfs */
-		int interp_idx = lxp_fs_follow(p, lxp_fs_lookup(p, interpabs));
+		int interp_idx = lxp_fs_interpreter(p, script.interpreter, 1);
 		if (interp_idx < 0)
-			return -LXP_ENOENT;
+			return interp_idx;
 		if (!lxp_rootfs_executable(p, &p->fs[interp_idx]))
 			return -LXP_EACCES;
 		long ar = exec_rewrite_script_argv(cap, raw_argc, raw_argbytes, script.interpreter,
-						   script.argument, script.has_argument, execabs,
-						   &argc);
+						   script.argument, script.has_argument,
+						   script_path, &argc);
 		if (ar < 0)
 			return ar;
 		idx = interp_idx;

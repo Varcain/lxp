@@ -40,7 +40,7 @@ static long parent_check(lxp_proc_t *p, const char *path)
 			return rc; /* reached the root */
 		*slash = '\0';
 		strcpy(real, dir);
-		long fr = lxp_mount_follow(p, real);
+		long fr = lxp_mount_follow(p, real, 1);
 		if (fr < 0)
 			return fr;
 		const lxp_mount_ops_t *m = lxp_mount_of(p, real);
@@ -99,9 +99,9 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags, uint32_t cr
 	if (creating) {
 		int fi = lxp_fs_lookup(p, path);
 		if (fi >= 0) {
-			fi = lxp_fs_follow(p, fi);
+			fi = lxp_fs_follow(p, fi, 1);
 			if (fi < 0)
-				return -LXP_ENOENT;
+				return fi;
 			const lxp_file_t *f = &p->fs[fi];
 			uint32_t mode = lxp_file_mode(f);
 			if ((mode & LXP_S_IFMT) == LXP_S_IFLNK)
@@ -146,7 +146,8 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags, uint32_t cr
 	return fd;
 }
 
-static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp_stat *st)
+static long overlay_stat_ids(lxp_proc_t *p, const char *path, int follow, struct lxp_stat *st,
+			     int effective)
 {
 	int wi = lxp_wfs_find(path);
 	if (wi >= 0) {
@@ -155,7 +156,9 @@ static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp
 	}
 	int fi = lxp_fs_lookup(p, path);
 	if (fi >= 0 && follow)
-		fi = lxp_fs_follow(p, fi);
+		fi = lxp_fs_follow(p, fi, effective);
+	if (fi == -LXP_EACCES)
+		return fi;
 	if (fi >= 0) {
 		const lxp_file_t *f = &p->fs[fi];
 		lxp_stat_init(st, LXP_INO_ROOTFS + (uint32_t)fi, lxp_file_mode(f), f->size);
@@ -169,6 +172,11 @@ static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp
 		return 0;
 	}
 	return -LXP_ENOENT;
+}
+
+static long overlay_stat(lxp_proc_t *p, const char *path, int follow, struct lxp_stat *st)
+{
+	return overlay_stat_ids(p, path, follow, st, 1);
 }
 
 static long overlay_statfs(lxp_proc_t *p, const char *path, struct lxp_statfs64 *st)
@@ -340,7 +348,7 @@ static long overlay_readlink(lxp_proc_t *p, const char *path, char *out, size_t 
 	return (long)n;
 }
 
-long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t cap)
+long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t cap, int effective)
 {
 	int wi = lxp_wfs_find(path);
 	if (wi >= 0) {
@@ -348,9 +356,11 @@ long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t
 			return 0;
 	} else {
 		int fi = lxp_fs_lookup(p, path);
-		if (fi < 0 || (lxp_file_mode(&p->fs[fi]) & LXP_S_IFMT) != LXP_S_IFLNK ||
-		    lxp_fs_follow(p, fi) >= 0)
-			return 0; /* not a link, or one that stays in the rootfs */
+		if (fi < 0 || (lxp_file_mode(&p->fs[fi]) & LXP_S_IFMT) != LXP_S_IFLNK)
+			return 0;
+		fi = lxp_fs_follow(p, fi, effective);
+		if (fi != -LXP_ENOENT)
+			return fi < 0 ? fi : 0; /* stays in the rootfs or denied */
 	}
 	long n = overlay_readlink(p, path, out, cap);
 	return n > 0 ? n : 0;
@@ -360,7 +370,7 @@ long lxp_overlay_foreign_link(lxp_proc_t *p, const char *path, char *out, size_t
 long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective)
 {
 	struct lxp_stat st;
-	long rc = overlay_stat(p, path, 1, &st);
+	long rc = overlay_stat_ids(p, path, 1, &st, effective);
 	if (rc < 0)
 		return rc;
 	if ((st.mode & LXP_S_IFMT) == LXP_S_IFLNK)
@@ -381,9 +391,11 @@ static long overlay_chdir(lxp_proc_t *p, const char *path)
 		return rc;
 	if (!is_dir(st.mode))
 		return -LXP_ENOTDIR;
+	if (!lxp_overlay_permitted(p, st.mode, st.uid, st.gid, 1, 1))
+		return -LXP_EACCES;
 	const char *dir = path;
 	if (lxp_wfs_find(path) < 0) {
-		int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path));
+		int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path), 1);
 		if (fi >= 0)
 			dir = p->fs[fi].path;
 	}
@@ -416,9 +428,9 @@ static long overlay_exec(lxp_proc_t *p, const char *path, const uint8_t **data, 
 		return 0;
 	}
 	/* Follow symlinks, e.g. /bin/echo -> busybox (Buildroot installs applets as symlinks). */
-	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path));
+	int fi = lxp_fs_follow(p, lxp_fs_lookup(p, path), 1);
 	if (fi < 0)
-		return -LXP_ENOENT;
+		return fi;
 	if (!lxp_rootfs_executable(p, &p->fs[fi]))
 		return -LXP_EACCES;
 	*data = p->fs[fi].data;
