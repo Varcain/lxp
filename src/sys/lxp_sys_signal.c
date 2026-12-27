@@ -9,6 +9,8 @@
  */
 #include "sys/lxp_sys.h"
 #include "lxp_guest.h"
+#include "lxp_internal.h"
+#include "signal/lxp_signal_policy.h"
 #include "lxp_linux_uapi.h"
 
 long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
@@ -54,6 +56,8 @@ long lxp_sys_rt_sigaction(lxp_proc_t *proc, const long a[6])
 			proc->sighand->nocldwait = (act[1] & LXP_SA_NOCLDWAIT) != 0;
 			proc->sighand->nocldstop = (act[1] & LXP_SA_NOCLDSTOP) != 0;
 		}
+		if (lxp_sig_swallowed(proc, sig))
+			lxp_signal_discard_group(proc, sig);
 	}
 	return 0;
 }

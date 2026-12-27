@@ -2116,6 +2116,74 @@ static void stop_at_boundary(int slot)
 	(void)lxp_handle_primary_event(claimed.slot, claimed.type, &next_pid);
 }
 
+static void install_action(lxp_proc_t *proc, int sig, uint32_t handler)
+{
+	uint32_t *act = (uint32_t *)(uintptr_t)proc->mm->region_lo;
+	act[0] = handler;
+	act[1] = act[3] = act[4] = 0;
+	act[2] = 0x2001;
+	assert_int_equal(
+		lxp_syscall(proc, LXP_NR_rt_sigaction, sig, (long)(uintptr_t)act, 0, 8, 0, 0), 0);
+}
+
+static void test_ignore_pending_in_thread_group(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *leader = &g_lxp_rt.slots[0].proc;
+	lxp_proc_t *caller = &g_lxp_rt.slots[clone_thread_like(0, LXP_CLONE_THREAD, 11)].proc;
+	lxp_proc_t *other = &g_lxp_rt.slots[clone_thread_like(0, 0, 20)].proc;
+	assert_ptr_equal(other->sighand, caller->sighand);
+	install_action(caller, LXP_SIGWINCH, 0x1001);
+	uint64_t keep = lxp_sig_bit(64);
+	uint64_t pending = keep | lxp_sig_bit(LXP_SIGWINCH);
+	leader->sig_blocked = lxp_sig_bit(LXP_SIGWINCH);
+	leader->pending_sigs = caller->pending_sigs = other->pending_sigs = pending;
+	install_action(caller, LXP_SIGWINCH, LXP_SIG_DFL);
+	assert_int_equal(leader->pending_sigs, keep);
+	assert_int_equal(caller->pending_sigs, keep);
+	assert_int_equal(other->pending_sigs, pending);
+	lxp_signal_latch(leader, LXP_SIGWINCH);
+	assert_int_equal(lxp_syscall(caller, LXP_NR_rt_sigaction, LXP_SIGWINCH, 0,
+				     (long)caller->mm->region_lo, 8, 0, 0),
+			 0);
+	assert_int_equal(leader->pending_sigs, pending);
+	install_action(caller, LXP_SIGWINCH, LXP_SIG_DFL);
+	assert_int_equal(leader->pending_sigs, keep);
+}
+
+static void test_discarded_cont_resumes_without_handler(void **state)
+{
+	(void)state;
+	make_clone_parent(0, 0);
+	lxp_proc_t *caller = &g_lxp_rt.slots[0].proc;
+	int t = clone_thread_like(0, LXP_CLONE_THREAD, 11);
+	lxp_proc_t *peer = &g_lxp_rt.slots[t].proc;
+	stop_at_boundary(t);
+	g_mock.resume_calls = 0;
+	install_action(caller, LXP_SIGCONT, LXP_SIG_IGN);
+	(void)lxp_scan_blocked(1);
+	assert_true(peer->stopped);
+	lxp_signal_latch(peer, LXP_SIGCONT);
+	install_action(caller, LXP_SIGCONT, LXP_SIG_DFL);
+	install_action(caller, LXP_SIGCONT, 0x1001);
+	assert_true(lxp_scan_blocked(1).progress);
+	assert_false(peer->stopped);
+	assert_int_equal(g_mock.resume_calls, 1);
+	assert_int_equal(g_mock.resume_r0, peer->pid);
+	assert_int_equal(peer->pending_sigs, 0);
+
+	stop_at_boundary(t);
+	lxp_signal_latch(peer, LXP_SIGCONT);
+	install_action(caller, LXP_SIGCONT, LXP_SIG_IGN);
+	lxp_signal_latch(peer, LXP_SIGSTOP);
+	(void)lxp_scan_blocked(1);
+	assert_true(peer->stopped);
+	install_action(caller, LXP_SIGCONT, 0x1001);
+	scan_signal(peer, LXP_SIGCONT);
+	assert_int_equal(g_mock.resume_r0, LXP_SIGCONT);
+}
+
 /* A new stop replaces a continue the parent has not collected, on every path a stop
  * takes: in a parked wait (21), at a syscall boundary (22) and at a deferred
  * completion (23). */
@@ -3430,6 +3498,8 @@ int test_coord_fork_exec_run(void)
 		cmocka_unit_test_setup(test_wait_reports_continue_once, reset_state),
 		cmocka_unit_test_setup(test_continue_wakes_only_wcontinued_wait, reset_state),
 		cmocka_unit_test_setup(test_nocldstop_silences_stop_and_continue, reset_state),
+		cmocka_unit_test_setup(test_ignore_pending_in_thread_group, reset_state),
+		cmocka_unit_test_setup(test_discarded_cont_resumes_without_handler, reset_state),
 		cmocka_unit_test_setup(test_new_stop_drops_uncollected_continue, reset_state),
 		cmocka_unit_test_setup(test_corruption_kill_drops_stop_report, reset_state),
 		cmocka_unit_test_setup(test_full_queue_keeps_exit_of_stopped_child, reset_state),

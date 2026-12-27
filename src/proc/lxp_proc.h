@@ -336,6 +336,7 @@ typedef struct lxp_proc {
 	uint8_t stop_kind; /**< LXP_STOP_PARKED / LXP_STOP_READY. */
 	uint8_t stop_sig;  /**< The stop signal, for the WIFSTOPPED status word. */
 	uint8_t continued; /**< Continued since the last stop; wait4(WCONTINUED) not yet told. */
+	uint8_t resume_pending; /**< SIGCONT discarded while stopped; still resume. */
 	long stop_r0;	   /**< LXP_STOP_READY: result restored when SIGCONT resumes. */
 	/* Signal disposition: per-signal handler address (or SIG_DFL/SIG_IGN). The
 	 * sa_restorer the engine returns to after a handler is ONE value per proc, not one

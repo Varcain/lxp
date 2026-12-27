@@ -27,6 +27,7 @@ int lxp_sig_is_stop(int sig);
 /* Delivering @p sig would stop @p proc rather than run a handler or be ignored. */
 int lxp_sig_stops_proc(const lxp_proc_t *proc, int sig);
 
+void lxp_signal_discard(lxp_proc_t *proc, int sig);
 /* Mark @p sig pending on @p proc, keeping the last of SIGCONT and a stop signal. */
 void lxp_signal_latch(lxp_proc_t *proc, int sig);
 /* End @p proc by @p sig: ask for its exit and record status 128+sig with @p reason and,

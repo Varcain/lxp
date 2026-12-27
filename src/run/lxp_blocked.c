@@ -158,6 +158,7 @@ static int lxp_blocked_pending_fatal(const lxp_proc_t *proc)
 static void lxp_blocked_clear_stop(lxp_proc_t *proc)
 {
 	lxp_child_stop_cleared(proc);
+	proc->resume_pending = 0;
 	proc->stopped = 0;
 	proc->stop_kind = LXP_STOP_NONE;
 	proc->stop_sig = 0;
@@ -238,12 +239,12 @@ static int lxp_blocked_handle_stopped(int slot, lxp_proc_t *proc, struct lxp_blo
 		return 1;
 	}
 
-	if (proc->pending_sigs & lxp_sig_bit(LXP_SIGCONT)) {
+	int pending = (proc->pending_sigs & lxp_sig_bit(LXP_SIGCONT)) != 0;
+	if (pending || proc->resume_pending) {
 		int ready = proc->stop_kind == LXP_STOP_READY;
 		int typed_wait = proc->wait.kind != LXP_WAIT_NONE;
 		long stop_r0 = proc->stop_r0;
-		int caught = lxp_sig_handler_get(proc, LXP_SIGCONT) != LXP_SIG_DFL &&
-			     lxp_sig_handler_get(proc, LXP_SIGCONT) != LXP_SIG_IGN;
+		int caught = pending && !lxp_sig_swallowed(proc, LXP_SIGCONT);
 		int blocked = caught && lxp_sig_blocked(proc, LXP_SIGCONT);
 		int defer_stateful = caught && !blocked && typed_wait &&
 				     lxp_blocked_defer_stateful_signal(proc, LXP_SIGCONT);

@@ -32,6 +32,30 @@ int lxp_signal_send(const lxp_proc_t *skip, int pid, int pgid, int sig)
 	return recipients;
 }
 
+/* Another guest's kill in SVC can update even a parked task's pending mask. */
+static void discard_pending(lxp_proc_t *proc, int sig)
+{
+	lxp_critical_token_t token = g_lxp_os_ops->core.crit_enter();
+	lxp_signal_discard(proc, sig);
+	g_lxp_os_ops->core.crit_exit(token);
+}
+
+void lxp_signal_discard_group(lxp_proc_t *proc, int sig)
+{
+	if (!g_lxp_os_ops) {
+		lxp_signal_discard(proc, sig);
+		return;
+	}
+	discard_pending(proc, sig);
+	if (!proc->group)
+		return;
+	for (int s = 0; s < LXP_NSLOT; s++) {
+		lxp_proc_t *peer = &g_lxp_rt.slots[s].proc;
+		if (peer->alive && peer != proc && peer->group == proc->group)
+			discard_pending(peer, sig);
+	}
+}
+
 /* The process group of the live thread group @p tgid, or 0 if there is none. */
 static int tgid_pgid(int tgid)
 {

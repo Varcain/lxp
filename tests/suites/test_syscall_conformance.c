@@ -1734,6 +1734,38 @@ static void test_conf_identity(void **state)
 
 /* =============================== signals (dispatch-reachable) ========================= */
 
+static void test_conf_ignore_pending(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, NULL, 0);
+	uint32_t *act = lxp_conf_alloc(fx, 5 * sizeof(uint32_t));
+	long action = (long)(uintptr_t)act;
+	uint64_t *set = lxp_conf_alloc(fx, sizeof(*set));
+	*set = lxp_sig_bit(LXP_SIGUSR1);
+	p.sig_blocked = *set;
+	uint64_t other = lxp_sig_bit(64) | lxp_sig_bit(LXP_SIGTERM);
+	p.pending_sigs = other | *set;
+
+	act[0] = LXP_SIG_IGN;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, action, 1, 8, 0, 0), -LXP_EFAULT);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, 0, action, 8, 0, 0), 0);
+	assert_int_equal(act[0], LXP_SIG_DFL);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGTERM, action, 0, 8, 0, 0), 0);
+	act[0] = 0x1001;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, action, 0, 8, 0, 0), 0);
+	assert_int_equal(p.pending_sigs, other | *set);
+
+	act[0] = LXP_SIG_IGN;
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, LXP_SIGUSR1, action, 0, 8, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigtimedwait_time64, (long)(uintptr_t)set, 0, 0, 8, 0, 0),
+			 -LXP_EAGAIN);
+	assert_int_equal(p.sig_blocked, *set);
+	assert_int_equal(p.pending_sigs, other);
+	assert_int_equal(SC(&p, LXP_NR_rt_sigaction, 64, action, 0, 8, 0, 0), 0);
+	assert_int_equal(p.pending_sigs, lxp_sig_bit(LXP_SIGTERM));
+}
+
 static void test_conf_signal(void **state)
 {
 	(void)state;
@@ -2245,6 +2277,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_clock_getres),
 		cmocka_unit_test(test_conf_sched_priority_range),
 		cmocka_unit_test(test_conf_identity),
+		cmocka_unit_test(test_conf_ignore_pending),
 		cmocka_unit_test(test_conf_signal),
 		cmocka_unit_test(test_conf_variants),
 		cmocka_unit_test(test_conf_deliberate),

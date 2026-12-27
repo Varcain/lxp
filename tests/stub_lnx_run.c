@@ -13,6 +13,7 @@
  */
 #include "lxp_syscall.h"
 #include "lxp_internal.h"
+#include "signal/lxp_signal_policy.h"
 #include "lxp_provider.h"
 
 #include <stdint.h>
@@ -166,6 +167,12 @@ __attribute__((constructor)) static void publish_test_engine(void)
 int g_lxp_test_signal_calls;
 int g_lxp_test_signal_pgid;
 int g_lxp_test_signal_number;
+
+void lxp_signal_discard_group(lxp_proc_t *proc, int sig)
+{
+	lxp_signal_discard(proc, sig);
+}
+
 int lxp_signal_process_group(int pgid, int sig)
 {
 	g_lxp_test_signal_calls++;

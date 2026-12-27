@@ -78,6 +78,14 @@ int lxp_sig_stops_proc(const lxp_proc_t *proc, int sig)
 	return lxp_sig_handler_get(proc, sig) == LXP_SIG_DFL;
 }
 
+void lxp_signal_discard(lxp_proc_t *proc, int sig)
+{
+	uint64_t bit = lxp_sig_bit(sig);
+	if (sig == LXP_SIGCONT && proc->stopped && (proc->pending_sigs & bit))
+		proc->resume_pending = 1;
+	proc->pending_sigs &= ~bit;
+}
+
 /* Publish one pending signal while preserving the ordering rule that a bitset
  * cannot represent by itself. Generating SIGCONT discards pending job-control
  * stops; generating a stop signal discards pending SIGCONT. All signal producers
@@ -91,8 +99,10 @@ void lxp_signal_latch(lxp_proc_t *proc, int sig)
 				   lxp_sig_bit(LXP_SIGTTIN) | lxp_sig_bit(LXP_SIGTTOU);
 	if (sig == LXP_SIGCONT)
 		pending &= ~stop_mask;
-	else if (lxp_sig_is_stop(sig))
+	else if (lxp_sig_is_stop(sig)) {
 		pending &= ~lxp_sig_bit(LXP_SIGCONT);
+		proc->resume_pending = 0;
+	}
 	proc->pending_sigs = pending | lxp_sig_bit(sig);
 }
 
