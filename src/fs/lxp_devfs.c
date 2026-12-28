@@ -186,12 +186,14 @@ static long devfs_chown(lxp_proc_t *p, const char *path, uint32_t uid, uint32_t 
 	return terminal && !p->group->uid.effective ? 0 : -LXP_EPERM;
 }
 
-static long devfs_access(lxp_proc_t *p, const char *path, int mode)
+long lxp_devfs_access(lxp_proc_t *p, const char *path, int mode, int effective)
 {
 	struct lxp_stat st;
 	long rc = devfs_stat(p, path, 1, &st);
 	if (rc < 0)
 		return rc;
+	if ((st.mode & LXP_S_IFMT) == LXP_S_IFBLK && !lxp_proc_storage_root(p, effective))
+		return -LXP_EACCES;
 	return (mode & 1) ? -LXP_EACCES : 0; /* a device node is not executable */
 }
 
@@ -201,7 +203,6 @@ const lxp_mount_ops_t lxp_devfs_mount_ops = {
 	.open = devfs_open,
 	.chown = devfs_chown,
 	.stat = devfs_stat,
-	.access = devfs_access,
 	.magic = LXP_TMPFS_MAGIC, /* devtmpfs reports tmpfs */
 	.name_errno = LXP_EPERM,
 };

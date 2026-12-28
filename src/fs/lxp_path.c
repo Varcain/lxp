@@ -26,7 +26,7 @@ static int walk_permitted(const struct lxp_walk *walk, const char *path, int sea
 {
 	const lxp_proc_t *p = walk->proc;
 	int effective = walk->effective;
-	if (!p || (lxp_proc_is_root(p) && (effective || !p->group->uid.real)))
+	if (!p || lxp_proc_storage_root(p, effective))
 		return 1;
 	if (!p->group)
 		return 0;

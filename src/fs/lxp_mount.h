@@ -81,6 +81,7 @@ long lxp_mount_follow(lxp_proc_t *p, char *abspath, int effective);
 int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint32_t gid,
 			  uint32_t requested, int effective);
 int lxp_overlay_mutable_node(lxp_proc_t *p, const char *path, int follow);
+long lxp_devfs_access(lxp_proc_t *p, const char *path, int mode, int effective);
 long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective);
 int lxp_in_group(const lxp_thread_group_t *group, uint32_t gid, int effective);
 

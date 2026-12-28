@@ -1378,6 +1378,21 @@ static void test_dev_block_geometry_partitions_and_64bit_io(void **state)
 	lxp_providers_publish(saved_net, saved_display, saved_fs, &g_fake_block_ops);
 	lxp_dev_autoreg_block();
 
+	p.group->uid.effective = 1000;
+	long disk = (long)(uintptr_t) "/dev/mmcblk0";
+	long part = (long)(uintptr_t) "/dev/mmcblk0p1";
+	assert_int_equal(lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, disk, LXP_O_RDONLY, 0, 0, 0),
+			 -LXP_EACCES);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD, part, LXP_O_RDWR, 0, 0, 0),
+			 -LXP_EACCES);
+	assert_int_equal(g_block_read_open_calls, 0u);
+	assert_int_equal(g_block_write_opens, 0u);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+	long mock = dev_open(&p, LXP_O_RDWR);
+	assert_true(mock >= 3);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, mock, 0, 0, 0, 0, 0), 0);
+	p.group->uid.effective = 0;
+
 	/* Linux owns per-open accounting. The provider sees one aggregate read
 	 * lease, while a writer remains exclusive across all partition views. */
 	long reader0 = lxp_syscall(&p, LXP_NR_openat, LXP_AT_FDCWD,
@@ -1464,6 +1479,36 @@ static long block_open_path(lxp_proc_t *p, const char *path)
 			   0, 0);
 }
 
+static void test_dev_block_access(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	lxp_providers_publish(g_lxp_net_ops, g_lxp_display_ops, g_lxp_fs_ops, &g_fake_block_ops);
+	set_one_partition_mbr();
+	lxp_dev_autoreg_block();
+	long path = (long)(uintptr_t) "/dev/mmcblk0p1";
+	uint8_t st[128];
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_stat64, path, (long)(uintptr_t)st, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(st).mode, LXP_S_IFBLK | 0600u);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_access, path, 0, 0, 0, 0, 0), -LXP_EACCES);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_faccessat, -1, path, 4, 0, 0, 0), -LXP_EACCES);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_faccessat2, -1, path, 2, LXP_AT_EACCESS, 0, 0),
+			 -LXP_EACCES);
+	p.group->uid.effective = 0;
+	p.group->uid.real = 1000;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_faccessat2, -1, path, 0, 0, 0, 0), -LXP_EACCES);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_faccessat2, -1, path, 6, LXP_AT_EACCESS, 0, 0), 0);
+	p.group->uid.real = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_access, path, 1, 0, 0, 0, 0), -LXP_EACCES);
+	lxp_providers_publish(g_lxp_net_ops, g_lxp_display_ops, g_lxp_fs_ops, NULL);
+	lxp_proc_resources_put(&p);
+	lxp_proc_mm_put(&p);
+	lxp_proc_group_put(&p);
+}
+
 /* A parked block request holds the provider's request slot (shared with /data
  * on oveRTOS) until it is collected or cancelled: every way out of the wait
  * that does not collect it must cancel it. */
@@ -1502,12 +1547,26 @@ static void test_dev_block_wait_releases_request(void **state)
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk2, TEST_BLKRRPART, 0, 0, 0, 0), 0);
 	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
 
+	/* Losing privilege while parked releases the reread claim without another flush. */
+	g_block_sync_pending = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk, TEST_BLKRRPART, 0, 0, 0, 0), 0);
+	unsigned syncs = g_block_syncs;
+	g_block_sync_pending = 0;
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EBADF);
+	assert_int_equal(g_block_syncs, syncs);
+	assert_int_equal(g_block_cancels, 2u);
+	assert_int_equal(g_block_cancel_owner, g_block_owner);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+	p.group->uid.effective = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk2, TEST_BLKRRPART, 0, 0, 0, 0), 0);
+
 	/* A signal after a sibling closed the descriptor still cancels by owner. */
 	g_block_sync_pending = 1;
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, disk2, TEST_BLKRRPART, 0, 0, 0, 0), 0);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_close, disk2, 0, 0, 0, 0, 0), 0);
 	lxp_dev_cancel(&p);
-	assert_int_equal(g_block_cancels, 2u);
+	assert_int_equal(g_block_cancels, 3u);
 	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
 
 	g_block_sync_pending = 0;
@@ -1581,6 +1640,7 @@ static void test_dev_block_sibling_answer_keeps_reread_claim(void **state)
 	static uint8_t buf[16];
 	memset(&sibling, 0, sizeof(sibling));
 	sibling.pid = p.pid + 1;
+	sibling.group = p.group;
 	assert_int_equal(lxp_dev_ioctl(&sibling, (int)oi, TEST_BLKRRPART, 0), -LXP_EBUSY);
 	sibling.wait = (lxp_wait_t){.kind = LXP_WAIT_DEVICE, .op = LXP_DEVW_READ};
 	sibling.wait.data.io.object = (int)oi;
@@ -1834,6 +1894,66 @@ static void test_dev_block_full_count_cancel(void **state)
 	block_async_teardown(&p);
 }
 
+static void test_dev_block_retry_uid_drop(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	long fd = block_async_setup(&p, &arena);
+	assert_true(fd >= 3);
+	memset(g_big, 0xaa, 8192);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_read, fd, (long)(uintptr_t)g_big, 8192, 0, 0, 0),
+			 0);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EAGAIN);
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_dev_retry(&p), 4096);
+	assert_true(big_matches(P1_BASE, 4096));
+	assert_int_equal(g_big[4096], 0xaa);
+	assert_int_equal(g_async.pending, 0);
+	assert_int_equal(g_block_cancels, 1u);
+	assert_int_equal(g_block_cancel_owner, g_block_owner);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+
+	p.group->uid.effective = 0;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_pread64, fd, (long)(uintptr_t)g_big, 4096, 0, 0, 0),
+			 0);
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EBADF);
+	assert_int_equal(g_async.chunks, 1u);
+	assert_int_equal(g_block_cancels, 2u);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+
+	/* A sibling replaces the open slot with a character device during fsync. */
+	p.group->uid.effective = 0;
+	g_block_sync_pending = 1;
+	assert_int_equal(lxp_syscall(&p, LXP_NR_fsync, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_DEVICE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(g_block_write_opens, 0u);
+	p.group->uid.effective = 1000;
+	long oi = lxp_dev_open_new(&p, lxp_dev_lookup("/dev/mock"), LXP_O_RDONLY);
+	assert_int_equal(oi, p.wait.data.io.object);
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EBADF);
+	assert_int_equal(g_block_cancels, 3u);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+	g_block_sync_pending = 0;
+
+	/* The reverse replacement must not route a pending character read to disk. */
+	g_mock_block = 1;
+	assert_int_equal(lxp_dev_read(&p, (int)oi, g_big, 4096), 0);
+	assert_int_equal(p.wait.kind, LXP_WAIT_DEVICE);
+	lxp_dev_close((int)oi);
+	p.group->uid.effective = 0;
+	oi = lxp_dev_open_new(&p, lxp_dev_lookup("/dev/mmcblk0"), LXP_O_RDONLY);
+	assert_int_equal(oi, p.wait.data.io.object);
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_dev_retry(&p), -LXP_EBADF);
+	assert_int_equal(g_async.pending, 0);
+	(void)lxp_wait_complete(&p, LXP_WAIT_DEVICE);
+	lxp_dev_close((int)oi);
+	block_async_teardown(&p);
+}
+
 int test_linux_dev_run(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -1862,6 +1982,8 @@ int test_linux_dev_run(void)
 		cmocka_unit_test_teardown(test_dev_touch_held_is_sampled_on_time, touch_teardown),
 #endif
 		cmocka_unit_test(test_dev_tick_registration_is_idempotent),
+		cmocka_unit_test(test_dev_block_access),
+		cmocka_unit_test(test_dev_block_retry_uid_drop),
 		cmocka_unit_test(test_dev_block_geometry_partitions_and_64bit_io),
 		cmocka_unit_test(test_dev_block_wait_releases_request),
 		cmocka_unit_test(test_dev_mmap_without_op_is_enodev),

@@ -421,6 +421,12 @@ static inline int lxp_proc_is_root(const lxp_proc_t *proc)
 	return proc->group && proc->group->uid.effective == 0;
 }
 
+/* Real-ID probes of root-only storage also require effective root. */
+static inline int lxp_proc_storage_root(const lxp_proc_t *proc, int effective)
+{
+	return lxp_proc_is_root(proc) && (effective || !proc->group->uid.real);
+}
+
 /* A peer can change the group's UID before the coordinator publishes a stop. */
 static inline void lxp_proc_stop(lxp_proc_t *proc, int sig, uint8_t kind, long result)
 {

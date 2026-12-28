@@ -359,6 +359,8 @@ static long sys_access(lxp_proc_t *p, int dirfd, const char *path, int mode, int
 	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
 	if (m == &lxp_overlay_mount_ops)
 		return lxp_overlay_access(p, abspath, mode, effective);
+	if (m == &lxp_devfs_mount_ops)
+		return lxp_devfs_access(p, abspath, mode, effective);
 	if (m->access)
 		return m->access(p, abspath, mode);
 	struct lxp_stat st;

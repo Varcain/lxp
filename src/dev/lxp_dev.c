@@ -131,9 +131,11 @@ static struct lxp_dev_open *open_slot(int oi)
 
 long lxp_dev_open_new(lxp_proc_t *p, int devidx, int flags)
 {
-	(void)p;
 	if (devidx < 0 || devidx >= g_lnx_ndev)
 		return -LXP_ENOENT;
+	struct lxp_dev *d = &g_lnx_devs[devidx];
+	if ((dev_mode(d) & LXP_S_IFMT) == LXP_S_IFBLK && !lxp_proc_is_root(p))
+		return -LXP_EACCES;
 	int oi = -1;
 	for (int i = 0; i < LXP_NDEVOPEN; i++)
 		if (!g_lnx_devopen[i].used) {
@@ -147,7 +149,6 @@ long lxp_dev_open_new(lxp_proc_t *p, int devidx, int flags)
 	o->used = 1;
 	o->dev = (uint8_t)devidx;
 	o->oflags = (uint16_t)flags;
-	struct lxp_dev *d = &g_lnx_devs[devidx];
 	if (!dev_present(d)) {
 		o->used = 0;
 		return -LXP_ENODEV;
@@ -175,6 +176,7 @@ void lxp_dev_close(int oi)
 
 /* ---- read / write / ioctl / positioned I/O / sync (with deferred-block park) ---- */
 
+#define LXP_DEVW_F_BLOCK 0x02u /* original type survives open slot reuse */
 #define LXP_DEVW_F_FULL 0x01u /* wait flag: a block transfer moves the full count */
 
 /* One device call, described by the wait record that would retry it: the driver's
@@ -186,6 +188,9 @@ static long dev_attempt_once(lxp_proc_t *p, const lxp_wait_t *call)
 	if (!o)
 		return -LXP_EBADF;
 	struct lxp_dev *d = &g_lnx_devs[o->dev];
+	if (!lxp_proc_is_root(p) &&
+	    ((call->flags & LXP_DEVW_F_BLOCK) || (dev_mode(d) & LXP_S_IFMT) == LXP_S_IFBLK))
+		return -LXP_EBADF;
 	void *buf = (uint8_t *)call->data.io.buffer + call->data.io.done;
 	size_t len = call->data.io.length - call->data.io.done;
 	switch (call->op) {
@@ -257,8 +262,11 @@ static lxp_wait_t dev_request(uint8_t op, int oi, uintptr_t buffer, size_t lengt
 		.data.io.buffer = buffer,
 		.data.io.length = length,
 	};
-	if (op != LXP_DEVW_IOCTL && op != LXP_DEVW_SYNC && lxp_dev_is_block(oi))
-		call.flags = LXP_DEVW_F_FULL;
+	if (lxp_dev_is_block(oi)) {
+		call.flags = LXP_DEVW_F_BLOCK;
+		if (op != LXP_DEVW_IOCTL && op != LXP_DEVW_SYNC)
+			call.flags |= LXP_DEVW_F_FULL;
+	}
 	return call;
 }
 

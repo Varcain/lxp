@@ -60,8 +60,10 @@ Using an open FAT, 9P or raw block descriptor requires effective UID
 zero, even after duplication or inheritance. Other callers can still
 close or replace it. Reads, writes and duplication return `EBADF`,
 `poll` reports `POLLNVAL` and `ioctl` returns `ENOTTY`. A privilege drop
-also stops a parked FAT mapping or 9P request on retry. It cannot revoke
-an existing mapping or undo data already delivered.
+also stops a parked FAT mapping, 9P request or block operation on retry.
+Block transfers return the number of bytes already moved, or `EBADF`
+if none were moved. Cancellation cannot revoke an existing mapping or
+undo work the provider already performed.
 
 New tmpfs files, directories and symlinks record the creator's effective
 UID and GID. A tmpfs `link` creates an independent copy owned by the caller.
@@ -134,7 +136,9 @@ Guest path lookup on FAT and 9P requires effective UID zero, including
 the mount point itself, followed links and directories traversed before
 `..`. Otherwise lookup returns `EACCES`. The real UID must also be zero
 for `access`, `faccessat` and `faccessat2` without `AT_EACCESS`, even for
-`F_OK`. Archive-only lookups continue to use local permissions.
+`F_OK`. The same UID checks apply to opening raw disks and partitions
+and probing them with the access calls. Device listings and path stat
+remain visible. Archive-only lookups continue to use local permissions.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports
