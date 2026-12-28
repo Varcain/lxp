@@ -788,6 +788,8 @@ long lxp_sys_utimensat(lxp_proc_t *proc, const long a[6])
 
 long lxp_sys_mount(lxp_proc_t *proc, const long a[6])
 {
+	if (!lxp_proc_is_root(proc))
+		return -LXP_EPERM;
 	return sys_mount(proc, (const char *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1],
 			 (const char *)(uintptr_t)a[2], (unsigned long)a[3],
 			 (const char *)(uintptr_t)a[4]);
@@ -795,6 +797,8 @@ long lxp_sys_mount(lxp_proc_t *proc, const long a[6])
 
 long lxp_sys_umount2(lxp_proc_t *proc, const long a[6])
 {
+	if (!lxp_proc_is_root(proc))
+		return -LXP_EPERM;
 	return sys_umount(proc, (const char *)(uintptr_t)a[0], (int)a[1]);
 }
 

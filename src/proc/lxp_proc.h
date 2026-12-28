@@ -416,6 +416,11 @@ typedef struct lxp_proc {
 	uint64_t alarm_interval_us; /**< Repeating interval (0 = one-shot); re-arms on fire. */
 } lxp_proc_t;
 
+static inline int lxp_proc_is_root(const lxp_proc_t *proc)
+{
+	return proc->group && proc->group->uid.effective == 0;
+}
+
 /* A peer can change the group's UID before the coordinator publishes a stop. */
 static inline void lxp_proc_stop(lxp_proc_t *proc, int sig, uint8_t kind, long result)
 {

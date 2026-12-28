@@ -513,9 +513,11 @@ long lxp_sys_fsync(lxp_proc_t *proc, const long a[6])
 long lxp_sys_sync(lxp_proc_t *proc, const long a[6])
 {
 	(void)a;
-	(void)proc;
 #if LXP_ENABLE_FS
-	(void)lxp_hostfs_sync_all();
+	if (lxp_proc_is_root(proc))
+		(void)lxp_hostfs_sync_all();
+#else
+	(void)proc;
 #endif
 	return 0;
 }

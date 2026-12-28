@@ -36,6 +36,8 @@ static char g_open_path[LXP_FS_NAME_MAX];
 static unsigned g_open_flags;
 static unsigned g_open_calls;
 static int g_open_parks;
+static unsigned g_mount_calls;
+static int g_mount_parks;
 static unsigned g_unmount_calls;
 static int g_unmount_parks;
 static unsigned g_close_count;
@@ -93,6 +95,11 @@ static int fake_run_begin(lxp_fs_ready_fn ready, const void *context)
 static int fake_mount(const lxp_fs_mount_spec_t *spec)
 {
 	(void)spec;
+	g_mount_calls++;
+	if (g_mount_parks) {
+		g_mount_parks--;
+		return LXP_ERR_WOULD_BLOCK;
+	}
 	return LXP_OK;
 }
 static int fake_unmount(void)
@@ -466,6 +473,8 @@ static void setup(lxp_proc_t *proc, lxp_arena_t *arena)
 	g_open_flags = 0;
 	g_open_calls = 0;
 	g_open_parks = 0;
+	g_mount_calls = 0;
+	g_mount_parks = 0;
 	g_unmount_calls = 0;
 	g_unmount_parks = 0;
 	g_close_count = 0;
@@ -1360,6 +1369,84 @@ static void test_hostfs_readlink_keeps_stat_errors(void **state)
 	assert_int_equal(lxp_wait_complete(&proc, LXP_WAIT_HOSTFS), LXP_OK);
 }
 
+static void test_global_sync_requires_effective_root(void **state)
+{
+	(void)state;
+	lxp_proc_t proc;
+	lxp_arena_t arena;
+	setup(&proc, &arena);
+	long fd = call(&proc, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+		       LXP_O_RDWR);
+	assert_true(fd >= 0);
+	lxp_thread_group_t *group = proc.group;
+	proc.group->uid.effective = 1000;
+	assert_int_equal(call(&proc, LXP_NR_sync, 0, 0, 0), 0);
+	proc.group = NULL;
+	assert_int_equal(call(&proc, LXP_NR_sync, 0, 0, 0), 0);
+	assert_int_equal(g_sync_count, 0u);
+	proc.group = group;
+	proc.group->uid.effective = 0;
+	assert_int_equal(call(&proc, LXP_NR_sync, 0, 0, 0), 0);
+	assert_int_equal(g_sync_count, 1u);
+	assert_int_equal(call(&proc, LXP_NR_close, fd, 0, 0), 0);
+}
+
+static void test_mount_requires_effective_root(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	long proc = (long)(uintptr_t) "/proc";
+	long data = (long)(uintptr_t) "/data";
+	long source = (long)(uintptr_t) "/dev/mmcblk0";
+	long target = (long)(uintptr_t) "/mnt";
+	long type = (long)(uintptr_t) "vfat";
+
+	assert_int_equal(call(&p, LXP_NR_mount, 0, proc, (long)(uintptr_t) "proc"), 0);
+	assert_int_equal(call(&p, LXP_NR_umount2, proc, 0, 0), -LXP_EBUSY);
+	p.group->uid.effective = 1000;
+	assert_int_equal(call(&p, LXP_NR_mount, 0, proc, (long)(uintptr_t) "proc"), -LXP_EPERM);
+	assert_int_equal(call(&p, LXP_NR_umount2, proc, 0, 0), -LXP_EPERM);
+	assert_int_equal(call(&p, LXP_NR_mount, source, target, type), -LXP_EPERM);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_mount, 0, data, type, MOUNT_REMOUNT | MOUNT_RDONLY,
+				     0, 0),
+			 -LXP_EPERM);
+	assert_int_equal(call(&p, LXP_NR_umount2, data, 0, 0), -LXP_EPERM);
+	assert_int_equal(g_mount_calls, 0);
+	assert_int_equal(g_unmount_calls, 0);
+	assert_string_equal(lxp_hostfs_mount_path(), "/data");
+	assert_false(lxp_hostfs_is_read_only());
+	p.group = NULL;
+	assert_int_equal(call(&p, LXP_NR_mount, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(call(&p, LXP_NR_umount2, 0, 0, 0), -LXP_EPERM);
+}
+
+static void test_parked_mount_loses_privilege(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+
+	/* The provider received the original request before a sibling dropped privilege. */
+	g_mount_parks = 1;
+	long rc = lxp_syscall(&p, LXP_NR_mount, (long)(uintptr_t) "/dev/mmcblk0",
+			      (long)(uintptr_t) "/mnt", (long)(uintptr_t) "vfat", MOUNT_RDONLY, 0,
+			      0);
+	assert_int_equal(rc, -LXP_EAGAIN);
+	assert_int_equal(p.wait.kind, LXP_WAIT_HOSTFS);
+	uint64_t owner = g_request_owner;
+	assert_true(owner != 0);
+	p.group->uid.effective = 1000;
+	assert_int_equal(rerun_parked(&p, rc, 1), -LXP_EPERM);
+	assert_int_equal(g_cancelled_owner, owner);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+	assert_int_equal(g_mount_calls, 1);
+	assert_string_equal(lxp_hostfs_mount_path(), "/data");
+	assert_false(lxp_hostfs_is_read_only());
+}
+
 static void test_mount_semantics_read_only_and_proc_reporting(void **state)
 {
 	(void)state;
@@ -1505,6 +1592,9 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_readlink_keeps_stat_errors),
 		cmocka_unit_test(test_mount_semantics_read_only_and_proc_reporting),
 		cmocka_unit_test(test_hostfs_record_lock_replay_and_close),
+		cmocka_unit_test(test_global_sync_requires_effective_root),
+		cmocka_unit_test(test_mount_requires_effective_root),
+		cmocka_unit_test(test_parked_mount_loses_privilege),
 	};
 	return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }

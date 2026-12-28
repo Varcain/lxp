@@ -25,11 +25,11 @@ Surface: 161 LXP_NR_* — 137 implemented, 8 benign-stub, 0 refused-eopnotsupp, 
 | 15 | chmod | implemented | tmpfs owner or root, follows final symlinks. Rootfs is read-only |
 | 19 | lseek | implemented |  |
 | 20 | getpid | implemented |  |
-| 21 | mount | implemented | synthetic /proc; provider-backed /data block mount |
+| 21 | mount | implemented | effective UID zero required for synthetic /proc and provider-backed block mounts and remounts |
 | 29 | pause | implemented | parks until a signal runs a handler or terminates; returns -EINTR |
 | 33 | access | implemented |  |
 | 34 | nice | implemented | clamps to [-20, 19], negative increments require effective UID 0 (EPERM). RLIMIT_NICE grants no raises despite reporting infinity |
-| 36 | sync | implemented | flushes all open provider-backed files |
+| 36 | sync | implemented | always succeeds, flushes open provider files only for effective UID zero |
 | 37 | kill | run-loop-handled | self inline. Other tasks require effective UID 0 or sender real/effective UID matching target real/saved UID, including signal 0 and SIGCONT. PID 1 shutdown requires effective UID 0 |
 | 38 | rename | implemented |  |
 | 39 | mkdir | implemented |  |
@@ -38,7 +38,7 @@ Surface: 161 LXP_NR_* — 137 implemented, 8 benign-stub, 0 refused-eopnotsupp, 
 | 42 | pipe | implemented |  |
 | 43 | times | implemented | returns uptime ticks. tms_utime uses getrusage guest CPU at 100 Hz. Remaining fields zero |
 | 45 | brk | implemented |  |
-| 52 | umount2 | implemented | Fixed /proc returns EBUSY. Open handles prevent unmounting provider-backed /data. |
+| 52 | umount2 | implemented | Effective UID zero required. Fixed /proc and open provider handles return EBUSY. |
 | 54 | ioctl | implemented |  |
 | 55 | fcntl | implemented | record locks per descriptor table; F_SETLKW does not wait (EAGAIN); commands lxp does not implement (OFD locks among them) EINVAL |
 | 57 | setpgid | implemented | PID 0 selects the caller's process. Group 0 selects the target PID. A negative resulting group or a nonleader TID returns EINVAL. Missing or unrelated targets return ESRCH, children after exec return EACCES. Sessions and destination group existence are unchecked. |

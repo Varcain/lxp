@@ -50,6 +50,12 @@ to restore root. The stock root login can still raise the hard limit.
 The ceiling applies to future pool requests. It does not resize a running
 process or replace a reserved snapshot.
 
+Only effective UID zero may mount, remount or unmount filesystems,
+including the synthetic `/proc` mount. Other callers get `EPERM`.
+A parked request checks privilege again on retry. Cancellation cannot
+undo work the provider already performed. Global `sync` returns success
+for everyone and flushes open provider files only for effective UID zero.
+
 New tmpfs files, directories and symlinks record the creator's effective
 UID and GID. A tmpfs `link` creates an independent copy owned by the caller.
 Path and descriptor stat calls report these IDs across credential changes
