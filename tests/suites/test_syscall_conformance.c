@@ -26,6 +26,7 @@
 
 #include "dev/lxp_dev.h" /* lxp_guest_access_ok: assert the host canary is outside the guest ranges */
 
+#include "lxp_provider.h"
 #include "lxp_stats.h"
 
 #include <stdint.h>
@@ -1956,6 +1957,77 @@ static void test_conf_clock_authority(void **state)
 	assert_int_equal(SC(&p, LXP_NR_clock_settime, 0, u32, 0, 0, 0, 0), 0);
 }
 
+static uint64_t clock_uptime_ns;
+static const lxp_os_ops_t *saved_clock_ops;
+static lxp_proc_t clock_proc;
+
+static int read_clock_uptime(uint64_t *out)
+{
+	*out = clock_uptime_ns;
+	return LXP_OK;
+}
+
+/* Restore the shared clock even if a cmocka assertion aborted the test. */
+static int restore_clock(void **state)
+{
+	if (!*state)
+		return 0;
+	lxp_os_publish(saved_clock_ops);
+	return SC(&clock_proc, LXP_NR_clock_settime64, 0, (long)(uintptr_t)*state, 0, 0, 0, 0);
+}
+
+static void test_conf_clock_boundary(void **state)
+{
+	static lxp_os_ops_t ops;
+	lxp_proc_t *p = &clock_proc;
+	CONF_BEGIN(fx, *p, NULL, 0);
+	int64_t *saved = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	int64_t *ts = lxp_conf_alloc(fx, 2 * sizeof(int64_t));
+	int32_t *tv = lxp_conf_alloc(fx, 2 * sizeof(int32_t));
+	const long u64 = (long)(uintptr_t)ts, u32 = (long)(uintptr_t)tv;
+	assert_int_equal(SC(p, LXP_NR_clock_gettime64, 0, (long)(uintptr_t)saved, 0, 0, 0, 0), 0);
+	*state = saved;
+	saved_clock_ops = g_lxp_os_ops;
+	ops = *saved_clock_ops;
+	ops.services.time_ns = read_clock_uptime;
+	clock_uptime_ns = 1000000000;
+	lxp_os_publish(&ops);
+
+	/* Set the latest accepted date, then advance across INT64_MAX nanoseconds. */
+	ts[0] = 9223372035LL;
+	ts[1] = 999999999;
+	assert_int_equal(SC(p, LXP_NR_clock_settime64, 0, u64, 0, 0, 0, 0), 0);
+	for (int i = -1; i <= 1; i++) {
+		clock_uptime_ns = 1854775808 + i;
+		assert_int_equal(SC(p, LXP_NR_clock_gettime64, 0, u64, 0, 0, 0, 0), 0);
+		assert_int_equal(ts[0], 9223372036LL);
+		assert_int_equal(ts[1], 854775807 + i);
+	}
+	assert_int_equal(SC(p, LXP_NR_clock_nanosleep_time64, 0, 1, u64, 0, 0, 0), 0);
+	assert_int_equal(p->wait.kind, LXP_WAIT_NONE);
+	ts[1]++;
+	assert_int_equal(SC(p, LXP_NR_clock_nanosleep_time64, 0, 1, u64, 0, 0, 0), 0);
+	assert_int_equal(lxp_wait_complete(p, LXP_WAIT_TIMER), 0);
+	assert_int_equal(SC(p, LXP_NR_clock_gettime, 5, u32, 0, 0, 0, 0), 0);
+	assert_int_equal(tv[0], 633437444);
+	assert_int_equal(tv[1], 854775808);
+	assert_int_equal(SC(p, LXP_NR_gettimeofday, u32, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(tv[0], 633437444);
+	assert_int_equal(tv[1], 854775);
+	assert_int_equal(SC(p, LXP_NR_clock_gettime64, 1, u64, 0, 0, 0, 0), 0);
+	assert_int_equal(ts[0], 1);
+	assert_int_equal(ts[1], 854775809);
+
+	/* The epoch is valid even when uptime exceeds the requested wall time. */
+	clock_uptime_ns = INT64_MAX;
+	ts[0] = ts[1] = 0;
+	assert_int_equal(SC(p, LXP_NR_clock_settime64, 0, u64, 0, 0, 0, 0), 0);
+	clock_uptime_ns++;
+	assert_int_equal(SC(p, LXP_NR_clock_gettime64, 11, u64, 0, 0, 0, 0), 0);
+	assert_int_equal(ts[0], 0);
+	assert_int_equal(ts[1], 1);
+}
+
 /* REALTIME_COARSE and TAI read the wall clock, the monotonic family reads uptime, and an id
  * Linux rejects (the alarm clocks, unused or negative ids) is -EINVAL with nothing written. */
 static void test_conf_clock_ids(void **state)
@@ -2772,6 +2844,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_dev_zero),
 		cmocka_unit_test(test_conf_time),
 		cmocka_unit_test(test_conf_clock_authority),
+		cmocka_unit_test_teardown(test_conf_clock_boundary, restore_clock),
 		cmocka_unit_test(test_conf_sleep_absolute),
 		cmocka_unit_test(test_conf_sleep_duration),
 		cmocka_unit_test(test_conf_cpu_usage),

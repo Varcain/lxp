@@ -18,13 +18,14 @@
 #define LXP_BOOT_EPOCH_NS (1782172800ll * 1000000000ll)
 #define LXP_NS_PER_SEC 1000000000ll
 
-static int64_t g_realtime_offset_ns;
+/* Use modulo 2^64 arithmetic so the offset can represent wall time minus a larger uptime. */
+static uint64_t g_realtime_offset_ns = LXP_BOOT_EPOCH_NS;
 
-static int64_t uptime_ns(void)
+static uint64_t uptime_ns(void)
 {
 	uint64_t ns = 0;
 	lxp_time_ns(&ns);
-	return (int64_t)ns;
+	return ns;
 }
 
 /* Read clock @p clockid: 0, or -EINVAL for an id LXP does not serve: the alarm clocks 8 and 9
@@ -34,12 +35,12 @@ static int64_t uptime_ns(void)
  * BOOTTIME(7) read uptime. */
 static long now_sec_nsec(int clockid, uint64_t *sec, uint32_t *nsec)
 {
-	int64_t ns = uptime_ns();
+	uint64_t ns = uptime_ns();
 	if (clockid == 0 || clockid == 5 || clockid == 11)
-		ns += LXP_BOOT_EPOCH_NS + g_realtime_offset_ns;
+		ns += g_realtime_offset_ns;
 	else if (clockid < 1 || clockid > 7)
 		return -LXP_EINVAL;
-	*sec = (uint64_t)(ns / LXP_NS_PER_SEC);
+	*sec = ns / LXP_NS_PER_SEC;
 	*nsec = (uint32_t)(ns % LXP_NS_PER_SEC);
 	return 0;
 }
@@ -56,7 +57,7 @@ static long set_realtime(const lxp_proc_t *proc, int64_t sec, int64_t nsec)
 		return -LXP_EINVAL;
 	if (!can_set_realtime(proc))
 		return -LXP_EPERM;
-	g_realtime_offset_ns = sec * LXP_NS_PER_SEC + nsec - LXP_BOOT_EPOCH_NS - uptime_ns();
+	g_realtime_offset_ns = (uint64_t)(sec * LXP_NS_PER_SEC + nsec) - uptime_ns();
 	return 0;
 }
 
