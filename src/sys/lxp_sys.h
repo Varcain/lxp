@@ -75,6 +75,7 @@ long lxp_sys_chown(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_fchown(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_chmod(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_fchmodat(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_utimensat_time64(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_utimensat(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_mount(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_umount2(lxp_proc_t *proc, const long a[6]);

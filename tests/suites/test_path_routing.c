@@ -523,7 +523,7 @@ static const struct row4 g_open_stat[] = {
 /* mkdir, unlink, rmdir, symlink (as the link name), chmod, utimensat, statfs. */
 static const struct row7 g_names[] = {
 	/* path         mkdir     unlink    rmdir      symlink       chmod     utimens   statfs */
-	{"/",          {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  0,        TMP}},
+	{"/",          {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  E(ROFS),  TMP}},
 	{"/proc",      {E(EXIST), E(PERM),  E(PERM),   E(EXIST),     0,        0,        PROC}},
 	{"/proc/self", {E(EXIST), E(PERM),  E(PERM),   E(EXIST),     0,        0,        PROC}},
 	{"/proc/stat", {E(EXIST), E(PERM),  E(PERM),   E(EXIST),     0,        0,        PROC}},
@@ -531,7 +531,7 @@ static const struct row7 g_names[] = {
 	{"/data",      {E(EXIST), E(BUSY),  E(BUSY),   E(OPNOTSUPP), 0,        0,        HOST}},
 	{"/data/f",    {E(EXIST), HOST,     E(NOTDIR), E(OPNOTSUPP), 0,        0,        HOST}},
 	{"/data/nope", {HOST,     E(NOENT), E(NOENT),  E(OPNOTSUPP), E(NOENT), E(NOENT), HOST}},
-	{"/dev",       {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  0,        TMP}},
+	{"/dev",       {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  E(ROFS),  TMP}},
 	{"/dev/null",  {E(EXIST), E(PERM),  E(PERM),   E(EXIST),     0,        0,        TMP}},
 	{"/dev/ptmx",  {E(EXIST), E(PERM),  E(PERM),   E(EXIST),     0,        0,        TMP}},
 	{"/dev/rtest", {E(EXIST), E(PERM),  E(PERM),   E(EXIST),     0,        0,        TMP}},
@@ -539,9 +539,9 @@ static const struct row7 g_names[] = {
 	{"/mnt/pi/f",  {E(ROFS),  E(ROFS),  E(ROFS),   E(ROFS),      E(ROFS),  E(ROFS),  NET}},
 	{"/tmp/w",     {E(EXIST), TMP,      E(NOTDIR), E(EXIST),     0,        0,        TMP}},
 	{"/tmp/wd",    {E(EXIST), E(ISDIR), TMP,       E(EXIST),     0,        0,        TMP}},
-	{"/etc/hosts", {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  0,        TMP}},
-	{"/bin/sh",    {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  0,        TMP}},
-	{"/etclink",   {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  0,        TMP}},
+	{"/etc/hosts", {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  E(ROFS),  TMP}},
+	{"/bin/sh",    {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  E(ROFS),  TMP}},
+	{"/etclink",   {E(EXIST), E(ROFS),  E(ROFS),   E(EXIST),     E(ROFS),  E(ROFS),  TMP}},
 	{"/nope",      {TMP,      E(NOENT), E(NOENT),  TMP,          E(NOENT), E(NOENT), E(NOENT)}},
 };
 
@@ -973,6 +973,39 @@ static void test_chown_targets(void **state)
 	g_proc.group->uid.effective = 0;
 	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);
 	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, -1, -1, 0), E(BADF));
+	assert_int_equal(call(&g_proc, LXP_NR_close, archive, 0, 0, 0), 0);
+	world_end(&g_proc);
+}
+
+static void test_utimensat_targets(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long nr = LXP_NR_utimensat;
+	long archive = open_path(fx, "/bin/sh", 0);
+	long host = open_path(fx, "/data/f", 0);
+	assert_true(archive >= 0 && host >= 0);
+	tmpfs_symlink(fx, "missing", "/tmp/broken");
+	tmpfs_symlink(fx, "loop", "/tmp/loop");
+	tmpfs_symlink(fx, "/data/f", "/tmp/host");
+	long broken = str(fx, "/tmp/broken"), empty = str(fx, "");
+	assert_int_equal(call(&g_proc, nr, -1, 0, 0, 0), E(BADF));
+	assert_int_equal(call(&g_proc, nr, host, 0, 0, LXP_AT_EMPTY_PATH), E(INVAL));
+	assert_int_equal(call(&g_proc, nr, host, empty, 0, 0), E(NOENT));
+	assert_int_equal(call(&g_proc, nr, host, empty, 0, LXP_AT_EMPTY_PATH), 0);
+	assert_int_equal(call(&g_proc, nr, archive, 0, 0, 0), E(ROFS));
+	assert_int_equal(call(&g_proc, nr, archive, str(fx, "w"), 0, 0), E(NOTDIR));
+	assert_int_equal(call(&g_proc, nr, -1, broken, 0, -1), E(INVAL));
+	assert_int_equal(call(&g_proc, nr, -1, broken, 0, LXP_AT_EMPTY_PATH), E(NOENT));
+	assert_int_equal(call(&g_proc, nr, -1, broken, 0, LXP_AT_SYMLINK_NOFOLLOW), 0);
+	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/loop"), 0, 0), E(LOOP));
+	g_proc.group->uid.effective = 1;
+	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/host"), 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, nr, host, 0, 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/dev/null"), 0, 0), E(PERM));
+	g_proc.group->uid.effective = 0;
+	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);
 	assert_int_equal(call(&g_proc, LXP_NR_close, archive, 0, 0, 0), 0);
 	world_end(&g_proc);
 }
@@ -1410,6 +1443,7 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_exec_from_tmpfs),
 		cmocka_unit_test(test_chmod_targets),
 		cmocka_unit_test(test_chown_targets),
+		cmocka_unit_test(test_utimensat_targets),
 		cmocka_unit_test(test_chown_terminals),
 		cmocka_unit_test(test_directory_search),
 		cmocka_unit_test(test_search_base_and_ids),

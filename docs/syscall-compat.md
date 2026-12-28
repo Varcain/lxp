@@ -153,7 +153,7 @@ Surface: 161 LXP_NR_* — 137 implemented, 8 benign-stub, 0 refused-eopnotsupp, 
 | 333 | fchmodat | implemented | chmod relative to a directory descriptor |
 | 334 | faccessat | implemented |  |
 | 338 | set_robust_list | benign-stub | returns 0 |
-| 348 | utimensat | benign-stub | times not tracked |
+| 348 | utimensat | benign-stub | permissions checked, times not tracked |
 | 356 | eventfd2 | implemented | curl threaded-resolver wakeup |
 | 358 | dup3 | implemented |  |
 | 359 | pipe2 | implemented |  |
@@ -167,7 +167,7 @@ Surface: 161 LXP_NR_* — 137 implemented, 8 benign-stub, 0 refused-eopnotsupp, 
 | 404 | clock_settime64 | implemented | CLOCK_REALTIME only. Requires effective UID 0. |
 | 406 | clock_getres_time64 | implemented | 64-bit time_t; as clock_getres |
 | 407 | clock_nanosleep_time64 | implemented | as clock_nanosleep with a time64 request |
-| 412 | utimensat_time64 | benign-stub | times not tracked |
+| 412 | utimensat_time64 | benign-stub | permissions checked, times not tracked |
 | 413 | pselect6_time64 | implemented | one fd_set word (fds below 32); temporary signal mask |
 | 414 | ppoll_time64 | implemented | temporary signal mask |
 | 421 | rt_sigtimedwait_time64 | implemented | waits for a matching signal or timeout; returns the signal number without writing siginfo |

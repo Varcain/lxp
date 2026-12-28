@@ -884,6 +884,61 @@ static void test_conf_chown(void **state)
 	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
 }
 
+static void test_conf_utimensat(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	long file = (long)(uintptr_t)lxp_conf_str(fx, "/times");
+	long bad = (long)(uintptr_t)lxp_conf_bad_ptr(fx);
+	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT | LXP_O_RDWR, 0600, 0, 0, 0);
+	assert_true(fd >= 3);
+	enum { NOW = 1073741823, OMIT = 1073741822 };
+	int32_t *pair = lxp_conf_alloc(fx, 32);
+	long ts = (long)(uintptr_t)pair;
+	for (int wide = 0; wide <= 1; wide++) {
+		long nr = wide ? LXP_NR_utimensat_time64 : LXP_NR_utimensat;
+		memset(pair, -1, 32); /* negative seconds and nonzero time64 padding */
+		int32_t *atime = &pair[wide ? 2 : 1], *mtime = &pair[wide ? 6 : 3];
+		p.group->uid.effective = 42;
+		assert_int_equal(SC(&p, nr, -1, file, 0, 0, 0, 0), -LXP_EACCES);
+		*atime = *mtime = OMIT;
+		assert_int_equal(SC(&p, nr, -1, bad, ts, -1, 0, 0), 0);
+		assert_int_equal(SC(&p, nr, fd, 0, bad - (wide ? 31 : 15), 0, 0, 0), -LXP_EFAULT);
+		*atime = *mtime = NOW;
+		assert_int_equal(SC(&p, nr, fd, 0, ts, 0, 0, 0), -LXP_EACCES);
+		*mtime = OMIT;
+		assert_int_equal(SC(&p, nr, fd, 0, ts, 0, 0, 0), -LXP_EPERM);
+		*mtime = 1000000000;
+		assert_int_equal(SC(&p, nr, fd, 0, ts, 0, 0, 0), -LXP_EINVAL);
+		*mtime = 999999999;
+		assert_int_equal(SC(&p, nr, -1, file, ts, 0, 0, 0), -LXP_EPERM);
+		p.group->uid.effective = 0;
+		assert_int_equal(SC(&p, nr, fd, 0, ts, 0, 0, 0), 0);
+	}
+
+	assert_int_equal(SC(&p, LXP_NR_fchown32, fd, 11, 12, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fchmod, fd, 0020, 0, 0, 0, 0), 0);
+	p.group->uid.effective = 42;
+	p.group->groups[0] = 12;
+	p.group->ngroups = 1;
+	long nr = LXP_NR_utimensat_time64;
+	assert_int_equal(SC(&p, nr, -1, file, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, nr, fd, 0, ts, 0, 0, 0), -LXP_EPERM);
+	p.group->uid.effective = 0;
+	assert_int_equal(SC(&p, LXP_NR_fchmod, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+	long replacement = SC(&p, LXP_NR_open, file, LXP_O_CREAT, 0, 0, 0, 0);
+	assert_true(replacement >= 3);
+	p.group->uid.effective = 11;
+	assert_int_equal(SC(&p, nr, fd, 0, ts, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, nr, -1, file, ts, 0, 0, 0), -LXP_EPERM);
+	p.group->uid.effective = 0;
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_close, replacement, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_conf_tmpfs_owner(void **state)
 {
 	(void)state;
@@ -2587,7 +2642,7 @@ static void test_conf_deliberate(void **state)
 	assert_int_equal(SC(&p, LXP_NR_umount2, (long)(uintptr_t)lxp_conf_str(fx, "/proc"), 0, 0, 0,
 			    0, 0),
 			 -LXP_EBUSY);
-	assert_int_equal(SC(&p, LXP_NR_utimensat, LXP_AT_FDCWD, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_utimensat, LXP_AT_FDCWD, 0, 0, 0, 0, 0), -LXP_EFAULT);
 
 	/* reboot(CAD_OFF) is a no-op (does NOT latch the halt — that path is global). */
 	assert_int_equal(SC(&p, LXP_NR_reboot, 0, 0, 0 /*CAD_OFF*/, 0, 0, 0), 0);
@@ -2620,11 +2675,10 @@ static void test_conf_deliberate(void **state)
 			 0);
 	assert_true(ids[0] == 12 && ids[1] == 23 && ids[2] == 34);
 
-	/* the remaining inert / sync / times stubs all accept and return 0. */
+	/* the remaining sync stubs all accept and return 0. */
 	static const long inert0[] = {
 		LXP_NR_fsync,
 		LXP_NR_fdatasync,
-		LXP_NR_utimensat_time64,
 	};
 	for (unsigned i = 0; i < sizeof(inert0) / sizeof(inert0[0]); i++)
 		assert_int_equal(SC(&p, inert0[i], 0, 0, 0, 0, 0, 0), 0);
@@ -2701,6 +2755,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_dir_modes),
 		cmocka_unit_test(test_conf_chmod),
 		cmocka_unit_test(test_conf_chown),
+		cmocka_unit_test(test_conf_utimensat),
 		cmocka_unit_test(test_conf_tmpfs_owner),
 		cmocka_unit_test(test_conf_select_console),
 		cmocka_unit_test(test_conf_select_console_masked),

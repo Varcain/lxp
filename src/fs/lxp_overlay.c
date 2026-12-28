@@ -351,35 +351,28 @@ static long overlay_rename(lxp_proc_t *p, const char *from, const char *to)
 	return lxp_wfs_rename(wi, to);
 }
 
-static int overlay_mutable_node(lxp_proc_t *p, const char *path)
+int lxp_overlay_mutable_node(lxp_proc_t *p, const char *path, int follow)
 {
 	int wi = lxp_wfs_find(path);
-	if (wi >= 0 && (lxp_wnode_at(wi)->mode & LXP_S_IFMT) != LXP_S_IFLNK)
+	if (wi >= 0 && (!follow || (lxp_wnode_at(wi)->mode & LXP_S_IFMT) != LXP_S_IFLNK))
 		return wi;
 	struct lxp_stat st;
-	long rc = overlay_stat(p, path, 1, &st);
+	long rc = overlay_stat(p, path, follow, &st);
 	if (rc < 0)
 		return rc;
-	return (st.mode & LXP_S_IFMT) == LXP_S_IFLNK ? -LXP_ELOOP : -LXP_EROFS;
+	return follow && (st.mode & LXP_S_IFMT) == LXP_S_IFLNK ? -LXP_ELOOP : -LXP_EROFS;
 }
 
 static long overlay_chmod(lxp_proc_t *p, const char *path, uint32_t mode)
 {
-	int wi = overlay_mutable_node(p, path);
+	int wi = lxp_overlay_mutable_node(p, path, 1);
 	return wi < 0 ? wi : lxp_wfs_chmod(p, wi, mode);
 }
 
 static long overlay_chown(lxp_proc_t *p, const char *path, uint32_t uid, uint32_t gid)
 {
-	int wi = overlay_mutable_node(p, path);
+	int wi = lxp_overlay_mutable_node(p, path, 1);
 	return wi < 0 ? wi : lxp_wfs_chown(p, wi, uid, gid);
-}
-
-/* Times are not tracked, but the existence check must be honest: `touch` probes with
- * utimensat first and only creates the file on ENOENT. */
-static long overlay_utimens(lxp_proc_t *p, const char *path)
-{
-	return overlay_exists(p, path) ? 0 : -LXP_ENOENT;
 }
 
 /* The target of a tmpfs or rootfs symlink. */
@@ -510,7 +503,6 @@ const lxp_mount_ops_t lxp_overlay_mount_ops = {
 	.rename = overlay_rename,
 	.chmod = overlay_chmod,
 	.chown = overlay_chown,
-	.utimens = overlay_utimens,
 	.readlink = overlay_readlink,
 	.chdir = overlay_chdir,
 	.exec = overlay_exec,

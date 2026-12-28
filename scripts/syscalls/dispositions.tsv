@@ -138,8 +138,8 @@ ugetrlimit	implemented	getrlimit: prlimit64's limits in 32-bit fields (RLIM_INFI
 mount	implemented	effective UID zero required for synthetic /proc and provider-backed block mounts and remounts
 umount2	implemented	Effective UID zero required. Fixed /proc and open provider handles return EBUSY.
 mprotect	benign-stub	no-op (NOMMU: no page protection)
-utimensat	benign-stub	times not tracked
-utimensat_time64	benign-stub	times not tracked
+utimensat	benign-stub	permissions checked, times not tracked
+utimensat_time64	benign-stub	permissions checked, times not tracked
 sync	implemented	always succeeds, flushes open provider files only for effective UID zero
 fsync	implemented	provider-backed files and block devices flush durable state
 fdatasync	implemented	same provider-backed durability path as fsync

@@ -456,16 +456,91 @@ static long sys_chmod(lxp_proc_t *p, int dirfd, const char *path, uint32_t mode)
 	return rr == 0 && p->group->uid.effective ? -LXP_EPERM : rr;
 }
 
-static long sys_utimensat(lxp_proc_t *p, int dirfd, const char *path)
+/* Times are not stored. A non-owner can only request the current time on
+ * a writable node, even when the descriptor was opened for writing. */
+static long utimens_node(lxp_proc_t *p, int wi, int touch)
 {
-	if (!path) /* futimens(fd): operate on the open fd — accept */
+	const lxp_wnode_t *n = lxp_wnode_at(wi);
+	if (lxp_proc_is_root(p) || p->group->uid.effective == n->uid)
 		return 0;
+	if (!touch)
+		return -LXP_EPERM;
+	return lxp_overlay_permitted(p, n->mode, n->uid, n->gid, 2, 1) ? 0 : -LXP_EACCES;
+}
+
+enum { LXP_UTIME_NOW = 1073741823, LXP_UTIME_OMIT = 1073741822 };
+
+static int valid_nsec(int32_t ns)
+{
+	return (uint32_t)ns < 1000000000u || ns == LXP_UTIME_NOW || ns == LXP_UTIME_OMIT;
+}
+
+static long utimens_fd(lxp_proc_t *p, int dirfd, int touch, int valid)
+{
+	lxp_ofd_t *s = lxp_fd_description(p, dirfd);
+	if (!s)
+		return -LXP_EBADF;
+	if (!valid)
+		return -LXP_EINVAL;
+	if (s->kind == LXP_FD_TMPFS)
+		return utimens_node(p, s->file_idx, touch);
+	if (s->kind == LXP_FD_FILE || s->kind == LXP_FD_NET)
+		return -LXP_EROFS;
+	if (!lxp_proc_is_root(p))
+		return -LXP_EPERM;
+#if LXP_ENABLE_FS
+	if (s->kind == LXP_FD_HOSTFS && lxp_hostfs_is_read_only())
+		return -LXP_EROFS;
+#endif
+	return 0;
+}
+
+static long sys_utimensat(lxp_proc_t *p, const long a[6], int32_t atime, int32_t mtime)
+{
+	int dirfd = (int)a[0], flags = (int)a[3];
+	const char *path = (const char *)(uintptr_t)a[1];
+	if (atime == LXP_UTIME_OMIT && mtime == LXP_UTIME_OMIT)
+		return 0;
+	int touch = atime == LXP_UTIME_NOW && mtime == LXP_UTIME_NOW;
+	int valid = valid_nsec(atime) && valid_nsec(mtime);
+	if (flags & ~(LXP_AT_EMPTY_PATH | LXP_AT_SYMLINK_NOFOLLOW))
+		return -LXP_EINVAL;
+	char first = 0;
+	if (path) {
+		if (lxp_copy_from_guest(p, &first, (uintptr_t)path, 1))
+			return -LXP_EFAULT;
+		if (!first && !(flags & LXP_AT_EMPTY_PATH))
+			return -LXP_ENOENT;
+	} else if (dirfd == LXP_AT_FDCWD) {
+		return -LXP_EFAULT;
+	} else if (flags) {
+		return -LXP_EINVAL;
+	}
+	if (!first && dirfd != LXP_AT_FDCWD)
+		return utimens_fd(p, dirfd, touch, valid);
+
 	char abspath[LXP_PATH_MAX];
-	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, path, abspath, &m);
-	if (rr < 0)
-		return rr;
-	return m->utimens ? m->utimens(p, abspath) : name_unsupported(p, m, abspath, NAME_ATTR);
+	int follow = !(flags & LXP_AT_SYMLINK_NOFOLLOW);
+	long rc = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath), 1);
+	if (rc == 0 && follow)
+		rc = lxp_mount_follow(p, abspath, 1);
+	if (rc < 0)
+		return rc;
+	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
+	if (m == &lxp_overlay_mount_ops) {
+		int wi = lxp_overlay_mutable_node(p, abspath, follow);
+		if (wi < 0 && wi != -LXP_EROFS)
+			return wi;
+		if (!valid)
+			return -LXP_EINVAL;
+		return wi < 0 ? wi : utimens_node(p, wi, touch);
+	}
+	if (!valid)
+		return -LXP_EINVAL;
+	if (m->utimens)
+		return lxp_proc_is_root(p) ? m->utimens(p, abspath) : -LXP_EPERM;
+	rc = name_unsupported(p, m, abspath, NAME_ATTR);
+	return rc == 0 && !lxp_proc_is_root(p) ? -LXP_EPERM : rc;
 }
 
 static void statfs_synthetic(struct lxp_statfs64 *st, uint32_t magic)
@@ -779,11 +854,21 @@ long lxp_sys_fchmodat(lxp_proc_t *proc, const long a[6])
 	return sys_chmod(proc, (int)a[0], (const char *)(uintptr_t)a[1], (uint32_t)a[2]);
 }
 
-/* (dirfd, path, times, flags) — times not tracked; the time64 variant uClibc-ng issues
- * for touch */
 long lxp_sys_utimensat(lxp_proc_t *proc, const long a[6])
 {
-	return sys_utimensat(proc, (int)a[0], (const char *)(uintptr_t)a[1]);
+	int32_t pair[4] = {0, LXP_UTIME_NOW, 0, LXP_UTIME_NOW};
+	if (a[2] && lxp_copy_from_guest(proc, pair, (uintptr_t)a[2], sizeof(pair)))
+		return -LXP_EFAULT;
+	return sys_utimensat(proc, a, pair[1], pair[3]);
+}
+
+long lxp_sys_utimensat_time64(lxp_proc_t *proc, const long a[6])
+{
+	int64_t pair[4] = {0, LXP_UTIME_NOW, 0, LXP_UTIME_NOW};
+	if (a[2] && lxp_copy_from_guest(proc, pair, (uintptr_t)a[2], sizeof(pair)))
+		return -LXP_EFAULT;
+	/* The high halves of the guest nanosecond fields may be padding. */
+	return sys_utimensat(proc, a, (int32_t)pair[1], (int32_t)pair[3]);
 }
 
 long lxp_sys_mount(lxp_proc_t *proc, const long a[6])
