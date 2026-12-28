@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "fs/lxp_dir.h"
+#include "fs/lxp_mount.h"
 #include "fs/lxp_path.h"
 #include "fs/lxp_stat.h"
 #include "fs/lxp_vfs.h"
@@ -330,6 +331,28 @@ static long fop_fchmod_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, uint32_t mode)
 	return lxp_wfs_chmod(p, s->file_idx, mode);
 }
 
+long lxp_wfs_chown(lxp_proc_t *p, int i, uint32_t uid, uint32_t gid)
+{
+	lxp_wnode_t *node = lxp_wnode_at(i);
+	uint32_t user = p->group->uid.effective;
+	if (user && (uid != UINT32_MAX || gid != UINT32_MAX)) {
+		if (user != node->uid || (uid != UINT32_MAX && uid != user))
+			return -LXP_EPERM;
+		if (gid != UINT32_MAX && gid != node->gid && !lxp_in_group(p->group, gid, 1))
+			return -LXP_EPERM;
+	}
+	if (uid != UINT32_MAX)
+		node->uid = uid;
+	if (gid != UINT32_MAX)
+		node->gid = gid;
+	return 0;
+}
+
+static long fop_fchown_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, uint32_t uid, uint32_t gid)
+{
+	return lxp_wfs_chown(p, s->file_idx, uid, gid);
+}
+
 static long fop_fstat_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 {
 	(void)p;
@@ -388,6 +411,7 @@ const lxp_file_ops_t lxp_tmpfs_fops = {
 	.dir_path = fop_dir_path_tmpfs,
 	.fstat = fop_fstat_tmpfs,
 	.fchmod = fop_fchmod_tmpfs,
+	.fchown = fop_fchown_tmpfs,
 	.fstatfs = lxp_wfs_fstatfs,
 	.ftruncate = fop_ftruncate_tmpfs,
 	.close = fop_close_tmpfs,

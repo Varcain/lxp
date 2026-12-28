@@ -84,6 +84,16 @@ static int overlay_create(lxp_proc_t *p, const char *path, uint32_t mode)
 	return wi;
 }
 
+int lxp_in_group(const lxp_thread_group_t *group, uint32_t gid, int effective)
+{
+	if ((effective ? group->gid.effective : group->gid.real) == gid)
+		return 1;
+	for (uint32_t i = 0; i < group->ngroups; i++)
+		if (group->groups[i] == gid)
+			return 1;
+	return 0;
+}
+
 int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint32_t gid,
 			  uint32_t requested, int effective)
 {
@@ -93,15 +103,10 @@ int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint
 		return !(requested & 1u) || is_dir(mode) ||
 		       ((mode & LXP_S_IFMT) == LXP_S_IFREG && (mode & 0111u));
 
-	if (user == uid) {
+	if (user == uid)
 		mode >>= 6;
-	} else {
-		int member = (effective ? group->gid.effective : group->gid.real) == gid;
-		for (uint32_t i = 0; !member && i < group->ngroups; i++)
-			member = group->groups[i] == gid;
-		if (member)
-			mode >>= 3;
-	}
+	else if (lxp_in_group(group, gid, effective))
+		mode >>= 3;
 	return (mode & requested) == requested;
 }
 
@@ -346,16 +351,28 @@ static long overlay_rename(lxp_proc_t *p, const char *from, const char *to)
 	return lxp_wfs_rename(wi, to);
 }
 
-static long overlay_chmod(lxp_proc_t *p, const char *path, uint32_t mode)
+static int overlay_mutable_node(lxp_proc_t *p, const char *path)
 {
 	int wi = lxp_wfs_find(path);
 	if (wi >= 0 && (lxp_wnode_at(wi)->mode & LXP_S_IFMT) != LXP_S_IFLNK)
-		return lxp_wfs_chmod(p, wi, mode);
+		return wi;
 	struct lxp_stat st;
 	long rc = overlay_stat(p, path, 1, &st);
 	if (rc < 0)
 		return rc;
 	return (st.mode & LXP_S_IFMT) == LXP_S_IFLNK ? -LXP_ELOOP : -LXP_EROFS;
+}
+
+static long overlay_chmod(lxp_proc_t *p, const char *path, uint32_t mode)
+{
+	int wi = overlay_mutable_node(p, path);
+	return wi < 0 ? wi : lxp_wfs_chmod(p, wi, mode);
+}
+
+static long overlay_chown(lxp_proc_t *p, const char *path, uint32_t uid, uint32_t gid)
+{
+	int wi = overlay_mutable_node(p, path);
+	return wi < 0 ? wi : lxp_wfs_chown(p, wi, uid, gid);
 }
 
 /* Times are not tracked, but the existence check must be honest: `touch` probes with
@@ -492,6 +509,7 @@ const lxp_mount_ops_t lxp_overlay_mount_ops = {
 	.link = overlay_link,
 	.rename = overlay_rename,
 	.chmod = overlay_chmod,
+	.chown = overlay_chown,
 	.utimens = overlay_utimens,
 	.readlink = overlay_readlink,
 	.chdir = overlay_chdir,

@@ -840,6 +840,50 @@ static void test_conf_chmod(void **state)
 	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
 }
 
+static void test_conf_chown(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	uint8_t *buf = lxp_conf_alloc(fx, 256);
+	long out = (long)(uintptr_t)buf;
+	long file = (long)(uintptr_t)lxp_conf_str(fx, "/owner");
+	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT, 0, 0, 0, 0);
+	assert_true(fd >= 3);
+	const uint32_t uid = 0x80010002u, gid = 0xfffffffeu;
+	assert_int_equal(SC(&p, LXP_NR_chown32, file, uid, gid, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fstat64, fd, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG);
+	p.group->uid.effective = 2;
+	assert_int_equal(SC(&p, LXP_NR_chown32, file, uid, -1, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_fchown32, fd, -1, gid, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_fchown32, fd, UINT32_MAX, -1, 0, 0, 0), 0);
+
+	p.group->uid.effective = uid;
+	p.group->gid.effective = 42;
+	p.group->groups[0] = 43;
+	p.group->ngroups = 1;
+	assert_int_equal(SC(&p, LXP_NR_chown32, file, uid, gid, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fchown32, fd, 2, 42, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_chown32, file, -1, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_stat64, file, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
+	assert_int_equal(SC(&p, LXP_NR_chown32, file, UINT32_MAX, 42, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fstat64, fd, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, 42);
+	assert_int_equal(SC(&p, LXP_NR_fchown32, fd, -1, 43, 0, 0, 0), 0);
+	p.group->uid.effective = 0;
+	assert_int_equal(SC(&p, LXP_NR_fchown32, fd, 2, UINT32_MAX, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, file, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), 2, 43);
+	p.group->uid.effective = uid;
+	assert_int_equal(SC(&p, LXP_NR_fchmod, fd, 0777, 0, 0, 0, 0), -LXP_EPERM);
+	p.group->uid.effective = 0;
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_conf_tmpfs_owner(void **state)
 {
 	(void)state;
@@ -859,10 +903,12 @@ static void test_conf_tmpfs_owner(void **state)
 	const uint32_t uid = 0x80010002u, gid = 0xff030004u;
 	assert_int_equal(SC(&p, LXP_NR_setresgid32, -1, gid, -1, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_setresuid32, -1, uid, -1, 0, 0, 0), 0);
-	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT | LXP_O_RDWR, 0644, 0, 0, 0);
+	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT, 0644, 0, 0, 0);
 	assert_true(fd >= 3);
 	assert_int_equal(SC(&p, LXP_NR_mkdir, dir, 0755, 0, 0, 0, 0), 0);
-	assert_int_equal(SC(&p, LXP_NR_symlink, copy, sym, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_symlink, (long)(uintptr_t)lxp_conf_str(fx, "copy"), sym, 0,
+			    0, 0, 0),
+			 0);
 
 	/* Change the caller and move the file. Only a new copy gets the new IDs. */
 	assert_int_equal(SC(&p, LXP_NR_setresuid32, -1, 0, -1, 0, 0, 0), 0);
@@ -878,6 +924,12 @@ static void test_conf_tmpfs_owner(void **state)
 	assert_int_equal(SC(&p, LXP_NR_link, renamed, copy, 0, 0, 0, 0), 0);
 	assert_int_equal(SC(&p, LXP_NR_statx, LXP_AT_FDCWD, sym, 0, 0, out, 0), 0);
 	check_owner(lxp_view_statx(buf), 51, 52);
+	p.group->uid.effective = 0;
+	assert_int_equal(SC(&p, LXP_NR_chown32, sym, 61, 62, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, copy, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), 61, 62);
+	assert_int_equal(SC(&p, LXP_NR_lstat64, sym, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), uid, gid);
 
 	assert_int_equal(SC(&p, LXP_NR_unlink, renamed, 0, 0, 0, 0, 0), 0);
 	lxp_stat_view_t k, x;
@@ -886,6 +938,21 @@ static void test_conf_tmpfs_owner(void **state)
 	check_owner(x, uid, gid);
 	assert_int_equal(k.nlink, 0);
 	uint64_t ino = k.ino;
+	long replacement = SC(&p, LXP_NR_open, renamed, LXP_O_CREAT, 0600, 0, 0, 0);
+	assert_true(replacement >= 3);
+	long alias = SC(&p, LXP_NR_dup, fd, 0, 0, 0, 0, 0);
+	assert_true(alias >= 3);
+	assert_int_equal(SC(&p, LXP_NR_fchown32, alias, 71, 72, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_close, alias, 0, 0, 0, 0, 0), 0);
+	stat_fd_both(&p, fx, fd, buf, &k, &x);
+	check_owner(k, 71, 72);
+	check_owner(x, 71, 72);
+	assert_int_equal(k.nlink, 0);
+	assert_int_equal(SC(&p, LXP_NR_stat64, renamed, out, 0, 0, 0, 0), 0);
+	check_owner(lxp_view_kstat64(buf), 0, 52);
+	assert_int_equal(SC(&p, LXP_NR_close, replacement, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, renamed, 0, 0, 0, 0, 0), 0);
+	p.group->uid.effective = 51;
 	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
 
 	/* The next allocation reuses the released slot. */
@@ -2555,7 +2622,6 @@ static void test_conf_deliberate(void **state)
 
 	/* the remaining inert / sync / times stubs all accept and return 0. */
 	static const long inert0[] = {
-		LXP_NR_fchown32,
 		LXP_NR_fsync,
 		LXP_NR_fdatasync,
 		LXP_NR_utimensat_time64,
@@ -2634,6 +2700,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_tmpfs_file_modes),
 		cmocka_unit_test(test_conf_tmpfs_dir_modes),
 		cmocka_unit_test(test_conf_chmod),
+		cmocka_unit_test(test_conf_chown),
 		cmocka_unit_test(test_conf_tmpfs_owner),
 		cmocka_unit_test(test_conf_select_console),
 		cmocka_unit_test(test_conf_select_console_masked),

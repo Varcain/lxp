@@ -148,8 +148,8 @@ sched_yield	benign-stub	accepted hint; host scheduling owns fairness
 prctl	benign-stub	accepted (inert)
 setsid	benign-stub	Sets the group to the caller's task ID and returns that ID. Sessions are not tracked.
 fchmod	implemented	tmpfs owner or root, including unlinked files. Root terminal setup is inert
-fchown32	benign-stub	ownership not enforced
-chown32	benign-stub	ownership not enforced (dropbear chowns the pty)
+fchown32	implemented	tmpfs open nodes, including unlinked files. Root console and PTY slave setup is inert
+chown32	implemented	tmpfs root transfer or owner group change, follows symlinks. Root console and PTY slave setup is inert
 getgroups32	implemented	size zero queries the count, short buffers return EINVAL
 setgroups32	implemented	effective UID zero may set up to four supplementary GIDs, sorted with duplicates retained
 setuid32	implemented	effective UID zero sets all three UIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL

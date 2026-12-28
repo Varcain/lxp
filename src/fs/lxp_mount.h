@@ -40,6 +40,7 @@ typedef struct lxp_mount_ops {
 	long (*link)(lxp_proc_t *p, const char *from, const char *to);
 	long (*rename)(lxp_proc_t *p, const char *from, const char *to);
 	long (*chmod)(lxp_proc_t *p, const char *path, uint32_t mode);
+	long (*chown)(lxp_proc_t *p, const char *path, uint32_t uid, uint32_t gid);
 	long (*utimens)(lxp_proc_t *p, const char *path);
 	/** statfs of a path; when NULL, a synthetic record of type @c magic. */
 	long (*statfs)(lxp_proc_t *p, const char *path, struct lxp_statfs64 *st);
@@ -80,6 +81,7 @@ long lxp_mount_follow(lxp_proc_t *p, char *abspath, int effective);
 int lxp_overlay_permitted(const lxp_proc_t *p, uint32_t mode, uint32_t uid, uint32_t gid,
 			  uint32_t requested, int effective);
 long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective);
+int lxp_in_group(const lxp_thread_group_t *group, uint32_t gid, int effective);
 
 /** Whether the guest's effective IDs permit executing this resolved rootfs file. */
 int lxp_rootfs_executable(const lxp_proc_t *p, const lxp_file_t *file);

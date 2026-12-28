@@ -72,6 +72,15 @@ Rootfs mode changes return `EROFS`. For root, terminal setup,
 existing synthetic names and writable hostfs targets accept mode changes
 without storing them.
 
+On tmpfs, `chown32` follows final symlinks and `fchown32` uses the open
+node, including read-only descriptors and unlinked files. Effective UID
+zero may set either ID. Owners may repeat their UID and retain their GID
+or select their effective or a supplementary GID. Each all-ones ID leaves
+that field unchanged. Both omitted IDs still require a valid target.
+A rejected request leaves both IDs intact. Rootfs and external mounts
+do not support ownership changes. Root setup of consoles and live PTY
+slaves succeeds without storing ownership.
+
 On rootfs and tmpfs, `access`, `faccessat` and `faccessat2` follow the final
 symlink and check the target using real IDs. `faccessat2` accepts
 `AT_EACCESS` to select effective IDs and rejects other flags with `EINVAL`.

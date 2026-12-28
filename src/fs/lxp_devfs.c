@@ -168,6 +168,24 @@ static long devfs_stat(lxp_proc_t *p, const char *path, int follow, struct lxp_s
 	return -LXP_ENOENT;
 }
 
+/* Accept root login and Dropbear setup without storing terminal ownership. */
+static long devfs_chown(lxp_proc_t *p, const char *path, uint32_t uid, uint32_t gid)
+{
+	(void)uid;
+	(void)gid;
+	const struct console_node *c = console_node(path);
+	int terminal = c && c->idx == 2;
+#if LXP_ENABLE_PTY
+	int num = pts_number(path);
+	if (num >= 0) {
+		if (!lxp_pty_exists(num))
+			return -LXP_ENOENT;
+		terminal = 1;
+	}
+#endif
+	return terminal && !p->group->uid.effective ? 0 : -LXP_EPERM;
+}
+
 static long devfs_access(lxp_proc_t *p, const char *path, int mode)
 {
 	struct lxp_stat st;
@@ -181,6 +199,7 @@ static long devfs_access(lxp_proc_t *p, const char *path, int mode)
 const lxp_mount_ops_t lxp_devfs_mount_ops = {
 	.holds = devfs_holds,
 	.open = devfs_open,
+	.chown = devfs_chown,
 	.stat = devfs_stat,
 	.access = devfs_access,
 	.magic = LXP_TMPFS_MAGIC, /* devtmpfs reports tmpfs */

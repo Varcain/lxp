@@ -5,7 +5,7 @@
  * This file is part of the lxp module (the OS-agnostic Linux personality).
  *
  * Path-name syscalls: open, stat, statx and statfs, readlink, access, directory and
- * link creation and removal, rename, chmod, utimensat, mount, getcwd and chdir. Each
+ * link creation and removal, rename, chmod, chown, utimensat, mount, getcwd and chdir. Each
  * resolves the path and routes it to the namespace that owns it.
  */
 #include "sys/lxp_sys.h"
@@ -716,6 +716,39 @@ long lxp_sys_linkat(lxp_proc_t *proc, const long a[6])
 {
 	return sys_link(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2],
 			(const char *)(uintptr_t)a[3]);
+}
+
+long lxp_sys_chown(lxp_proc_t *proc, const long a[6])
+{
+	char path[LXP_PATH_MAX];
+	long rc = resolve_target(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], path, 1);
+	if (rc < 0)
+		return rc;
+	const lxp_mount_ops_t *m = lxp_mount_of(proc, path);
+	if (m->chown)
+		return m->chown(proc, path, (uint32_t)a[1], (uint32_t)a[2]);
+	if (m == &lxp_procfs_mount_ops)
+		return name_unsupported(proc, m, path, NAME_REMOVE);
+	return proc->group->uid.effective ? -LXP_EPERM : -LXP_EROFS;
+}
+
+long lxp_sys_fchown(lxp_proc_t *proc, const long a[6])
+{
+	lxp_ofd_t *s = lxp_fd_description(proc, (int)a[0]);
+	if (!s)
+		return -LXP_EBADF;
+	const lxp_file_ops_t *ops = lxp_vfs_ops(s);
+	if (ops && ops->fchown)
+		return ops->fchown(proc, s, (uint32_t)a[1], (uint32_t)a[2]);
+	if (s->kind == LXP_FD_FILE)
+		return -LXP_EROFS;
+	if (proc->group->uid.effective)
+		return -LXP_EPERM;
+	if (s->kind == LXP_FD_NET || s->kind == LXP_FD_HOSTFS)
+		return -LXP_EROFS;
+	if ((s->kind == LXP_FD_CONSOLE && s->file_idx <= 2) || (s->kind == LXP_FD_PTY && !s->rw))
+		return 0;
+	return -LXP_EPERM;
 }
 
 long lxp_sys_fchmod(lxp_proc_t *proc, const long a[6])

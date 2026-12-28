@@ -934,6 +934,75 @@ static void test_chmod_targets(void **state)
 	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/tmp/wd", NULL), 0);
 	assert_int_equal(parent->mode, LXP_S_IFDIR | 0600u);
 	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_close, dir, 0, 0, 0), 0);
+	world_end(&g_proc);
+}
+
+static void test_chown_targets(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long archive = open_path(fx, "/bin/sh", 0);
+	long host = open_path(fx, "/data/f", 0);
+	assert_true(archive >= 0 && host >= 0);
+	tmpfs_symlink(fx, "missing", "/tmp/broken");
+	tmpfs_symlink(fx, "loop", "/tmp/loop");
+	tmpfs_symlink(fx, "/data/f", "/tmp/host");
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, -1, -1, -1, 0), E(BADF));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, archive, -1, -1, 0), E(ROFS));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, 0, -1, -1, 0), E(FAULT));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, ""), -1, -1, 0), E(NOENT));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/broken"), -1, -1, 0),
+			 E(NOENT));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/loop"), 1, 2, 0), E(LOOP));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/"), -1, -1, 0), E(ROFS));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/bin/sh"), 1, 2, 0), E(ROFS));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/host"), 1, 2, 0), E(ROFS));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, 1, 2, 0), E(ROFS));
+	lxp_wnode_t *dir = lxp_wnode_at(lxp_wfs_find("/tmp/wd"));
+	dir->mode = LXP_S_IFDIR | 01777u;
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/wd"), 1, 2, 0), 0);
+	assert_int_equal(dir->uid, 1);
+	assert_int_equal(dir->gid, 2);
+	assert_int_equal(dir->mode, LXP_S_IFDIR | 01777u);
+	g_proc.group->uid.effective = 1;
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/chain"), -1, -1, 0), E(ACCES));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/host"), 1, 2, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, 1, 2, 0), E(PERM));
+	g_proc.group->uid.effective = 0;
+	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, -1, -1, 0), E(BADF));
+	assert_int_equal(call(&g_proc, LXP_NR_close, archive, 0, 0, 0), 0);
+	world_end(&g_proc);
+}
+
+static void test_chown_terminals(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	long master = open_path(fx, "/dev/ptmx", LXP_O_RDWR);
+	long slave = open_path(fx, "/dev/pts/0", LXP_O_RDWR);
+	long path = str(fx, "/dev/pts/0");
+	long nullfd = open_path(fx, "/dev/null", 0);
+	assert_true(master >= 0 && slave >= 0 && nullfd >= 0);
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/dev/console"), 1, 2, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, 0, 1, 2, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, path, 1, 2, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, slave, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, master, 1, 2, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, nullfd, 1, 2, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/dev/null"), 1, 2, 0), E(PERM));
+	g_proc.group->uid.effective = 1;
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, path, 0, 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, slave, 0, 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, 0, 0, 0, 0), E(PERM));
+	g_proc.group->uid.effective = 0;
+	assert_int_equal(call(&g_proc, LXP_NR_close, slave, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_close, master, 0, 0, 0), 0);
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, path, 0, 0, 0), E(NOENT));
+	assert_int_equal(call(&g_proc, LXP_NR_close, nullfd, 0, 0, 0), 0);
 	world_end(&g_proc);
 }
 
@@ -1340,6 +1409,8 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_tmpfs_symlinks_are_followed),
 		cmocka_unit_test(test_exec_from_tmpfs),
 		cmocka_unit_test(test_chmod_targets),
+		cmocka_unit_test(test_chown_targets),
+		cmocka_unit_test(test_chown_terminals),
 		cmocka_unit_test(test_directory_search),
 		cmocka_unit_test(test_search_base_and_ids),
 		cmocka_unit_test(test_root_parent_stat),

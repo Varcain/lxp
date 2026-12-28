@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 161 LXP_NR_* — 135 implemented, 10 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 161 LXP_NR_* — 137 implemented, 8 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -102,12 +102,12 @@ Surface: 161 LXP_NR_* — 135 implemented, 10 benign-stub, 0 refused-eopnotsupp,
 | 204 | setregid32 | implemented | unless effective UID is zero, real may take old real or effective, effective may take any old GID. Supplying real or an effective GID different from old real refreshes saved |
 | 205 | getgroups32 | implemented | size zero queries the count, short buffers return EINVAL |
 | 206 | setgroups32 | implemented | effective UID zero may set up to four supplementary GIDs, sorted with duplicates retained |
-| 207 | fchown32 | benign-stub | ownership not enforced |
+| 207 | fchown32 | implemented | tmpfs open nodes, including unlinked files. Root console and PTY slave setup is inert |
 | 208 | setresuid32 | implemented | effective UID zero may choose any UIDs, others may reuse old UIDs only. As for setreuid32, UINT32_MAX skips a field |
 | 209 | getresuid32 | implemented | thread group real, effective and saved UIDs. Requires three writable outputs |
 | 210 | setresgid32 | implemented | effective UID zero may choose any GIDs, others may reuse old GIDs only. As for setregid32, UINT32_MAX skips a field |
 | 211 | getresgid32 | implemented | thread group real, effective and saved GIDs. Requires three writable outputs |
-| 212 | chown32 | benign-stub | ownership not enforced (dropbear chowns the pty) |
+| 212 | chown32 | implemented | tmpfs root transfer or owner group change, follows symlinks. Root console and PTY slave setup is inert |
 | 213 | setuid32 | implemented | effective UID zero sets all three UIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL |
 | 214 | setgid32 | implemented | effective UID zero sets all three GIDs, otherwise effective may take real or saved. UINT32_MAX returns EINVAL |
 | 217 | getdents64 | implemented |  |

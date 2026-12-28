@@ -71,6 +71,8 @@ long lxp_sys_symlinkat(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_link(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_linkat(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_fchmod(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_chown(lxp_proc_t *proc, const long a[6]);
+long lxp_sys_fchown(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_chmod(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_fchmodat(lxp_proc_t *proc, const long a[6]);
 long lxp_sys_utimensat(lxp_proc_t *proc, const long a[6]);

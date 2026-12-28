@@ -65,6 +65,7 @@ struct lxp_file_ops {
 	long (*fstatfs)(lxp_proc_t *p, lxp_ofd_t *f, struct lxp_statfs64 *st);
 	/** fchmod(2) on a live descriptor, regardless of its access mode. */
 	long (*fchmod)(lxp_proc_t *p, lxp_ofd_t *f, uint32_t mode);
+	long (*fchown)(lxp_proc_t *p, lxp_ofd_t *f, uint32_t uid, uint32_t gid);
 	/** ftruncate64(2): set the file's size to @p length: 0 or a negated errno. NULL
 	 *  means the kind cannot be truncated (the syscall returns -EINVAL). */
 	long (*ftruncate)(lxp_proc_t *p, lxp_ofd_t *f, uint64_t length);

@@ -390,9 +390,7 @@ long lxp_sys_setsid(lxp_proc_t *proc, const long a[6])
 	return proc->pid;
 }
 
-/* Process-control and fs-mode setup, accepted and inert: prctl; sched_yield (a hint —
- * host preemption/admission owns fairness); fchown32/chown32 (login and dropbear
- * request terminal ownership changes).
+/* prctl and sched_yield are accepted and inert. The host owns scheduling fairness.
  * CPU privilege remains engine-enforced (nPRIV/user). */
 long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 {
