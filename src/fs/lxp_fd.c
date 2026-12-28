@@ -10,6 +10,9 @@
 
 #include "fs/lxp_fd_private.h"
 
+#if LXP_ENABLE_DEV
+#include "dev/lxp_dev.h"
+#endif
 #include "fs/lxp_lock.h"
 #include "fs/lxp_vfs.h"
 #if LXP_ENABLE_FS
@@ -34,12 +37,21 @@ static lxp_ofd_t *fd_lookup(lxp_proc_t *proc, int fd)
 
 lxp_ofd_t *lxp_fd_description(lxp_proc_t *proc, int fd)
 {
-	return fd_lookup(proc, fd);
+	lxp_ofd_t *ofd = fd_lookup(proc, fd);
+	if (!ofd || lxp_proc_is_root(proc))
+		return ofd;
+	if (ofd->kind == LXP_FD_HOSTFS || ofd->kind == LXP_FD_NET)
+		return NULL;
+#if LXP_ENABLE_DEV
+	if (ofd->kind == LXP_FD_DEV && lxp_dev_is_block(ofd->file_idx))
+		return NULL;
+#endif
+	return ofd;
 }
 
 uint8_t lxp_fd_kind(const lxp_proc_t *proc, int fd)
 {
-	const lxp_ofd_t *ofd = fd_lookup((lxp_proc_t *)proc, fd);
+	const lxp_ofd_t *ofd = lxp_fd_description((lxp_proc_t *)proc, fd);
 	return ofd ? ofd->kind : LXP_FD_FREE;
 }
 
@@ -187,7 +199,7 @@ static int fd_retain(lxp_ofd_t *ofd)
 
 int lxp_fd_dup_to(lxp_proc_t *proc, int oldfd, int newfd, int cloexec)
 {
-	lxp_ofd_t *ofd = fd_lookup(proc, oldfd);
+	lxp_ofd_t *ofd = lxp_fd_description(proc, oldfd);
 	if (!ofd)
 		return -LXP_EBADF;
 	if (newfd < 0 || newfd >= LXP_MAX_FDS)
@@ -209,7 +221,7 @@ int lxp_fd_dup_to(lxp_proc_t *proc, int oldfd, int newfd, int cloexec)
 
 int lxp_fd_dup_min(lxp_proc_t *proc, int oldfd, int minfd, int cloexec)
 {
-	lxp_ofd_t *ofd = fd_lookup(proc, oldfd);
+	lxp_ofd_t *ofd = lxp_fd_description(proc, oldfd);
 	if (!ofd)
 		return -LXP_EBADF;
 	if (minfd < 0 || minfd >= LXP_MAX_FDS)

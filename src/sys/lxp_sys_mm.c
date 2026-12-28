@@ -54,6 +54,11 @@ static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int f
 		return -LXP_EINVAL;
 
 	int file = !(flags & LXP_MAP_ANONYMOUS) && fd >= 0;
+	lxp_wait_t *w = &p->wait;
+	int resume = file && w->kind == LXP_WAIT_HOSTFS && w->data.hostfs.map;
+	/* A sibling may have replaced the fd while this /data copy was parked. */
+	if (resume && !lxp_proc_is_root(p))
+		return -LXP_EBADF;
 	if (file) {
 		lxp_ofd_t *s = lxp_fd_description(p, fd);
 		if (!s)
@@ -75,8 +80,6 @@ static long sys_mmap2(lxp_proc_t *p, uintptr_t addr, size_t len, int prot, int f
 			return -LXP_ENODEV;
 	}
 
-	lxp_wait_t *w = &p->wait;
-	int resume = file && w->kind == LXP_WAIT_HOSTFS && w->data.hostfs.map;
 	uint8_t *m = resume ? (uint8_t *)w->data.hostfs.map
 			    : lxp_arena_alloc_tracked(p->mm->arena, len);
 	size_t done = resume ? w->data.hostfs.done : 0;

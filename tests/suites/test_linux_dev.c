@@ -1443,6 +1443,13 @@ static void test_dev_block_geometry_partitions_and_64bit_io(void **state)
 	assert_int_equal(g_block_last_count, 1);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_fsync, fd, 0, 0, 0, 0, 0), 0);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, fd, TEST_BLKRRPART, 0, 0, 0, 0), 0);
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_fd_kind(&p, fd), LXP_FD_FREE);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_ioctl, fd, TEST_BLKSSZGET,
+				     (long)(uintptr_t)&sector_size, 0, 0, 0),
+			 -LXP_ENOTTY);
+	assert_int_equal(lxp_syscall(&p, LXP_NR_pread64, fd, (long)(uintptr_t)&byte, 1, 0, 0, 0),
+			 -LXP_EBADF);
 	assert_int_equal(lxp_syscall(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
 	assert_int_equal(g_block_write_opens, 0);
 	lxp_providers_publish(saved_net, saved_display, saved_fs, NULL);
@@ -1734,6 +1741,10 @@ static void test_dev_block_full_count(void **state)
 	long fd = block_async_setup(&p, &arena);
 	assert_true(fd >= 3);
 
+	p.group->uid.effective = 1000;
+	assert_int_equal(block_io(&p, LXP_NR_read, fd, 65536u, 0), -LXP_EBADF);
+	assert_int_equal(g_async.chunks, 0u);
+	p.group->uid.effective = 0;
 	memset(g_big, 0, sizeof(g_big));
 	assert_int_equal(block_io(&p, LXP_NR_read, fd, 65536u, 0), 65536);
 	assert_true(big_matches(P1_BASE, 65536u));

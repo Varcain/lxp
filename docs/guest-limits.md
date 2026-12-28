@@ -56,6 +56,13 @@ A parked request checks privilege again on retry. Cancellation cannot
 undo work the provider already performed. Global `sync` returns success
 for everyone and flushes open provider files only for effective UID zero.
 
+Using an open FAT, 9P or raw block descriptor requires effective UID
+zero, even after duplication or inheritance. Other callers can still
+close or replace it. Reads, writes and duplication return `EBADF`,
+`poll` reports `POLLNVAL` and `ioctl` returns `ENOTTY`. A privilege drop
+also stops a parked FAT mapping or 9P request on retry. It cannot revoke
+an existing mapping or undo data already delivered.
+
 New tmpfs files, directories and symlinks record the creator's effective
 UID and GID. A tmpfs `link` creates an independent copy owned by the caller.
 Path and descriptor stat calls report these IDs across credential changes
@@ -98,8 +105,8 @@ read-only and `O_CREAT` cannot replace an existing rootfs name.
 
 Opening an existing local file checks effective IDs. `O_TRUNC` also
 requires write permission, even on a read-only open. A new file's mode
-applies to subsequent opens. Credential changes leave open descriptors'
-rights intact.
+applies to subsequent opens. Credential changes leave the rights of
+open local files intact.
 
 Creating or removing a local name requires write and search permission
 on its parent directory using effective IDs. Rename checks both parents.

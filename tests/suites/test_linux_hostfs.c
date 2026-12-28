@@ -15,6 +15,7 @@
 #include "lxp_guest.h"
 #include "lxp_syscall.h"
 #include "fs/lxp_hostfs.h"
+#include "fs/lxp_fd_private.h"
 #include "lxp_provider.h"
 #include "proc/lxp_procfs.h"
 
@@ -1284,6 +1285,90 @@ static void test_hostfs_mmap_fills_across_parks(void **state)
 	}
 }
 
+static void test_hostfs_inherited_descriptors(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	long fd = call(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+		       LXP_O_RDWR | LXP_O_CLOEXEC);
+	assert_true(fd >= 3);
+	long alias = call(&p, LXP_NR_dup, fd, 0, 0);
+	assert_true(alias >= 3);
+	long dir = call(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data", LXP_O_RDONLY);
+	assert_true(dir >= 3);
+	uint8_t buf[128] = {0};
+	long arg = (long)(uintptr_t)buf;
+	lxp_thread_group_t *group = p.group;
+	p.group = NULL;
+	assert_null(lxp_fd_description(&p, fd));
+	assert_true(lxp_fd_backing(&p, fd) >= 0);
+	p.group = group;
+	p.group->uid.effective = 1000;
+	assert_int_equal(lxp_fd_kind(&p, fd), LXP_FD_FREE);
+	assert_int_equal(call(&p, LXP_NR_read, alias, arg, 1), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_write, fd, arg, 1), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_dup, fd, 0, 0), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_dup2, fd, fd, 0), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_fcntl64, fd, LXP_F_GETFD, 0), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_flock, fd, LXP_LOCK_EX, 0), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_fstat64, fd, arg, 0), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_syncfs, fd, 0, 0), -LXP_EBADF);
+	assert_int_equal(call(&p, LXP_NR_getdents64, dir, arg, sizeof(buf)), -LXP_EBADF);
+	assert_int_equal(mmap_data(&p, 4096, MM_PROT_R, MM_PRIVATE, fd), -LXP_EBADF);
+	struct lxp_pollfd pf = {.fd = fd, .events = LXP_POLLIN};
+	assert_int_equal(call(&p, LXP_NR_poll, (long)(uintptr_t)&pf, 1, 0), 1);
+	assert_int_equal(pf.revents, LXP_POLLNVAL);
+	assert_int_equal(g_sync_count, 0);
+	assert_int_equal(call(&p, LXP_NR_close, dir, 0, 0), 0);
+	lxp_fd_close_on_exec(&p);
+	assert_int_equal(call(&p, LXP_NR_close, fd, 0, 0), -LXP_EBADF);
+	p.group->uid.effective = 0;
+	assert_int_equal(call(&p, LXP_NR_read, alias, arg, 5), 5);
+	assert_memory_equal(buf, "hello", 5);
+	p.group->uid.effective = 1000;
+	assert_int_equal(call(&p, LXP_NR_dup2, 1, alias, 0), alias);
+	assert_int_equal(g_close_count, 2);
+	assert_int_equal(call(&p, LXP_NR_close, alias, 0, 0), 0);
+}
+
+static void test_hostfs_mmap_privilege_drop(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	p.pid = 42;
+	long local = call(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/tmp/local",
+			  LXP_O_RDWR | LXP_O_CREAT);
+	assert_true(local >= 3);
+	long fd = call(&p, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t) "/data/hello.txt",
+		       LXP_O_RDONLY);
+	assert_true(fd >= 3);
+	size_t used = lxp_arena_used(&arena);
+	g_chunk_cap = 2;
+	g_async_ready = g_async_each = 1;
+	for (int replace = 0; replace <= 1; replace++) {
+		g_cancelled_owner = 0;
+		g_async_once = 1;
+		assert_int_equal(mmap_data(&p, 4096, MM_PROT_R, MM_PRIVATE, fd), -LXP_EAGAIN);
+		long m = mmap_data(&p, 4096, MM_PROT_R, MM_PRIVATE, fd);
+		assert_int_equal(m, -LXP_EAGAIN);
+		assert_true(p.wait.data.hostfs.done > 0);
+		uint64_t owner = p.wait.data.hostfs.owner;
+		p.group->uid.effective = 1000;
+		if (replace)
+			assert_int_equal(call(&p, LXP_NR_dup2, local, fd, 0), fd);
+		assert_int_equal(rerun_parked(&p, m, 4), -LXP_EBADF);
+		assert_int_equal(g_cancelled_owner, owner);
+		assert_int_equal(lxp_arena_used(&arena), used);
+		p.group->uid.effective = 0;
+	}
+	assert_int_equal(call(&p, LXP_NR_close, fd, 0, 0), 0);
+	assert_int_equal(call(&p, LXP_NR_close, local, 0, 0), 0);
+}
+
 /* A fill interrupted while parked (fatal signal or exit) frees its block; the
  * restarted call starts over and maps the whole file. */
 static void test_hostfs_mmap_interrupted_fill(void **state)
@@ -1623,6 +1708,8 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_open_cleanup),
 		cmocka_unit_test(test_hostfs_unmount_with_reserved_open),
 		cmocka_unit_test(test_hostfs_mmap_fills_across_parks),
+		cmocka_unit_test(test_hostfs_inherited_descriptors),
+		cmocka_unit_test(test_hostfs_mmap_privilege_drop),
 		cmocka_unit_test(test_hostfs_mmap_interrupted_fill),
 		cmocka_unit_test(test_hostfs_mmap_shared_write_is_enodev),
 		cmocka_unit_test(test_hostfs_readlink_keeps_stat_errors),

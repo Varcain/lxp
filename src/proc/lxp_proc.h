@@ -498,9 +498,10 @@ static inline int lxp_sig_nocldstop(const lxp_proc_t *proc)
 	return proc && proc->sighand && proc->sighand->nocldstop;
 }
 
-/** Descriptor introspection for descriptor-aware backing-object layers. */
+/** Guest-visible description and kind under the current credentials. */
 lxp_ofd_t *lxp_fd_description(lxp_proc_t *proc, int fd);
 uint8_t lxp_fd_kind(const lxp_proc_t *proc, int fd);
+/** Internal backing for lifetime management, independent of guest access. */
 int lxp_fd_backing(const lxp_proc_t *proc, int fd);
 /* The process layer returns 0 or a negated errno: -EINVAL for bad arguments, -ENOMEM when
  * an object pool is exhausted, -EAGAIN when a shared object's reference count is full. */

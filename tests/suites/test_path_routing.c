@@ -925,7 +925,7 @@ static void test_chmod_targets(void **state)
 	g_proc.group->uid.effective = 1;
 	assert_int_equal(call(&g_proc, LXP_NR_fchmodat, dir, link, 0, 0), E(PERM));
 	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/tmp/host", NULL), E(ACCES));
-	assert_int_equal(call(&g_proc, LXP_NR_fchmod, host, 0, 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_fchmod, host, 0, 0, 0), E(BADF));
 	assert_int_equal(call(&g_proc, LXP_NR_fchmod, slave, 0, 0, 0), E(PERM));
 	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/dev/pts/0", NULL), E(PERM));
 	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/chain", NULL), E(ACCES));
@@ -977,7 +977,7 @@ static void test_chown_targets(void **state)
 	g_proc.group->uid.effective = 1;
 	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/chain"), -1, -1, 0), E(ACCES));
 	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/host"), 1, 2, 0), E(ACCES));
-	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, 1, 2, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, 1, 2, 0), E(BADF));
 	g_proc.group->uid.effective = 0;
 	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);
 	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, -1, -1, 0), E(BADF));
@@ -1010,7 +1010,7 @@ static void test_utimensat_targets(void **state)
 	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/loop"), 0, 0), E(LOOP));
 	g_proc.group->uid.effective = 1;
 	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/host"), 0, 0), E(ACCES));
-	assert_int_equal(call(&g_proc, nr, host, 0, 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, nr, host, 0, 0, 0), E(BADF));
 	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/dev/null"), 0, 0), E(PERM));
 	g_proc.group->uid.effective = 0;
 	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);

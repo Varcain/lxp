@@ -595,7 +595,36 @@ static void test_netfs_browse(void **state)
 	assert_true(fd >= 3);
 	assert_int_equal(lxp_fd_kind(&p, fd), LXP_FD_NET);
 	char rb[32] = {0};
+	/* Drop effective privilege both before submission and with a read on the wire. */
+	char untouched = '!';
+	for (int sent = 0; sent <= 1; sent++) {
+		assert_int_equal(call_as_owner(&p, 1, LXP_NR_read, fd, (long)(uintptr_t)&untouched,
+					       1, 0, 0, 0),
+				 0);
+		if (sent)
+			assert_int_equal(retry_as_owner(&p, 1), -LXP_EAGAIN);
+		p.group->uid.effective = 1000;
+		assert_int_equal(retry_as_owner(&p, 2), -LXP_ESTALE);
+		assert_int_equal(retry_as_owner(&p, 1), -LXP_EBADF);
+		assert_int_equal(p.wait.data.io.request, -1);
+		(void)lxp_wait_complete(&p, LXP_WAIT_NETFS);
+		assert_int_equal(call_as_owner(&p, 1, LXP_NR_read, fd, (long)(uintptr_t)rb,
+					       sizeof(rb), 0, 0, 0),
+				 -LXP_EBADF);
+		assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+		p.group->uid.effective = 0;
+	}
+	assert_int_equal(call_as_owner(&p, 1, LXP_NR_openat, LXP_AT_FDCWD,
+				       (long)(uintptr_t) "/mnt/pi/hello.txt", LXP_O_RDONLY, 0, 0,
+				       0),
+			 0);
+	p.group->uid.effective = 1000;
+	assert_int_equal(retry_as_owner(&p, 1), -LXP_EACCES);
+	assert_int_equal(p.wait.data.io.request, -1);
+	(void)lxp_wait_complete(&p, LXP_WAIT_NETFS);
+	p.group->uid.effective = 0;
 	long got = call_pump(&p, LXP_NR_read, fd, (long)(uintptr_t)rb, sizeof(rb), 0, 0, 0);
+	assert_int_equal(untouched, '!');
 	assert_int_equal(got, 12);
 	assert_memory_equal(rb, "hello world\n", 12);
 	/* a second read at EOF returns 0. */

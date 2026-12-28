@@ -1497,6 +1497,11 @@ long lxp_netfs_retry(lxp_proc_t *p)
 	struct netfs_req *r = &g_req[ri];
 	if (!lxp_slot_ref_equal(r->owner, owner))
 		return -LXP_ESTALE;
+	if (!lxp_proc_is_root(p)) {
+		int by_fd = r->op == LXP_NETFSW_READ || r->op == LXP_NETFSW_GETDENTS;
+		lxp_netfs_cancel_owner(p, owner);
+		return by_fd ? -LXP_EBADF : -LXP_EACCES;
+	}
 	uint64_t now = 0;
 	lxp_time_us(&now);
 	pump(p, now);
