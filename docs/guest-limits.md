@@ -77,6 +77,13 @@ requires write permission, even on a read-only open. A new file's mode
 applies to subsequent opens. Credential changes leave open descriptors'
 rights intact.
 
+Creating or removing a local name requires write and search permission
+on its parent directory using effective IDs. Rename checks both parents.
+In a sticky directory, only UID zero, the directory owner or the entry
+owner can remove or replace that entry. A copy made by `link` also
+requires read permission on the source itself, including when the bytes
+copied are a symlink's target string.
+
 Guest `execve` checks effective IDs on rootfs and tmpfs programs and
 scripts, including rootfs re-execution via `/proc/self/exe`. Script
 interpreters and dynamic loaders must also be executable regular files
@@ -90,8 +97,7 @@ through final symlink chains, including for `F_OK`. Other operations use
 effective IDs. `chdir` also requires search on its destination. Guest
 execution checks the parents of the saved image and interpreters too.
 Flat archive tables may omit directory entries. Leading symlinks remain
-unsupported. These checks do not enforce write permission for name
-changes or provide cross-user isolation.
+unsupported. These checks do not provide cross-user isolation.
 
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports

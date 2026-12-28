@@ -23,34 +23,54 @@ static int is_dir(uint32_t mode)
 	return (mode & LXP_S_IFMT) == LXP_S_IFDIR;
 }
 
-/* A new name needs an existing directory above it, reached through any symlinks: ENOENT
- * for a missing ancestor, or ENOTDIR for the nearest existing one that is not a directory. */
-static long parent_check(lxp_proc_t *p, const char *path)
+/* Only the immediate parent needs write permission. If it is missing, keep looking
+ * for a non-directory ancestor to distinguish ENOTDIR from ENOENT. */
+static long parent_check(lxp_proc_t *p, const char *path, int victim)
 {
 	char dir[LXP_PATH_MAX];
 	char real[LXP_PATH_MAX];
 	struct lxp_stat st;
-	long rc = 0;
+	int missing = 0;
 	if (strlen(path) >= sizeof(dir))
 		return -LXP_ENAMETOOLONG;
 	strcpy(dir, path);
 	for (;;) {
 		char *slash = strrchr(dir, '/');
-		if (!slash || slash == dir)
-			return rc; /* reached the root */
-		*slash = '\0';
+		if (!slash)
+			return -LXP_ENOENT;
+		if (slash == dir)
+			dir[1] = '\0'; /* check "/" itself */
+		else
+			*slash = '\0';
 		strcpy(real, dir);
-		long fr = lxp_mount_follow(p, real, 1);
-		if (fr < 0)
-			return fr;
+		long rc = lxp_mount_follow(p, real, 1);
+		if (rc < 0)
+			return rc;
 		const lxp_mount_ops_t *m = lxp_mount_of(p, real);
-		if (m->stat && m->stat(p, real, 1, &st) == 0) {
-			if ((st.mode & LXP_S_IFMT) == LXP_S_IFLNK)
-				return -LXP_ELOOP; /* a rootfs link the follow gave up on */
-			return is_dir(st.mode) ? rc : -LXP_ENOTDIR;
-		}
-		rc = -LXP_ENOENT;
+		/* A local spelling can lead to a provider through a parent link. */
+		if (m != &lxp_overlay_mount_ops && p->group->uid.effective)
+			return -LXP_EACCES;
+		rc = m->stat ? m->stat(p, real, 1, &st) : -LXP_ENOENT;
+		if (rc == 0)
+			break;
+		/* A parked provider can replay only one stat per operation. */
+		if (m != &lxp_overlay_mount_ops || rc != -LXP_ENOENT || slash == dir)
+			return rc;
+		missing = 1;
 	}
+	if ((st.mode & LXP_S_IFMT) == LXP_S_IFLNK)
+		return -LXP_ELOOP;
+	if (!is_dir(st.mode))
+		return -LXP_ENOTDIR;
+	if (missing)
+		return -LXP_ENOENT;
+	if (!lxp_overlay_permitted(p, st.mode, st.uid, st.gid, 3, 1))
+		return -LXP_EACCES;
+	uint32_t uid = p->group->uid.effective;
+	if (victim >= 0 && (st.mode & 01000u) && uid && uid != st.uid &&
+	    uid != lxp_wnode_at(victim)->uid)
+		return -LXP_EPERM;
+	return 0;
 }
 
 static int overlay_create(lxp_proc_t *p, const char *path, uint32_t mode)
@@ -117,7 +137,7 @@ static long overlay_open(lxp_proc_t *p, const char *path, int flags, uint32_t cr
 		}
 		if (!(flags & LXP_O_CREAT))
 			return -LXP_ENOENT;
-		long rc = parent_check(p, path);
+		long rc = parent_check(p, path, -1);
 		if (rc < 0)
 			return rc;
 		create_mode &= 0777u & ~p->fs_context->umask;
@@ -199,7 +219,7 @@ static long overlay_mkdir(lxp_proc_t *p, const char *path, uint32_t mode)
 {
 	if (overlay_exists(p, path))
 		return -LXP_EEXIST;
-	long rc = parent_check(p, path);
+	long rc = parent_check(p, path, -1);
 	if (rc < 0)
 		return rc;
 	mode &= 01777u & ~p->fs_context->umask;
@@ -217,6 +237,11 @@ static long overlay_remove(lxp_proc_t *p, const char *path, int dir)
 		return -LXP_ENOTDIR;
 	if (!dir && node_is_dir)
 		return -LXP_EISDIR;
+	if (p->group->uid.effective) {
+		long rc = parent_check(p, path, wi);
+		if (rc < 0)
+			return rc;
+	}
 	for (int j = 0; node_is_dir && j < LXP_NWNODE; j++)
 		if (lxp_wnode_at(j)->used && lxp_path_child_name(path, lxp_wnode_at(j)->path))
 			return -LXP_ENOTEMPTY;
@@ -229,7 +254,7 @@ static long overlay_symlink(lxp_proc_t *p, const char *target, size_t target_len
 {
 	if (overlay_exists(p, path))
 		return -LXP_EEXIST;
-	long rc = parent_check(p, path);
+	long rc = parent_check(p, path, -1);
 	if (rc < 0)
 		return rc;
 	int wi = overlay_create(p, path, LXP_S_IFLNK | 0777u);
@@ -257,25 +282,33 @@ static long overlay_link(lxp_proc_t *p, const char *from, const char *to)
 		return -LXP_EEXIST;
 	const uint8_t *src;
 	size_t len;
-	uint32_t mode;
+	uint32_t mode, uid, gid;
 	int wi = lxp_wfs_find(from);
 	if (wi >= 0) {
-		src = lxp_wnode_at(wi)->data;
-		len = lxp_wnode_at(wi)->size;
-		mode = lxp_wnode_at(wi)->mode;
+		const lxp_wnode_t *node = lxp_wnode_at(wi);
+		src = node->data;
+		len = node->size;
+		mode = node->mode;
+		uid = node->uid;
+		gid = node->gid;
 	} else {
 		int fi = lxp_fs_lookup(p, from);
 		if (fi < 0)
 			return -LXP_ENOENT;
-		src = p->fs[fi].data;
-		len = p->fs[fi].size;
-		mode = lxp_file_mode(&p->fs[fi]);
+		const lxp_file_t *file = &p->fs[fi];
+		src = file->data;
+		len = file->size;
+		mode = lxp_file_mode(file);
+		uid = file->uid;
+		gid = file->gid;
 	}
-	long rc = parent_check(p, to);
+	long rc = parent_check(p, to, -1);
 	if (rc < 0)
 		return rc;
 	if (is_dir(mode))
 		return -LXP_EPERM;
+	if (!lxp_overlay_permitted(p, mode, uid, gid, 4, 1))
+		return -LXP_EACCES;
 	int ni = overlay_create(p, to, LXP_S_IFREG | (mode & 0777u));
 	if (ni < 0)
 		return -LXP_ENOSPC;
@@ -296,9 +329,18 @@ static long overlay_rename(lxp_proc_t *p, const char *from, const char *to)
 	int wi = lxp_wfs_find(from);
 	if (wi < 0)
 		return lxp_fs_lookup(p, from) >= 0 ? -LXP_EROFS : -LXP_ENOENT;
-	if (lxp_wfs_find(to) < 0 && lxp_fs_lookup(p, to) >= 0)
+	int di = lxp_wfs_find(to);
+	if (di == wi)
+		return 0;
+	if (di < 0 && lxp_fs_lookup(p, to) >= 0)
 		return -LXP_EROFS; /* it would replace a name the rootfs holds */
-	long rc = parent_check(p, to);
+	if (p->group->uid.effective) {
+		long rc = parent_check(p, from, wi);
+		if (rc < 0)
+			return rc;
+	}
+	/* Only the destination lookup may issue a provider stat during replay. */
+	long rc = parent_check(p, to, di);
 	if (rc < 0)
 		return rc;
 	return lxp_wfs_rename(wi, to);

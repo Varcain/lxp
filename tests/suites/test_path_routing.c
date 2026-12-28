@@ -51,6 +51,7 @@ enum {
 
 static char g_host_op[96]; /* the last mutation the provider performed */
 static int g_host_handle;
+static int g_host_stats;
 
 static uint8_t host_type(const char *path)
 {
@@ -124,6 +125,7 @@ static int host_dir_close(lxp_fs_dir_t dir)
 static int host_path_stat(const char *path, lxp_fs_stat_t *out)
 {
 	memset(out, 0, sizeof(*out));
+	g_host_stats++;
 	out->type = host_type(path);
 	return out->type == LXP_FS_TYPE_UNKNOWN ? LXP_ERR_NOT_FOUND : LXP_OK;
 }
@@ -942,6 +944,127 @@ static void test_search_base_and_ids(void **state)
 	world_end(&g_proc);
 }
 
+static void test_root_parent_stat(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "/data/d", "/tmp/alias");
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/alias/a", NULL), TMP);
+	/* A parked provider can replay one lookup, for the destination parent. */
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/alias/a", "/missing/b"), E(NOENT));
+	g_host_stats = 0;
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/alias/a", "/tmp/alias/b"), TMP);
+	assert_int_equal(g_host_stats, 1);
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, "/tmp/alias/b", NULL), TMP);
+	assert_int_equal(g_host_stats, 1);
+
+	tmpfs_symlink(fx, "/data/missing", "/tmp/alias/inner");
+	int wi = lxp_wfs_find("/tmp/w");
+	g_host_stats = 0;
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/w", "/tmp/alias/inner/b"), E(NOENT));
+	assert_int_equal(lxp_wfs_find("/tmp/w"), wi);
+	assert_true(lxp_wfs_find("/tmp/alias/inner/b") < 0);
+	assert_int_equal(g_host_stats, 1);
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/w/missing/b", NULL), E(NOTDIR));
+	world_end(&g_proc);
+}
+
+static void test_parent_permissions(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	int file = lxp_wfs_find("/tmp/w"), dir = lxp_wfs_find("/tmp/wd");
+	lxp_wnode_t *parent = lxp_wnode_at(dir);
+	tmpfs_symlink(fx, "wd", "/tmp/alias");
+	tmpfs_symlink(fx, "/data/d", "/tmp/external");
+	g_proc.group->uid.effective = 1;
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/new", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/new", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_SYMLINK, "/tmp/new", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_LINK, "/etc/hosts", "/tmp/new"), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, "/tmp/w", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_RMDIR, "/tmp/wd", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/w", "/tmp/w"), TMP);
+	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/missing/new", NULL), E(NOENT));
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/external/new", NULL), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/alias/new", NULL), E(ACCES));
+	parent->mode = LXP_S_IFDIR | 0722u;
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/alias/new", NULL), E(ACCES));
+	parent->mode = LXP_S_IFDIR | 0730u;
+	parent->gid = 42;
+	g_proc.group->groups[0] = 42;
+	g_proc.group->ngroups = 1;
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/wd/a", NULL), TMP);
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/w", "/tmp/wd/b"), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/wd/a", "/tmp/new"), E(ACCES));
+	assert_int_equal(lxp_wfs_find("/tmp/w"), file);
+	assert_int_equal(lxp_wfs_find("/tmp/wd"), dir);
+	assert_true(lxp_wfs_find("/tmp/wd/a") >= 0);
+	assert_true(lxp_wfs_find("/tmp/wd/b") < 0);
+	assert_true(lxp_wfs_find("/tmp/new") < 0);
+	world_end(&g_proc);
+}
+
+static void test_sticky_parent(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	lxp_wnode_t *parent = lxp_wnode_at(lxp_wfs_find("/tmp/wd"));
+	parent->mode = LXP_S_IFDIR | 01777u;
+	parent->uid = 2;
+	g_proc.group->uid.effective = 1;
+	tmpfs_symlink(fx, "mine", "/tmp/wd/theirs");
+	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/wd/empty", NULL), TMP);
+	g_proc.group->uid.effective = 0x10001;
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/wd/mine", NULL), TMP);
+	int mine = lxp_wfs_find("/tmp/wd/mine"), theirs = lxp_wfs_find("/tmp/wd/theirs");
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, "/tmp/wd/theirs", NULL), E(PERM));
+	assert_int_equal(run_op(&g_proc, fx, OP_RMDIR, "/tmp/wd/empty", NULL), E(PERM));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/wd/theirs", "/tmp/wd/new"), E(PERM));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/wd/mine", "/tmp/wd/theirs"), E(PERM));
+	assert_int_equal(lxp_wfs_find("/tmp/wd/mine"), mine);
+	assert_int_equal(lxp_wfs_find("/tmp/wd/theirs"), theirs);
+	assert_memory_equal(lxp_wnode_at(theirs)->data, "mine", 4);
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, "/tmp/wd/mine", NULL), TMP);
+	g_proc.group->uid.effective = 2;
+	assert_int_equal(run_op(&g_proc, fx, OP_RMDIR, "/tmp/wd/empty", NULL), TMP);
+	g_proc.group->uid.effective = 0;
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, "/tmp/wd/theirs", NULL), TMP);
+	world_end(&g_proc);
+}
+
+static void test_link_source_read(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	lxp_wnode_at(lxp_wfs_find("/tmp/wd"))->mode = LXP_S_IFDIR | 0777u;
+	int wi = lxp_wfs_find("/tmp/w");
+	lxp_wnode_t *file = lxp_wnode_at(wi);
+	file->mode = LXP_S_IFREG | 0600u;
+	assert_int_equal(lxp_wfs_reserve(wi, 6), 0);
+	memcpy(file->data, "secret", 6);
+	file->size = 6;
+	g_proc.group->uid.effective = 0x10001;
+	struct lxp_statfs64 before, after;
+	lxp_wfs_statfs(&before);
+	assert_int_equal(run_op(&g_proc, fx, OP_LINK, "/tmp/w", "/tmp/wd/new"), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_LINK, "/etc/private", "/tmp/wd/new"), E(ACCES));
+	assert_true(lxp_wfs_find("/tmp/wd/new") < 0);
+	lxp_wfs_statfs(&after);
+	assert_int_equal(after.f_ffree, before.f_ffree);
+	assert_int_equal(after.f_bfree, before.f_bfree);
+	assert_int_equal(run_op(&g_proc, fx, OP_LINK, "/etc/hosts", "/tmp/wd/new"), TMP);
+	assert_memory_equal(lxp_wnode_at(lxp_wfs_find("/tmp/wd/new"))->data, g_hosts,
+			    sizeof(g_hosts) - 1);
+	assert_int_equal(run_op(&g_proc, fx, OP_LINK, "/private", "/tmp/wd/alias"), TMP);
+	assert_memory_equal(lxp_wnode_at(lxp_wfs_find("/tmp/wd/alias"))->data, "etc/private", 11);
+	world_end(&g_proc);
+}
+
 static void test_access_ids(void **state)
 {
 	(void)state;
@@ -1162,6 +1285,10 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_exec_from_tmpfs),
 		cmocka_unit_test(test_directory_search),
 		cmocka_unit_test(test_search_base_and_ids),
+		cmocka_unit_test(test_root_parent_stat),
+		cmocka_unit_test(test_parent_permissions),
+		cmocka_unit_test(test_sticky_parent),
+		cmocka_unit_test(test_link_source_read),
 		cmocka_unit_test(test_access_ids),
 		cmocka_unit_test(test_access_flags),
 		cmocka_unit_test(test_directory_only_open),
