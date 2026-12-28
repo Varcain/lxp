@@ -52,6 +52,7 @@ enum {
 static char g_host_op[96]; /* the last mutation the provider performed */
 static int g_host_handle;
 static int g_host_stats;
+static int g_host_requests;
 
 static uint8_t host_type(const char *path)
 {
@@ -70,6 +71,7 @@ static void host_record(const char *op, const char *path)
 static void host_request_owner(uint64_t owner)
 {
 	(void)owner;
+	g_host_requests++;
 }
 
 static int host_is_mounted(void)
@@ -210,6 +212,7 @@ static const lxp_file_t g_rootfs[] = {
 	ROOTFS_FILE("/bin/busybox", g_busybox, LXP_S_IFREG | 0755u),
 	ROOTFS_LINK("/bin/sh", "busybox"),
 	ROOTFS_DIR("/data"),
+	ROOTFS_LINK("/archived", "/data"),
 	ROOTFS_DIR("/dev"),
 	ROOTFS_DIR("/dev/pts"),
 	ROOTFS_DIR("/etc"),
@@ -231,16 +234,21 @@ static const lxp_net_ops_t *g_saved_net;
 static const lxp_display_ops_t *g_saved_display;
 static const lxp_block_ops_t *g_saved_block;
 
-static long call(lxp_proc_t *p, long nr, long a0, long a1, long a2, long a3)
+static long call5(lxp_proc_t *p, long nr, long a0, long a1, long a2, long a3, long a4)
 {
 	uint32_t generation = 1;
 	lxp_guest_view_t view;
 	lxp_slot_ref_t owner = {.index = 0, .generation = 1};
 	assert_int_equal(lxp_guest_view_begin(p, owner, &generation, LXP_GUEST_READ_WRITE, &view),
 			 LXP_OK);
-	long result = lxp_syscall(p, nr, a0, a1, a2, a3, 0, 0);
+	long result = lxp_syscall(p, nr, a0, a1, a2, a3, a4, 0);
 	lxp_guest_view_end(&view);
 	return result;
+}
+
+static long call(lxp_proc_t *p, long nr, long a0, long a1, long a2, long a3)
+{
+	return call5(p, nr, a0, a1, a2, a3, 0);
 }
 
 static lxp_conf_t *world_begin(lxp_proc_t *p)
@@ -916,7 +924,7 @@ static void test_chmod_targets(void **state)
 	g_proc.fs_context->umask = 0777;
 	g_proc.group->uid.effective = 1;
 	assert_int_equal(call(&g_proc, LXP_NR_fchmodat, dir, link, 0, 0), E(PERM));
-	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/tmp/host", NULL), E(PERM));
+	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/tmp/host", NULL), E(ACCES));
 	assert_int_equal(call(&g_proc, LXP_NR_fchmod, host, 0, 0, 0), E(PERM));
 	assert_int_equal(call(&g_proc, LXP_NR_fchmod, slave, 0, 0, 0), E(PERM));
 	assert_int_equal(run_op(&g_proc, fx, OP_CHMOD, "/dev/pts/0", NULL), E(PERM));
@@ -968,7 +976,7 @@ static void test_chown_targets(void **state)
 	assert_int_equal(dir->mode, LXP_S_IFDIR | 01777u);
 	g_proc.group->uid.effective = 1;
 	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/chain"), -1, -1, 0), E(ACCES));
-	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/host"), 1, 2, 0), E(PERM));
+	assert_int_equal(call(&g_proc, LXP_NR_chown32, str(fx, "/tmp/host"), 1, 2, 0), E(ACCES));
 	assert_int_equal(call(&g_proc, LXP_NR_fchown32, host, 1, 2, 0), E(PERM));
 	g_proc.group->uid.effective = 0;
 	assert_int_equal(call(&g_proc, LXP_NR_close, host, 0, 0, 0), 0);
@@ -1001,7 +1009,7 @@ static void test_utimensat_targets(void **state)
 	assert_int_equal(call(&g_proc, nr, -1, broken, 0, LXP_AT_SYMLINK_NOFOLLOW), 0);
 	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/loop"), 0, 0), E(LOOP));
 	g_proc.group->uid.effective = 1;
-	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/host"), 0, 0), E(PERM));
+	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/tmp/host"), 0, 0), E(ACCES));
 	assert_int_equal(call(&g_proc, nr, host, 0, 0, 0), E(PERM));
 	assert_int_equal(call(&g_proc, nr, -1, str(fx, "/dev/null"), 0, 0), E(PERM));
 	g_proc.group->uid.effective = 0;
@@ -1036,6 +1044,108 @@ static void test_chown_terminals(void **state)
 	assert_int_equal(call(&g_proc, LXP_NR_close, master, 0, 0, 0), 0);
 	assert_int_equal(call(&g_proc, LXP_NR_chown32, path, 0, 0, 0), E(NOENT));
 	assert_int_equal(call(&g_proc, LXP_NR_close, nullfd, 0, 0, 0), 0);
+	world_end(&g_proc);
+}
+
+static void test_external_paths(void **state)
+{
+	(void)state;
+	const char *paths[] = {"/data", "/data/f", "/mnt/pi", "/mnt/pi/f"};
+	for (size_t i = 0; i < COUNT(paths); i++) {
+		const char *path = paths[i];
+		for (enum op op = OP_OPEN; op <= OP_LINK; op++) {
+			lxp_conf_t *fx = world_begin(&g_proc);
+			assert_non_null(fx);
+			g_proc.group->uid.real = g_proc.group->uid.effective = 1;
+			g_host_requests = 0;
+			assert_int_equal(run_op(&g_proc, fx, op, path, "/tmp/new"), E(ACCES));
+			if (op == OP_LINK || op == OP_RENAME)
+				assert_int_equal(run_op(&g_proc, fx, op, "/tmp/w", path), E(ACCES));
+			if (op == OP_OPEN)
+				assert_int_equal(open_path(fx, path, LXP_O_NOFOLLOW), E(ACCES));
+			if (op == OP_LSTAT)
+				assert_int_equal(call5(&g_proc, LXP_NR_statx, LXP_AT_FDCWD,
+						       str(fx, path), LXP_AT_SYMLINK_NOFOLLOW, 0,
+						       (long)(uintptr_t)lxp_conf_alloc(fx, 256)),
+						 E(ACCES));
+			assert_int_equal(g_host_requests, 0);
+			assert_int_equal(g_host_op[0], 0);
+			assert_int_equal(g_proc.wait.kind, LXP_WAIT_NONE);
+			assert_int_equal(g_proc.intent.kind, LXP_INTENT_NONE);
+			assert_string_equal(g_proc.fs_context->cwd, "/");
+			world_end(&g_proc);
+		}
+	}
+}
+
+static void test_external_exec_busy(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	lxp_proc_t other = {.alive = 1,
+			    .intent.kind = LXP_INTENT_EXEC,
+			    .intent.data.exec.file_idx = LXP_EXEC_STAGED};
+	uint8_t *stage;
+	size_t cap;
+	assert_int_equal(lxp_exec_stage_claim(&other, &stage, &cap), 0);
+	g_proc.group->uid.effective = 1;
+	long rc = run_op(&g_proc, fx, OP_EXEC, "/mnt/pi/f", NULL);
+	lxp_exec_stage_reset();
+	world_end(&g_proc);
+	assert_int_equal(rc, E(ACCES));
+}
+
+static void test_external_walk(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "/data", "/tmp/fat");
+	tmpfs_symlink(fx, "fat", "/tmp/link");
+	tmpfs_symlink(fx, "/mnt/pi", "/tmp/net");
+	tmpfs_symlink(fx, "/mnt/pi/../local", "/tmp/escape");
+	assert_int_equal(run_op(&g_proc, fx, OP_CHDIR, "/data", NULL), 0);
+	g_proc.group->uid.effective = 1;
+	g_host_requests = 0;
+	const char *paths[] = {"../etc/hosts", "/data/../etc/hosts", "/tmp/link", "/tmp/net",
+			       "/tmp/escape"};
+	for (size_t i = 0; i < COUNT(paths); i++)
+		assert_int_equal(open_path(fx, paths[i], 0), E(ACCES));
+	assert_int_equal(run_op(&g_proc, fx, OP_LSTAT, "/tmp/fat", NULL), TMP);
+	assert_int_equal(run_op(&g_proc, fx, OP_READLINK, "/tmp/fat", NULL), 5);
+	assert_int_equal(open_path(fx, "/tmp/fat", LXP_O_NOFOLLOW), E(LOOP));
+	assert_int_equal(open_path(fx, "/data2", 0), E(NOENT));
+	assert_int_equal(run_op(&g_proc, fx, OP_STAT, "/etc/hosts", NULL), ROOT);
+	assert_int_equal(run_op(&g_proc, fx, OP_STAT, "/archived", NULL), ROOT);
+	assert_int_equal(g_host_requests, 0);
+	world_end(&g_proc);
+}
+
+static void test_external_access_ids(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "/data", "/tmp/link");
+	long paths[] = {str(fx, "/data"), str(fx, "/tmp/link")};
+	for (size_t i = 0; i < COUNT(paths); i++) {
+		long path = paths[i];
+		lxp_thread_group_t *group = g_proc.group;
+		for (int uid = 0; uid <= 1; uid++) {
+			group->uid.real = uid;
+			group->uid.effective = 1 - uid;
+			g_host_requests = 0;
+			assert_int_equal(call(&g_proc, LXP_NR_access, path, 0, 0, 0), E(ACCES));
+			assert_int_equal(call(&g_proc, LXP_NR_faccessat, -1, path, 0, 0), E(ACCES));
+			assert_int_equal(call(&g_proc, LXP_NR_faccessat2, -1, path, 0, 0),
+					 E(ACCES));
+			assert_int_equal(g_host_requests, 0);
+			assert_int_equal(call(&g_proc, LXP_NR_faccessat2, -1, path, 0,
+					      LXP_AT_EACCESS),
+					 uid ? 0 : E(ACCES));
+		}
+	}
 	world_end(&g_proc);
 }
 
@@ -1146,7 +1256,9 @@ static void test_parent_permissions(void **state)
 	assert_int_equal(run_op(&g_proc, fx, OP_RMDIR, "/tmp/wd", NULL), E(ACCES));
 	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/w", "/tmp/w"), TMP);
 	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/missing/new", NULL), E(NOENT));
+	g_host_requests = 0;
 	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/external/new", NULL), E(ACCES));
+	assert_int_equal(g_host_requests, 0);
 	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/alias/new", NULL), E(ACCES));
 	parent->mode = LXP_S_IFDIR | 0722u;
 	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/alias/new", NULL), E(ACCES));
@@ -1445,6 +1557,10 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_chown_targets),
 		cmocka_unit_test(test_utimensat_targets),
 		cmocka_unit_test(test_chown_terminals),
+		cmocka_unit_test(test_external_paths),
+		cmocka_unit_test(test_external_exec_busy),
+		cmocka_unit_test(test_external_walk),
+		cmocka_unit_test(test_external_access_ids),
 		cmocka_unit_test(test_directory_search),
 		cmocka_unit_test(test_search_base_and_ids),
 		cmocka_unit_test(test_root_parent_stat),

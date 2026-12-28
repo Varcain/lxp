@@ -123,6 +123,12 @@ execution checks the parents of the saved image and interpreters too.
 Flat archive tables may omit directory entries. Leading symlinks remain
 unsupported. These checks do not provide cross-user isolation.
 
+Guest path lookup on FAT and 9P requires effective UID zero, including
+the mount point itself, followed links and directories traversed before
+`..`. Otherwise lookup returns `EACCES`. The real UID must also be zero
+for `access`, `faccessat` and `faccessat2` without `AT_EACCESS`, even for
+`F_OK`. Archive-only lookups continue to use local permissions.
+
 Under `/proc/<pid>`, `status` lists real, effective, saved and filesystem
 IDs (the effective IDs again), plus supplementary groups. Path stat reports
 the task's current effective UID and GID for its directory and files.

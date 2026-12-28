@@ -20,17 +20,33 @@
 
 #include <string.h>
 
-/* Flat rootfs tables may omit directory entries. Check known directories only,
- * without following a leading link or asking an asynchronous provider for stat. */
-static int searchable(const struct lxp_walk *walk, const char *path)
+/* External mounts require effective root even for real-ID access probes.
+ * Only searched directories need a local mode check. */
+static int walk_permitted(const struct lxp_walk *walk, const char *path, int search)
 {
 	const lxp_proc_t *p = walk->proc;
 	int effective = walk->effective;
-	if (!p || !(effective ? p->group->uid.effective : p->group->uid.real))
+	if (!p || (lxp_proc_is_root(p) && (effective || !p->group->uid.real)))
 		return 1;
+	if (!p->group)
+		return 0;
 	if (!walk->archive) {
-		if (lxp_mount_of(p, path) != &lxp_overlay_mount_ops)
+		const lxp_mount_ops_t *m = lxp_mount_of(p, path);
+#if LXP_ENABLE_FS
+		if (m == &lxp_hostfs_mount_ops)
+			return 0;
+#endif
+#if LXP_ENABLE_NETFS
+		if (m == &lxp_netfs_mount_ops)
+			return 0;
+#endif
+		if (m != &lxp_overlay_mount_ops)
 			return 1;
+	}
+	if (!search || (!effective && !p->group->uid.real))
+		return 1;
+	/* Flat rootfs tables may omit directories. Check known entries only. */
+	if (!walk->archive) {
 		int wi = lxp_wfs_find(path);
 		if (wi >= 0) {
 			const lxp_wnode_t *n = lxp_wnode_at(wi);
@@ -59,7 +75,7 @@ static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t st
 			s++;
 		if (!*s)
 			break;
-		if ((size_t)(s - in) >= start && !searchable(walk, ol ? out : "/"))
+		if ((size_t)(s - in) >= start && !walk_permitted(walk, ol ? out : "/", 1))
 			return -LXP_EACCES;
 		const char *seg = s;
 		while (*s && *s != '/')
@@ -87,7 +103,7 @@ static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t st
 		out[0] = '/';
 		out[1] = '\0';
 	}
-	return 0;
+	return walk_permitted(walk, out, 0) ? 0 : -LXP_EACCES;
 }
 
 /* Join a relative @p in onto the absolute @p base (an absolute @p in ignores it) and

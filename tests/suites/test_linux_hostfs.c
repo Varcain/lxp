@@ -456,6 +456,7 @@ static uint8_t g_pool[128 * 1024] __attribute__((aligned(16)));
 static const lxp_file_t g_rootfs[] = {
 	{.path = "/", .mode = LXP_S_IFDIR | 0755u},
 	{.path = "/mnt", .mode = LXP_S_IFDIR | 0755u},
+	{.path = "/data", .mode = LXP_S_IFDIR | 0755u},
 	{.path = "/tmp", .mode = LXP_S_IFDIR | 0755u},
 };
 
@@ -1057,6 +1058,35 @@ static void test_hostfs_parked_open(void **state)
 	lxp_proc_resources_put(&p);
 }
 
+static void test_parked_open_loses_privilege(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	lxp_arena_t arena;
+	setup(&p, &arena);
+	fill_fds(&p);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	long path = (long)(uintptr_t) "/data/hello.txt";
+	g_open_parks = 1;
+	long rc = call(&p, LXP_NR_open, path, 0, 0);
+	assert_int_equal(rc, -LXP_EAGAIN);
+	assert_int_equal(p.wait.kind, LXP_WAIT_HOSTFS);
+	uint64_t owner = g_request_owner;
+	assert_true(owner != 0);
+	p.group->uid.effective = 1;
+	rc = rerun_parked(&p, rc, 1);
+	if (rc >= 0)
+		call(&p, LXP_NR_close, rc, 0, 0);
+	assert_int_equal(rc, -LXP_EACCES);
+	assert_int_equal(g_open_calls, 1);
+	assert_int_equal(g_cancelled_owner, owner);
+	assert_int_equal(p.wait.kind, LXP_WAIT_NONE);
+	p.group->uid.effective = 0;
+	assert_int_equal(call(&p, LXP_NR_open, path, 0, 0), 0);
+	assert_int_equal(call(&p, LXP_NR_close, 0, 0, 0), 0);
+	lxp_proc_resources_put(&p);
+}
+
 static void test_hostfs_open_cleanup(void **state)
 {
 	(void)state;
@@ -1472,6 +1502,10 @@ static void test_mount_semantics_read_only_and_proc_reporting(void **state)
 			 0);
 	assert_string_equal(lxp_hostfs_mount_path(), "/mnt");
 	assert_true(lxp_hostfs_is_read_only());
+	proc.group->uid.effective = 1;
+	long access = call(&proc, LXP_NR_access, (long)(uintptr_t) "/mnt", 0, 0);
+	assert_int_equal(call(&proc, LXP_NR_access, (long)(uintptr_t) "/data", 0, 0), 0);
+	proc.group->uid.effective = 0;
 	assert_int_equal(call(&proc, LXP_NR_openat, LXP_AT_FDCWD, (long)(uintptr_t)"/mnt/hello.txt",
 			      LXP_O_WRONLY),
 			 -LXP_EROFS);
@@ -1490,6 +1524,7 @@ static void test_mount_semantics_read_only_and_proc_reporting(void **state)
 	assert_non_null(strstr(out, "\tvfat\n"));
 
 	assert_int_equal(call(&proc, LXP_NR_umount2, (long)(uintptr_t)"/mnt", 0, 0), 0);
+	assert_int_equal(access, -LXP_EACCES);
 }
 
 /* A /data record lock whose SEEK_END range parks on the provider stat: the replay that
@@ -1584,6 +1619,7 @@ int test_linux_hostfs_run(void)
 		cmocka_unit_test(test_hostfs_fast_call_keeps_blocked_snapshot),
 		cmocka_unit_test(test_hostfs_open_full_table),
 		cmocka_unit_test(test_hostfs_parked_open),
+		cmocka_unit_test(test_parked_open_loses_privilege),
 		cmocka_unit_test(test_hostfs_open_cleanup),
 		cmocka_unit_test(test_hostfs_unmount_with_reserved_open),
 		cmocka_unit_test(test_hostfs_mmap_fills_across_parks),
