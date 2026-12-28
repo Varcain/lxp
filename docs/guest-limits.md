@@ -63,6 +63,15 @@ minus the mask. Directories also retain the requested sticky bit.
 Reopening or truncating a file leaves its mode unchanged. Symlinks use
 0777 and independent link copies keep the source rwx bits.
 
+On tmpfs, `chmod`, `fchmodat` and `fchmod` require an effective
+UID of zero or the file owner's UID. They set rwx and the directory sticky
+bit without applying the creation mask. Set-ID bits are ignored.
+Path calls follow the final symlink. An open descriptor keeps its original
+node even after unlink and accepts mode changes even if opened read-only.
+Rootfs mode changes return `EROFS`. For root, terminal setup,
+existing synthetic names and writable hostfs targets accept mode changes
+without storing them.
+
 On rootfs and tmpfs, `access`, `faccessat` and `faccessat2` follow the final
 symlink and check the target using real IDs. `faccessat2` accepts
 `AT_EACCESS` to select effective IDs and rejects other flags with `EINVAL`.

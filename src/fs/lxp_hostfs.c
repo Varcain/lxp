@@ -740,6 +740,15 @@ static long fop_ftruncate_hostfs(lxp_proc_t *p, lxp_ofd_t *s, uint64_t length)
 	return lxp_hostfs_truncate(p, s->file_idx, length);
 }
 
+static long fop_fchmod_hostfs(lxp_proc_t *p, lxp_ofd_t *s, uint32_t mode)
+{
+	(void)s;
+	(void)mode;
+	if (p->group->uid.effective)
+		return -LXP_EPERM;
+	return lxp_hostfs_is_read_only() ? -LXP_EROFS : 0;
+}
+
 static long fop_fsync_hostfs(lxp_proc_t *p, lxp_ofd_t *s)
 {
 	return lxp_hostfs_sync(p, s->file_idx);
@@ -759,6 +768,7 @@ const lxp_file_ops_t lxp_hostfs_fops = {
 	.lseek = fop_lseek_hostfs,
 	.getdents = fop_getdents_hostfs,
 	.fstat = fop_fstat_hostfs,
+	.fchmod = fop_fchmod_hostfs,
 	.fstatfs = fop_fstatfs_hostfs,
 	.ftruncate = fop_ftruncate_hostfs,
 	.fsync = fop_fsync_hostfs,
@@ -818,7 +828,7 @@ static long hostfs_mount_attr(lxp_proc_t *p, const char *path)
 static long hostfs_mount_chmod(lxp_proc_t *p, const char *path, uint32_t mode)
 {
 	(void)mode;
-	return hostfs_mount_attr(p, path);
+	return p->group->uid.effective ? -LXP_EPERM : hostfs_mount_attr(p, path);
 }
 
 static long hostfs_mount_statfs(lxp_proc_t *p, const char *path, struct lxp_statfs64 *st)

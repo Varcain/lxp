@@ -391,8 +391,8 @@ long lxp_sys_setsid(lxp_proc_t *proc, const long a[6])
 }
 
 /* Process-control and fs-mode setup, accepted and inert: prctl; sched_yield (a hint —
- * host preemption/admission owns fairness); fchmod/fchown32/chown32 (modes and
- * ownership are not tracked: login chmods the tty, dropbear chowns the pty over SSH).
+ * host preemption/admission owns fairness); fchown32/chown32 (login and dropbear
+ * request terminal ownership changes).
  * CPU privilege remains engine-enforced (nPRIV/user). */
 long lxp_sys_inert(lxp_proc_t *proc, const long a[6])
 {

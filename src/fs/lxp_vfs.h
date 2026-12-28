@@ -63,6 +63,8 @@ struct lxp_file_ops {
 	/** fstatfs64(2): fill @p st for the filesystem holding the fd: 0 or a negated
 	 *  errno. NULL means the in-memory namespace's synthetic values. */
 	long (*fstatfs)(lxp_proc_t *p, lxp_ofd_t *f, struct lxp_statfs64 *st);
+	/** fchmod(2) on a live descriptor, regardless of its access mode. */
+	long (*fchmod)(lxp_proc_t *p, lxp_ofd_t *f, uint32_t mode);
 	/** ftruncate64(2): set the file's size to @p length: 0 or a negated errno. NULL
 	 *  means the kind cannot be truncated (the syscall returns -EINVAL). */
 	long (*ftruncate)(lxp_proc_t *p, lxp_ofd_t *f, uint64_t length);

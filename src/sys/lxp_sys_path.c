@@ -336,20 +336,24 @@ static long sys_readlink(lxp_proc_t *p, int dirfd, const char *path, char *buf, 
 	return lxp_copy_to_guest(p, (uintptr_t)buf, target, (size_t)n) != 0 ? -LXP_EFAULT : n;
 }
 
-static long sys_access(lxp_proc_t *p, int dirfd, const char *path, int mode, int flags)
+static long resolve_target(lxp_proc_t *p, int dirfd, const char *path, char *abspath, int effective)
 {
-	if ((mode & ~7) || (flags & ~LXP_AT_EACCESS))
-		return -LXP_EINVAL;
 	char first;
 	if (lxp_copy_from_guest(p, &first, (uintptr_t)path, 1) != 0)
 		return -LXP_EFAULT;
 	if (!first)
 		return -LXP_ENOENT;
+	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, LXP_PATH_MAX, effective);
+	return rr < 0 ? rr : lxp_mount_follow(p, abspath, effective);
+}
+
+static long sys_access(lxp_proc_t *p, int dirfd, const char *path, int mode, int flags)
+{
+	if ((mode & ~7) || (flags & ~LXP_AT_EACCESS))
+		return -LXP_EINVAL;
 	int effective = flags & LXP_AT_EACCESS;
 	char abspath[LXP_PATH_MAX];
-	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, sizeof(abspath), effective);
-	if (rr == 0)
-		rr = lxp_mount_follow(p, abspath, effective);
+	long rr = resolve_target(p, dirfd, path, abspath, effective);
 	if (rr < 0)
 		return rr;
 	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
@@ -442,11 +446,14 @@ static long sys_link(lxp_proc_t *p, int olddirfd, const char *oldp, int newdirfd
 static long sys_chmod(lxp_proc_t *p, int dirfd, const char *path, uint32_t mode)
 {
 	char abspath[LXP_PATH_MAX];
-	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, path, abspath, &m);
+	long rr = resolve_target(p, dirfd, path, abspath, 1);
 	if (rr < 0)
 		return rr;
-	return m->chmod ? m->chmod(p, abspath, mode) : name_unsupported(p, m, abspath, NAME_ATTR);
+	const lxp_mount_ops_t *m = lxp_mount_of(p, abspath);
+	if (m->chmod)
+		return m->chmod(p, abspath, mode);
+	rr = name_unsupported(p, m, abspath, NAME_ATTR);
+	return rr == 0 && p->group->uid.effective ? -LXP_EPERM : rr;
 }
 
 static long sys_utimensat(lxp_proc_t *p, int dirfd, const char *path)
@@ -709,6 +716,22 @@ long lxp_sys_linkat(lxp_proc_t *proc, const long a[6])
 {
 	return sys_link(proc, (int)a[0], (const char *)(uintptr_t)a[1], (int)a[2],
 			(const char *)(uintptr_t)a[3]);
+}
+
+long lxp_sys_fchmod(lxp_proc_t *proc, const long a[6])
+{
+	lxp_ofd_t *s = lxp_fd_description(proc, (int)a[0]);
+	if (!s)
+		return -LXP_EBADF;
+	const lxp_file_ops_t *ops = lxp_vfs_ops(s);
+	if (ops && ops->fchmod)
+		return ops->fchmod(proc, s, (uint32_t)a[1]);
+	if (s->kind == LXP_FD_FILE || s->kind == LXP_FD_NET)
+		return -LXP_EROFS;
+	/* Root login and getty set up terminals whose modes are synthetic. */
+	if (!proc->group->uid.effective && (s->kind == LXP_FD_CONSOLE || s->kind == LXP_FD_PTY))
+		return 0;
+	return -LXP_EPERM;
 }
 
 /* (path, mode) */

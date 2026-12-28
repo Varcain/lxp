@@ -8,7 +8,7 @@ Every syscall the lxp personality answers, cross-checked against the ARM EABI re
 Numbers come from `src/lxp_linux_uapi.h`; dispositions are proved against the
 handlers in `src/lxp_syscall.c` / `src/run/lxp_trap.c` by the coverage guard.
 
-Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
+Surface: 161 LXP_NR_* — 135 implemented, 10 benign-stub, 0 refused-eopnotsupp, 16 run-loop-handled, 0 deliberately-enosys.
 
 | Number | Name | Disposition | Notes |
 |---:|---|---|---|
@@ -22,7 +22,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 10 | unlink | implemented |  |
 | 11 | execve | implemented | captured; the run loop loads the image; a full slot class (ENOMEM) is reported through on_no_slot |
 | 12 | chdir | implemented |  |
-| 15 | chmod | implemented |  |
+| 15 | chmod | implemented | tmpfs owner or root, follows final symlinks. Rootfs is read-only |
 | 19 | lseek | implemented |  |
 | 20 | getpid | implemented |  |
 | 21 | mount | implemented | synthetic /proc; provider-backed /data block mount |
@@ -54,7 +54,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 85 | readlink | implemented |  |
 | 88 | reboot | implemented | requires effective UID 0. HALT/POWEROFF/RESTART/RESTART2 latch shutdown |
 | 91 | munmap | implemented | exact arena-backed live extents (partial unmap EINVAL); zero-copy/device maps are no-op |
-| 94 | fchmod | benign-stub | modes not tracked |
+| 94 | fchmod | implemented | tmpfs owner or root, including unlinked files. Root terminal setup is inert |
 | 96 | getpriority | run-loop-handled | PRIO_PROCESS/PGRP/USER, raw 20 minus best nice. USER selects real UID, zero uses caller real UID |
 | 97 | setpriority | run-loop-handled | same selectors as getpriority, clamped to [-20, 19]. Caller effective UID must be 0 or match target real or effective UID (EPERM). Only root may lower nice (EACCES). Applies allowed changes and returns the last error |
 | 104 | setitimer | implemented | ITIMER_REAL -> SIGALRM |
@@ -150,7 +150,7 @@ Surface: 161 LXP_NR_* — 134 implemented, 11 benign-stub, 0 refused-eopnotsupp,
 | 330 | linkat | implemented |  |
 | 331 | symlinkat | implemented |  |
 | 332 | readlinkat | implemented |  |
-| 333 | fchmodat | implemented |  |
+| 333 | fchmodat | implemented | chmod relative to a directory descriptor |
 | 334 | faccessat | implemented |  |
 | 338 | set_robust_list | benign-stub | returns 0 |
 | 348 | utimensat | benign-stub | times not tracked |

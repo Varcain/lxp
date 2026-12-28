@@ -36,6 +36,8 @@ typedef struct {
 	uint8_t linked;
 } lxp_wnode_t;
 
+long lxp_wfs_chmod(lxp_proc_t *p, int i, uint32_t mode);
+
 struct lxp_stat;
 void lxp_wfs_stat(int i, struct lxp_stat *st);
 

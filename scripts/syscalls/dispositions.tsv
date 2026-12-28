@@ -62,8 +62,8 @@ renameat	implemented
 renameat2	implemented	flags ignored
 symlink	implemented
 symlinkat	implemented
-chmod	implemented
-fchmodat	implemented
+chmod	implemented	tmpfs owner or root, follows final symlinks. Rootfs is read-only
+fchmodat	implemented	chmod relative to a directory descriptor
 mkdir	implemented
 mkdirat	implemented
 chdir	implemented
@@ -147,7 +147,7 @@ syncfs	implemented	flushes the provider volume selected by fd
 sched_yield	benign-stub	accepted hint; host scheduling owns fairness
 prctl	benign-stub	accepted (inert)
 setsid	benign-stub	Sets the group to the caller's task ID and returns that ID. Sessions are not tracked.
-fchmod	benign-stub	modes not tracked
+fchmod	implemented	tmpfs owner or root, including unlinked files. Root terminal setup is inert
 fchown32	benign-stub	ownership not enforced
 chown32	benign-stub	ownership not enforced (dropbear chowns the pty)
 getgroups32	implemented	size zero queries the count, short buffers return EINVAL

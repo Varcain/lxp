@@ -314,6 +314,22 @@ void lxp_wfs_stat(int i, struct lxp_stat *st)
 	st->nlink = node->linked;
 }
 
+long lxp_wfs_chmod(lxp_proc_t *p, int i, uint32_t mode)
+{
+	lxp_wnode_t *node = lxp_wnode_at(i);
+	uint32_t uid = p->group->uid.effective;
+	if (uid && uid != node->uid)
+		return -LXP_EPERM;
+	uint32_t type = node->mode & LXP_S_IFMT;
+	node->mode = type | (mode & (type == LXP_S_IFDIR ? 01777u : 0777u));
+	return 0;
+}
+
+static long fop_fchmod_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, uint32_t mode)
+{
+	return lxp_wfs_chmod(p, s->file_idx, mode);
+}
+
 static long fop_fstat_tmpfs(lxp_proc_t *p, lxp_ofd_t *s, struct lxp_stat *st)
 {
 	(void)p;
@@ -371,6 +387,7 @@ const lxp_file_ops_t lxp_tmpfs_fops = {
 	.getdents = fop_getdents_tmpfs,
 	.dir_path = fop_dir_path_tmpfs,
 	.fstat = fop_fstat_tmpfs,
+	.fchmod = fop_fchmod_tmpfs,
 	.fstatfs = lxp_wfs_fstatfs,
 	.ftruncate = fop_ftruncate_tmpfs,
 	.close = fop_close_tmpfs,

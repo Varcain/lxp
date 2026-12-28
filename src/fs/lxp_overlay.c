@@ -346,15 +346,16 @@ static long overlay_rename(lxp_proc_t *p, const char *from, const char *to)
 	return lxp_wfs_rename(wi, to);
 }
 
-/* Permission bits stick on a tmpfs node and are accepted, inert, on a rootfs entry. */
 static long overlay_chmod(lxp_proc_t *p, const char *path, uint32_t mode)
 {
 	int wi = lxp_wfs_find(path);
-	if (wi >= 0) {
-		lxp_wnode_at(wi)->mode = (lxp_wnode_at(wi)->mode & LXP_S_IFMT) | (mode & 0777u);
-		return 0;
-	}
-	return overlay_exists(p, path) ? 0 : -LXP_ENOENT;
+	if (wi >= 0 && (lxp_wnode_at(wi)->mode & LXP_S_IFMT) != LXP_S_IFLNK)
+		return lxp_wfs_chmod(p, wi, mode);
+	struct lxp_stat st;
+	long rc = overlay_stat(p, path, 1, &st);
+	if (rc < 0)
+		return rc;
+	return (st.mode & LXP_S_IFMT) == LXP_S_IFLNK ? -LXP_ELOOP : -LXP_EROFS;
 }
 
 /* Times are not tracked, but the existence check must be honest: `touch` probes with

@@ -806,6 +806,40 @@ static void test_conf_tmpfs_dir_modes(void **state)
 	assert_int_equal(SC(&p, LXP_NR_rmdir, dir, 0, 0, 0, 0, 0), 0);
 }
 
+static void test_conf_chmod(void **state)
+{
+	(void)state;
+	lxp_proc_t p;
+	CONF_BEGIN(fx, p, k_rootfs, K_ROOTFS_N);
+	uint8_t *buf = lxp_conf_alloc(fx, 256);
+	long out = (long)(uintptr_t)buf;
+	long file = (long)(uintptr_t)lxp_conf_str(fx, "/mode");
+	assert_int_equal(SC(&p, LXP_NR_umask, 0, 0, 0, 0, 0, 0), 0022);
+	long fd = SC(&p, LXP_NR_open, file, LXP_O_CREAT | LXP_O_RDWR, 0666, 0, 0, 0);
+	assert_true(fd >= 3);
+	p.group->uid.effective = 42;
+	assert_int_equal(SC(&p, LXP_NR_chmod, file, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_fchmod, fd, 0, 0, 0, 0, 0), -LXP_EPERM);
+	assert_int_equal(SC(&p, LXP_NR_stat64, file, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG | 0666u);
+	assert_int_equal(SC(&p, LXP_NR_fchmod, 0, 0600, 0, 0, 0, 0), -LXP_EPERM);
+	p.group->uid.effective = 0;
+	assert_int_equal(SC(&p, LXP_NR_fchmod, 0, 0600, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+	long replacement = SC(&p, LXP_NR_open, file, LXP_O_CREAT, 0400, 0, 0, 0);
+	assert_true(replacement >= 3);
+	assert_int_equal(SC(&p, LXP_NR_fchmod, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_write, fd, file, 1, 0, 0, 0), 1);
+	assert_int_equal(SC(&p, LXP_NR_fstat64, fd, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG);
+	assert_int_equal(SC(&p, LXP_NR_stat64, file, out, 0, 0, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(buf).mode, LXP_S_IFREG | 0400u);
+	assert_int_equal(SC(&p, LXP_NR_close, fd, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_fchmod, fd, 0, 0, 0, 0, 0), -LXP_EBADF);
+	assert_int_equal(SC(&p, LXP_NR_close, replacement, 0, 0, 0, 0, 0), 0);
+	assert_int_equal(SC(&p, LXP_NR_unlink, file, 0, 0, 0, 0, 0), 0);
+}
+
 static void test_conf_tmpfs_owner(void **state)
 {
 	(void)state;
@@ -2519,10 +2553,12 @@ static void test_conf_deliberate(void **state)
 			 0);
 	assert_true(ids[0] == 12 && ids[1] == 23 && ids[2] == 34);
 
-	/* the remaining inert / sync / mode / times stubs all accept and return 0. */
+	/* the remaining inert / sync / times stubs all accept and return 0. */
 	static const long inert0[] = {
-		LXP_NR_fchown32,  LXP_NR_fchmod,	   LXP_NR_fsync,
-		LXP_NR_fdatasync, LXP_NR_utimensat_time64,
+		LXP_NR_fchown32,
+		LXP_NR_fsync,
+		LXP_NR_fdatasync,
+		LXP_NR_utimensat_time64,
 	};
 	for (unsigned i = 0; i < sizeof(inert0) / sizeof(inert0[0]); i++)
 		assert_int_equal(SC(&p, inert0[i], 0, 0, 0, 0, 0, 0), 0);
@@ -2597,6 +2633,7 @@ int test_syscall_conformance_run(void)
 		cmocka_unit_test(test_conf_proc_owner),
 		cmocka_unit_test(test_conf_tmpfs_file_modes),
 		cmocka_unit_test(test_conf_tmpfs_dir_modes),
+		cmocka_unit_test(test_conf_chmod),
 		cmocka_unit_test(test_conf_tmpfs_owner),
 		cmocka_unit_test(test_conf_select_console),
 		cmocka_unit_test(test_conf_select_console_masked),

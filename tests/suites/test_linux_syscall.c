@@ -376,7 +376,6 @@ static void test_lnx_fast_syscalls(void **state)
 		LXP_NR_setpgid,
 		LXP_NR_getpgrp,
 		LXP_NR_setsid,
-		LXP_NR_fchmod,
 		LXP_NR_fchown32,
 		LXP_NR_set_tid_address,
 		LXP_NR_set_robust_list,
