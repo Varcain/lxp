@@ -433,9 +433,7 @@ long lxp_overlay_access(lxp_proc_t *p, const char *path, int mode, int effective
 	return lxp_overlay_permitted(p, st.mode, st.uid, st.gid, mode, effective) ? 0 : -LXP_EACCES;
 }
 
-/* A rootfs symlink is followed, and the cwd names the directory it leads to: paths do
- * not resolve symlinks in their leading components, so the link's own name would not
- * work as a base for relative paths. */
+/* Keep the resolved rootfs directory as the base for relative paths. */
 static long overlay_chdir(lxp_proc_t *p, const char *path)
 {
 	struct lxp_stat st;

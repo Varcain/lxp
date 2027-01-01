@@ -22,7 +22,8 @@ struct lxp_walk {
 };
 
 /* Resolve user path `in` against p->fs_context->cwd into out[outlen] as a normalized absolute
- * path. Returns 0, or a negative errno (-EFAULT / -ENAMETOOLONG / -EACCES).
+ * path. Expand local parent links, leaving the last name to the caller. Returns 0
+ * or a negative errno such as -EFAULT, -ENAMETOOLONG, -EACCES or -ELOOP.
  *
  * `in` MUST be a guest pointer: this rejects anything not wholly inside the
  * program's memory, which is what guards every path syscall. Do not hand it a
@@ -34,6 +35,11 @@ long lxp_resolve_path(lxp_proc_t *p, const char *in, char *out, size_t outlen);
  * directory whose kind cannot name it (hostfs, netfs). */
 long lxp_resolve_path_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen,
 			 int effective);
+
+/* Like lxp_resolve_path_at, optionally reporting a terminal "." (1), ".." (2)
+ * or an ordinary name (0) before normalization. */
+long lxp_resolve_name_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen,
+			 int effective, int *dots);
 
 /* Normalize an ABSOLUTE path the kernel itself owns — one copied out of a file's
  * bytes rather than handed over by the guest, so there is no user pointer to
@@ -54,7 +60,7 @@ int lxp_fs_interpreter(const lxp_proc_t *p, const char *path, int script);
 
 /** The normalized absolute path that the symlink at @p link leads to, @p target being its
  *  @p len target bytes (not NUL-terminated); a relative target resolves against the link's
- *  directory. Written to out[outlen]: 0, -EACCES or -ENAMETOOLONG. */
+ *  directory. Written to out[outlen]. Returns 0 or a negative errno. */
 long lxp_path_link_target(const struct lxp_walk *walk, const char *link, const char *target,
 			  size_t len, char *out, size_t outlen);
 

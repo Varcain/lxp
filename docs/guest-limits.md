@@ -129,8 +129,17 @@ start at the cwd or supplied directory descriptor. The same IDs apply
 through final symlink chains, including for `F_OK`. Other operations use
 effective IDs. `chdir` also requires search on its destination. Guest
 execution checks the parents of the saved image and interpreters too.
-Flat archive tables may omit directory entries. Leading symlinks remain
-unsupported. These checks do not provide cross-user isolation.
+Flat archive tables may omit directory entries. These checks do not
+provide cross-user isolation.
+
+Guest paths follow local tmpfs and rootfs directory links before looking
+up or creating a child. Relative targets start in the link's directory.
+A following `..` applies to the target. Each path normalization allows
+eight parent link expansions and counts the remaining path against
+`LXP_PATH_MAX`. The final name follows the syscall's own symlink rules.
+If expansion would cross into another mount, the original path spelling
+still selects the namespace. Archive-only launch and interpreter lookups
+do not expand parent links.
 
 Guest path lookup on FAT and 9P requires effective UID zero, including
 the mount point itself, followed links and directories traversed before

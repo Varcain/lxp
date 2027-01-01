@@ -889,6 +889,159 @@ static long str(lxp_conf_t *fx, const char *text)
 	return (long)(uintptr_t)lxp_conf_str(fx, text);
 }
 
+static void check_alias_file(lxp_conf_t *fx, const char *create, const char *lookup,
+			     const char *data)
+{
+	char *buf = lxp_conf_alloc(fx, 8);
+	uint8_t *st = lxp_conf_alloc(fx, 128);
+	long b = (long)(uintptr_t)st;
+	long fd = call(&g_proc, LXP_NR_openat, LXP_AT_FDCWD, str(fx, create),
+		       LXP_O_WRONLY | LXP_O_CREAT, 0644);
+	assert_true(fd >= 0);
+	assert_int_equal(call(&g_proc, LXP_NR_write, fd, str(fx, data), 4, 0), 4);
+	assert_int_equal(call(&g_proc, LXP_NR_close, fd, 0, 0, 0), 0);
+	assert_int_equal(read_path(fx, lookup, LXP_O_NOFOLLOW, buf, 8), 4);
+	assert_memory_equal(buf, data, 4);
+	assert_int_equal(call(&g_proc, LXP_NR_stat64, str(fx, create), b, 0, 0), 0);
+	uint64_t ino = lxp_view_kstat64(st).ino;
+	assert_int_equal(call(&g_proc, LXP_NR_stat64, str(fx, lookup), b, 0, 0), 0);
+	assert_int_equal(lxp_view_kstat64(st).ino, ino);
+	assert_true(lxp_wfs_find("/tmp/wd/note") >= 0);
+	assert_true(lxp_wfs_find("/tmp/view/note") < 0);
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, lookup, NULL), TMP);
+	assert_int_equal(run_op(&g_proc, fx, OP_STAT, create, NULL), E(NOENT));
+}
+
+static void test_lookup_through_parent_link(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "wd", "/tmp/view");
+	check_alias_file(fx, "/tmp/wd/note", "/tmp/view/note", "sage");
+	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/wd/sub", NULL), TMP);
+	tmpfs_symlink(fx, "/etc/hosts", "/tmp/wd/sub/l");
+	char *buf = lxp_conf_alloc(fx, 64);
+	assert_int_equal(read_path(fx, "/tmp/view/sub/l", LXP_O_NOFOLLOW, buf, 64), E(LOOP));
+	assert_int_equal(read_path(fx, "/tmp/view/sub/l", 0, buf, 64), (long)sizeof(g_hosts) - 1);
+	assert_memory_equal(buf, g_hosts, sizeof(g_hosts) - 1);
+	tmpfs_symlink(fx, "view/sub/l", "/tmp/leaf");
+	assert_int_equal(read_path(fx, "/tmp/leaf", 0, buf, 64), (long)sizeof(g_hosts) - 1);
+	world_end(&g_proc);
+}
+
+static void test_create_through_parent_link(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "wd", "/tmp/view");
+	check_alias_file(fx, "/tmp/view/note", "/tmp/wd/note", "mint");
+	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/view/sub", NULL), TMP);
+	tmpfs_symlink(fx, "/tmp/wd/sub", "/tmp/deep");
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/deep/../x", NULL), TMP);
+	assert_true(lxp_wfs_find("/tmp/wd/x") >= 0);
+	assert_true(lxp_wfs_find("/tmp/x") < 0);
+	world_end(&g_proc);
+}
+
+static void test_missing_link_target_before_dotdot(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "wd/missing", "/tmp/view");
+	int note = lxp_wfs_create("/tmp/wd/note", LXP_S_IFREG | 0644u);
+	assert_true(note >= 0);
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, "/tmp/view/../note", NULL), E(NOENT));
+	assert_int_equal(lxp_wfs_find("/tmp/wd/note"), note);
+	/* A flat archive can supply a child without an explicit parent entry. */
+	static const lxp_file_t flat[] = {
+		ROOTFS_LINK("/alias", "implicit"),
+		ROOTFS_FILE("/implicit/file", g_hosts, LXP_S_IFREG | 0644u),
+	};
+	lxp_proc_set_rootfs(&g_proc, flat, 2);
+	assert_int_equal(run_op(&g_proc, fx, OP_STAT, "/alias/file", NULL), ROOT);
+	world_end(&g_proc);
+}
+
+static void check_invalid_parent(const char *path, long error)
+{
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "wd", "/tmp/view");
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, "/tmp/wd/f", NULL), TMP);
+	int note = lxp_wfs_create("/tmp/wd/note", LXP_S_IFREG | 0644u);
+	assert_true(note >= 0);
+	assert_int_equal(run_op(&g_proc, fx, OP_UNLINK, path, NULL), error);
+	assert_int_equal(lxp_wfs_find("/tmp/wd/note"), note);
+	world_end(&g_proc);
+}
+
+static void test_file_below_link_before_dotdot(void **state)
+{
+	(void)state;
+	check_invalid_parent("/tmp/view/f/../note", E(NOTDIR));
+}
+
+static void test_missing_before_parent_link(void **state)
+{
+	(void)state;
+	check_invalid_parent("/tmp/missing/../view/note", E(NOENT));
+}
+
+static void test_file_before_parent_link(void **state)
+{
+	(void)state;
+	check_invalid_parent("/tmp/w/../view/note", E(NOTDIR));
+}
+
+static void test_file_below_link_with_slash(void **state)
+{
+	(void)state;
+	check_invalid_parent("/tmp/view/note/", E(NOTDIR));
+}
+
+static void test_link_terminal_dots(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "wd", "/tmp/view");
+	int dir = lxp_wfs_find("/tmp/wd");
+	int alias = lxp_wfs_find("/tmp/view");
+	assert_int_equal(run_op(&g_proc, fx, OP_STAT, "/tmp/view/.", NULL), TMP);
+	assert_int_equal(run_op(&g_proc, fx, OP_RMDIR, "/tmp/view/.", NULL), E(INVAL));
+	assert_int_equal(run_op(&g_proc, fx, OP_MKDIR, "/tmp/view/sub", NULL), TMP);
+	const char *up = "/tmp/view/sub/..";
+	assert_int_equal(run_op(&g_proc, fx, OP_RMDIR, up, NULL), E(NOTEMPTY));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, up, "/tmp/moved"), E(BUSY));
+	assert_int_equal(run_op(&g_proc, fx, OP_RENAME, "/tmp/wd", "/tmp/view/.//"), E(BUSY));
+	assert_int_equal(lxp_wfs_find("/tmp/wd"), dir);
+	assert_int_equal(lxp_wfs_find("/tmp/view"), alias);
+	world_end(&g_proc);
+}
+
+static void test_parent_link_limits(void **state)
+{
+	(void)state;
+	lxp_conf_t *fx = world_begin(&g_proc);
+	assert_non_null(fx);
+	tmpfs_symlink(fx, "loop", "/tmp/loop");
+	assert_int_equal(run_op(&g_proc, fx, OP_STAT, "/tmp/loop/note", NULL), E(LOOP));
+	/* Expanding v to wd puts the terminating NUL one byte past the limit. */
+	tmpfs_symlink(fx, "wd", "/tmp/v");
+	char path[LXP_PATH_MAX];
+	memset(path, 'x', sizeof(path));
+	memcpy(path, "/tmp/v/", 7);
+	path[sizeof(path) - 1] = '\0';
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, path, NULL), E(NAMETOOLONG));
+	assert_true(lxp_wfs_find(path) < 0);
+	path[sizeof(path) - 2] = '\0';
+	assert_int_equal(run_op(&g_proc, fx, OP_CREAT, path, NULL), TMP);
+	world_end(&g_proc);
+}
+
 static void test_chmod_targets(void **state)
 {
 	(void)state;
@@ -1553,6 +1706,15 @@ int test_path_routing_run(void)
 		cmocka_unit_test(test_chdir_follows_symlinks),
 		cmocka_unit_test(test_tmpfs_symlinks_are_followed),
 		cmocka_unit_test(test_exec_from_tmpfs),
+		cmocka_unit_test(test_lookup_through_parent_link),
+		cmocka_unit_test(test_create_through_parent_link),
+		cmocka_unit_test(test_missing_link_target_before_dotdot),
+		cmocka_unit_test(test_file_below_link_before_dotdot),
+		cmocka_unit_test(test_missing_before_parent_link),
+		cmocka_unit_test(test_file_before_parent_link),
+		cmocka_unit_test(test_file_below_link_with_slash),
+		cmocka_unit_test(test_link_terminal_dots),
+		cmocka_unit_test(test_parent_link_limits),
 		cmocka_unit_test(test_chmod_targets),
 		cmocka_unit_test(test_chown_targets),
 		cmocka_unit_test(test_utimensat_targets),

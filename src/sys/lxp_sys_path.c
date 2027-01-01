@@ -298,11 +298,11 @@ static long name_unsupported(lxp_proc_t *p, const lxp_mount_ops_t *m, const char
 /* Resolve a guest path (relative to @p dirfd) into abspath[LXP_PATH_MAX]; *mount
  * answers it. */
 static long resolve_in_mount(lxp_proc_t *p, int dirfd, const char *path, char *abspath,
-			     const lxp_mount_ops_t **mount)
+			     const lxp_mount_ops_t **mount, int *dots)
 {
 	if (!path)
 		return -LXP_EFAULT;
-	long rr = lxp_resolve_path_at(p, dirfd, path, abspath, LXP_PATH_MAX, 1);
+	long rr = lxp_resolve_name_at(p, dirfd, path, abspath, LXP_PATH_MAX, 1, dots);
 	if (rr < 0)
 		return rr;
 	*mount = lxp_mount_of(p, abspath);
@@ -316,7 +316,7 @@ static long sys_readlink(lxp_proc_t *p, int dirfd, const char *path, char *buf, 
 		return -LXP_EFAULT; /* path is validated by lxp_resolve_path below */
 	char abspath[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, path, abspath, &m);
+	long rr = resolve_in_mount(p, dirfd, path, abspath, &m, NULL);
 	if (rr < 0)
 		return rr;
 	char target[LXP_PATH_MAX];
@@ -371,7 +371,7 @@ static long sys_mkdir(lxp_proc_t *p, int dirfd, const char *path, uint32_t mode)
 {
 	char abspath[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, path, abspath, &m);
+	long rr = resolve_in_mount(p, dirfd, path, abspath, &m, NULL);
 	if (rr < 0)
 		return rr;
 	return m->mkdir ? m->mkdir(p, abspath, mode) : name_unsupported(p, m, abspath, NAME_CREATE);
@@ -382,25 +382,36 @@ static long sys_unlink(lxp_proc_t *p, int dirfd, const char *path, int is_rmdir)
 {
 	char abspath[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, path, abspath, &m);
+	int dots;
+	long rr = resolve_in_mount(p, dirfd, path, abspath, &m, &dots);
 	if (rr < 0)
 		return rr;
+	if (dots && m == &lxp_overlay_mount_ops) {
+		if (!is_rmdir)
+			return -LXP_EISDIR;
+		return dots == 1 ? -LXP_EINVAL : -LXP_ENOTEMPTY;
+	}
 	return m->remove ? m->remove(p, abspath, is_rmdir)
 			 : name_unsupported(p, m, abspath, NAME_REMOVE);
 }
 
 /* rename and link: resolve both names; a pair that spans two mounts is EXDEV. */
-static long two_names(lxp_proc_t *p, int olddirfd, const char *oldp, int newdirfd,
-		      const char *newp, char *oldabs, char *newabs, const lxp_mount_ops_t **m)
+static long two_names(lxp_proc_t *p, int olddirfd, const char *oldp, int newdirfd, const char *newp,
+		      char *oldabs, char *newabs, const lxp_mount_ops_t **m, int renaming)
 {
 	const lxp_mount_ops_t *to;
-	long rr = resolve_in_mount(p, olddirfd, oldp, oldabs, m);
+	int old_dots, new_dots;
+	long rr = resolve_in_mount(p, olddirfd, oldp, oldabs, m, &old_dots);
 	if (rr < 0)
 		return rr;
-	rr = resolve_in_mount(p, newdirfd, newp, newabs, &to);
+	rr = resolve_in_mount(p, newdirfd, newp, newabs, &to, &new_dots);
 	if (rr < 0)
 		return rr;
-	return *m == to ? 0 : -LXP_EXDEV;
+	if (*m != to)
+		return -LXP_EXDEV;
+	if (renaming && *m == &lxp_overlay_mount_ops && (old_dots || new_dots))
+		return -LXP_EBUSY;
+	return 0;
 }
 
 static long sys_rename(lxp_proc_t *p, int olddirfd, const char *oldp, int newdirfd,
@@ -408,7 +419,7 @@ static long sys_rename(lxp_proc_t *p, int olddirfd, const char *oldp, int newdir
 {
 	char oldabs[LXP_PATH_MAX], newabs[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = two_names(p, olddirfd, oldp, newdirfd, newp, oldabs, newabs, &m);
+	long rr = two_names(p, olddirfd, oldp, newdirfd, newp, oldabs, newabs, &m, 1);
 	if (rr == 0 && flags != 0)
 		rr = -LXP_EINVAL;
 	if (rr < 0)
@@ -427,7 +438,7 @@ static long sys_symlink(lxp_proc_t *p, const char *target, int dirfd, const char
 		return -LXP_EFAULT;
 	char linkabs[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(p, dirfd, linkp, linkabs, &m);
+	long rr = resolve_in_mount(p, dirfd, linkp, linkabs, &m, NULL);
 	if (rr < 0)
 		return rr;
 	return m->symlink ? m->symlink(p, tbuf, tl, linkabs)
@@ -439,7 +450,7 @@ static long sys_link(lxp_proc_t *p, int olddirfd, const char *oldp, int newdirfd
 {
 	char oldabs[LXP_PATH_MAX], newabs[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = two_names(p, olddirfd, oldp, newdirfd, newp, oldabs, newabs, &m);
+	long rr = two_names(p, olddirfd, oldp, newdirfd, newp, oldabs, newabs, &m, 0);
 	if (rr < 0)
 		return rr;
 	return m->link ? m->link(p, oldabs, newabs) : name_unsupported(p, m, oldabs, NAME_REMOVE);
@@ -574,7 +585,7 @@ static long sys_statfs_path(lxp_proc_t *p, const char *path, size_t size, void *
 		return -LXP_EFAULT;
 	char abspath[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rc = resolve_in_mount(p, LXP_AT_FDCWD, path, abspath, &m);
+	long rc = resolve_in_mount(p, LXP_AT_FDCWD, path, abspath, &m, NULL);
 	if (rc < 0)
 		return rc;
 	struct lxp_statfs64 st;
@@ -921,7 +932,8 @@ long lxp_sys_chdir(lxp_proc_t *proc, const long a[6])
 {
 	char abspath[LXP_PATH_MAX];
 	const lxp_mount_ops_t *m;
-	long rr = resolve_in_mount(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], abspath, &m);
+	long rr = resolve_in_mount(proc, LXP_AT_FDCWD, (const char *)(uintptr_t)a[0], abspath, &m,
+				   NULL);
 	if (rr == 0)
 		rr = lxp_mount_follow(proc, abspath, 1);
 	if (rr < 0)

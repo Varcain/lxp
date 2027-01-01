@@ -63,23 +63,71 @@ static int walk_permitted(const struct lxp_walk *walk, const char *path, int sea
 	       lxp_overlay_permitted(p, mode, f->uid, f->gid, 1, effective);
 }
 
-/* The prefix before start is an already held cwd, dirfd or link directory. */
-static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t start, char *out,
-			  size_t outlen)
+/* Link targets are counted bytes. Save only the unconsumed suffix for each
+ * expansion, without allocating a path buffer per hop. */
+struct path_part {
+	const char *data;
+	size_t len;
+};
+
+static long parent_link(const lxp_proc_t *p, const char *path, struct path_part *target)
 {
-	size_t ol = 0;
+	int wi = lxp_wfs_find(path);
+	if (wi >= 0) {
+		const lxp_wnode_t *n = lxp_wnode_at(wi);
+		uint32_t kind = n->mode & LXP_S_IFMT;
+		if (kind != LXP_S_IFLNK)
+			return kind != LXP_S_IFDIR ? -LXP_ENOTDIR : 0;
+		*target = (struct path_part){(const char *)n->data, n->size};
+	} else {
+		int fi = lxp_fs_lookup(p, path);
+		if (fi < 0) {
+			/* A flat archive can omit a directory if it lists a descendant. */
+			for (int i = 0; i < p->fs_count; i++)
+				if (lxp_path_under(p->fs[i].path, path))
+					return 0;
+			return -LXP_ENOENT;
+		}
+		uint32_t kind = lxp_file_mode(&p->fs[fi]) & LXP_S_IFMT;
+		if (kind != LXP_S_IFLNK)
+			return kind != LXP_S_IFDIR ? -LXP_ENOTDIR : 0;
+		*target = (struct path_part){(const char *)p->fs[fi].data, p->fs[fi].size};
+	}
+	return 1;
+}
+
+/* The prefix before start is an already held cwd, dirfd or link directory.
+ * Return 1 to repeat the original lexical walk across a mount boundary. */
+static long walk_path(const struct lxp_walk *walk, const char *in, size_t start, char *out,
+		      size_t outlen, int expand)
+{
+	struct path_part pending[LXP_SYMLOOP_MAX];
+	int depth = 0, hops = 0;
+	long invalid_parent = 0;
+	size_t ol = 0, remaining = 0;
 	out[0] = '\0';
-	const char *s = in;
-	while (*s) {
-		while (*s == '/')
+	const char *s = in, *end = in + strlen(in);
+	for (;;) {
+		while (s < end && *s == '/')
 			s++;
-		if (!*s)
-			break;
-		if ((size_t)(s - in) >= start && !walk_permitted(walk, ol ? out : "/", 1))
+		if (s == end) {
+			if (!depth)
+				break;
+			struct path_part part = pending[--depth];
+			s = part.data;
+			end = s + part.len;
+			remaining -= part.len;
+			continue;
+		}
+		int search = depth || (size_t)(s - in) >= start;
+		if (search && !walk_permitted(walk, ol ? out : "/", 1))
 			return -LXP_EACCES;
 		const char *seg = s;
-		while (*s && *s != '/')
+		while (s < end && *s != '/') {
+			if (!*s)
+				return -LXP_ENOENT;
 			s++;
+		}
 		size_t seglen = (size_t)(s - seg);
 		if (seglen == 1 && seg[0] == '.') {
 			continue; /* "." → current dir */
@@ -94,11 +142,54 @@ static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t st
 		}
 		if (ol + 1 + seglen >= outlen)
 			return -LXP_ENAMETOOLONG;
+		size_t parent = ol;
 		out[ol++] = '/';
 		memcpy(out + ol, seg, seglen);
 		ol += seglen;
 		out[ol] = '\0';
+		if (!expand || !search)
+			continue;
+		if (lxp_mount_of(walk->proc, out) != &lxp_overlay_mount_ops) {
+			if (hops)
+				return walk_permitted(walk, out, 0) ? 1 : -LXP_EACCES;
+			continue;
+		}
+		/* Leave the last name for the syscall's own follow policy. */
+		const char *next = s;
+		while (next < end && *next == '/')
+			next++;
+		struct path_part target;
+		if (!depth && next == end) {
+			if (hops && s < end &&
+			    parent_link(walk->proc, out, &target) == -LXP_ENOTDIR)
+				return invalid_parent ? invalid_parent : -LXP_ENOTDIR;
+			continue;
+		}
+		long rc = parent_link(walk->proc, out, &target);
+		if (rc <= 0) {
+			/* Ordinary lexical paths can omit parents. A local alias must
+			 * not make an invalid prefix disappear through "..". */
+			if (!invalid_parent)
+				invalid_parent = rc;
+			continue;
+		}
+		if (!target.data || !target.len)
+			return -LXP_ENOENT;
+		if (hops++ == LXP_SYMLOOP_MAX)
+			return -LXP_ELOOP;
+		pending[depth++] = (struct path_part){s, (size_t)(end - s)};
+		remaining += (size_t)(end - s);
+		int absolute = target.data[0] == '/';
+		ol = absolute ? 0 : parent;
+		out[ol] = '\0';
+		if (target.len >= LXP_PATH_MAX ||
+		    ol + !absolute + target.len + remaining >= LXP_PATH_MAX)
+			return -LXP_ENAMETOOLONG;
+		s = target.data;
+		end = s + target.len;
 	}
+	if (hops && invalid_parent)
+		return invalid_parent;
 	if (ol == 0) { /* everything collapsed away → root */
 		out[0] = '/';
 		out[1] = '\0';
@@ -106,10 +197,21 @@ static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t st
 	return walk_permitted(walk, out, 0) ? 0 : -LXP_EACCES;
 }
 
+static long normalize_abs(const struct lxp_walk *walk, const char *in, size_t start, char *out,
+			  size_t outlen)
+{
+	if (outlen < 2)
+		return -LXP_ENAMETOOLONG;
+	long rc = walk_path(walk, in, start, out, outlen, !walk->archive);
+	/* Provider-backed parents retain the supplied spelling. Only the existing
+	 * parent check may issue a provider stat during a replay. */
+	return rc == 1 ? walk_path(walk, in, start, out, outlen, 0) : rc;
+}
+
 /* Join a relative @p in onto the absolute @p base (an absolute @p in ignores it) and
  * normalize into out[outlen]. */
 static long resolve_from(const struct lxp_walk *walk, const char *base, const char *in, char *out,
-			 size_t outlen)
+			 size_t outlen, int *dots)
 {
 	char joined[LXP_PATH_MAX];
 	size_t jl = 0;
@@ -128,7 +230,17 @@ static long resolve_from(const struct lxp_walk *walk, const char *base, const ch
 		joined[jl++] = *c;
 	}
 	joined[jl] = '\0';
-	return normalize_abs(walk, joined, start, out, outlen);
+	long rc = normalize_abs(walk, joined, start, out, outlen);
+	if (rc == 0 && dots) {
+		/* Inspect the same guest name we copied for normalization. */
+		while (jl > start && joined[jl - 1] == '/')
+			jl--;
+		joined[jl] = '\0';
+		const char *base_name = strrchr(joined, '/');
+		base_name = base_name ? base_name + 1 : joined;
+		*dots = !strcmp(base_name, ".") ? 1 : !strcmp(base_name, "..") ? 2 : 0;
+	}
+	return rc;
 }
 
 long lxp_resolve_path(lxp_proc_t *p, const char *in, char *out, size_t outlen)
@@ -139,14 +251,20 @@ long lxp_resolve_path(lxp_proc_t *p, const char *in, char *out, size_t outlen)
 long lxp_resolve_path_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen,
 			 int effective)
 {
+	return lxp_resolve_name_at(p, dirfd, in, out, outlen, effective, NULL);
+}
+
+long lxp_resolve_name_at(lxp_proc_t *p, int dirfd, const char *in, char *out, size_t outlen,
+			 int effective, int *dots)
+{
 	if (lxp_guest_strnlen(p, in, LXP_PATH_MAX) < 0)
 		return -LXP_EFAULT;
 	struct lxp_walk walk = {p, effective, 0};
 	if (dirfd == LXP_AT_FDCWD || in[0] == '/')
-		return resolve_from(&walk, p->fs_context->cwd, in, out, outlen);
+		return resolve_from(&walk, p->fs_context->cwd, in, out, outlen, dots);
 	/* resolve_from copies the base before writing the normalized path. */
 	long rc = lxp_vfs_dir_path(p, dirfd, out, outlen);
-	return rc < 0 ? rc : resolve_from(&walk, out, in, out, outlen);
+	return rc < 0 ? rc : resolve_from(&walk, out, in, out, outlen, dots);
 }
 
 long lxp_resolve_path_trusted(const lxp_proc_t *p, const char *in, char *out, size_t outlen)
